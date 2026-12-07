@@ -1,9 +1,8 @@
 # Roadmap
 
-> Status: **Phase 00 — owner decisions recorded. Awaiting residual-risk decisions (P-04) and final owner
-> confirmation** (see
-> [reviews/PHASE-00-FINAL-REVIEW.md](reviews/PHASE-00-FINAL-REVIEW.md)). Each phase ends with a gate that requires
-> explicit human approval. Detailed per-phase content: [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
+> Status: **Phase 00 approved (2026-12-07). Residual risks RR-1…RR-8 decided by the owner. Phase 01 — Docker
+> Foundation authorised** (see [reviews/PHASE-00-FINAL-REVIEW.md](reviews/PHASE-00-FINAL-REVIEW.md)). Each phase ends
+> with a gate that requires explicit human approval. Detailed per-phase content: [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
 
 ## 1. Phases
 
@@ -40,7 +39,9 @@ Security is continuous: each phase implements and tests its own controls. Phase 
 
 ## 3. Risk register
 
-P = probability, I = impact (L/M/H). Status reflects the final Phase 00 review.
+P = probability, I = impact (L/M/H). Status reflects the Phase 00 final approval. Owner conditions on residual risks
+(THREAT-MODEL §6) are tracked as deployment prerequisites: FDE (RR-3), one operator and individual SSH keys (RR-5),
+host swap/hibernation/crash-dump protections before sensitive use (RR-7).
 
 | ID | Risk | P | I | Mitigation | Phase |
 |---|---|---|---|---|---|
@@ -57,13 +58,13 @@ P = probability, I = impact (L/M/H). Status reflects the final Phase 00 review.
 | R-11 | Supply-chain incidents (Trivy 2026) | M | H | ADR-014 | 01, 03 |
 | R-12 | Gitleaks maintenance-only | M | L | ADR-019 | 03 |
 | R-13 | Semgrep Rules License (internal use only) | L | H | Platform stays internal | 09 |
-| R-14 | SonarQube data persists physically on disk after logical deletion (volumes, P-02) | H | M | Logical deletion, autovacuum, `make reset`, FDE recommendation. Residual risk RR-3 (owner decision pending). | 03, 07 |
+| R-14 | SonarQube data persists physically on disk after logical deletion (volumes, P-02) | H | M | Logical deletion, autovacuum, `make reset`, FDE recommendation. Residual risk RR-3, accepted on condition of FDE on hosts processing sensitive code. | 03, 07 |
 | R-15 | Unmasked secrets in the SonarQube UI | H | M | Warning, 60-minute retention | 03, 06 |
 | R-16 | Restart loses in-flight analysis | M | L | Accepted. Startup sweep. | 02 |
 | R-17 | `sonar.web.context` (documented) misbehaves behind the proxy (H-01) | L | L | Approved fallback `127.0.0.1:3001` (P-03) | 01 |
 | R-18 | Docker Desktop licensing | M | M | Docker Engine in WSL2 supported | 01 |
 | R-19 | Trivy DB staleness | M | M | DB age in UI and reports, maintenance window | 03 |
-| R-20 | Egress gateway bugs create an egress path | M | H | Default deny, invariant tests, ≥ 90 % coverage, ST-NET suite | 02 |
+| R-20 | Egress gateway bugs create an egress path, incl. a tunnel surviving window close | M | H | Default deny, invariant tests, ≥ 90 % coverage, ST-NET-01…10 (RR-1 condition: tunnels terminated before `SCANNING`) | 02 |
 | R-21 | Tools hang when egress is blocked (H-21) | M | L | Flags + timeouts | 03 |
 | R-22 | Repositories > ~1 GiB unsupported (tmpfs) | M | M | Explicit failure reason. Disk mode needs a future ADR. | 03 |
 | R-23 | Trivy proxy support unverified (H-06) | M | L | Fallback: DB refreshed at image build | 03 |

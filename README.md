@@ -3,8 +3,9 @@
 A private, lightweight, modular, **self-hosted** and **Docker-first** platform that runs security and code-quality
 analyses on demand and consolidates the results of several tools in one web interface.
 
-> **Status: Phase 00 — Project Planning (final review completed, awaiting GO for Phase 01).**
-> This repository contains documentation only. No application code exists yet.
+> **Status: Phase 01 — Docker Foundation implemented, awaiting owner review** (branch
+> `feat/phase-01-docker-foundation`). The five-container stack, networks, hardening and SonarQube bootstrap run; there
+> are no analysis features yet. See [docs/reviews/PHASE-01-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-01-IMPLEMENTATION-REPORT.md).
 
 ## What it does
 
@@ -46,9 +47,12 @@ out: outbound traffic goes only through short, purpose-bound windows of the back
 | [docs/TESTING-STRATEGY.md](docs/TESTING-STRATEGY.md) | Test levels, security test catalogue, quality gates |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Architecture Decision Records |
 | [docs/reviews/PHASE-00-FINAL-REVIEW.md](docs/reviews/PHASE-00-FINAL-REVIEW.md) | Phase 00 final review and GO/NO-GO recommendation |
+| [docs/reviews/PHASE-01-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-01-IMPLEMENTATION-REPORT.md) | Phase 01 implementation report, evidence and measurements |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) | Installation and operation (draft) |
+| [VERSIONS.md](VERSIONS.md) | Pinned versions and digests |
 | [CLAUDE.md](CLAUDE.md) | Working rules for AI-assisted development |
 
-## Host requirements (planned)
+## Host requirements
 
 - Docker Engine **≥ 26.0** + Compose v2 (Linux or WSL2), or Docker Desktop **within its licence terms**.
 - Memory: the stack targets **≤ 3 GiB at rest** and **≤ 6 GiB during an analysis**, with future deployability on a
@@ -58,13 +62,16 @@ out: outbound traffic goes only through short, purpose-bound windows of the back
 - SonarQube kernel settings: `vm.max_map_count ≥ 524288`, `fs.file-max ≥ 131072`.
 - ~15 GiB free disk.
 
-## Quick start (planned, Phase 01+)
+## Quick start (Phase 01: infrastructure only)
 
 ```bash
-make preflight   # checks Docker version, kernel settings, memory
-make bootstrap   # generates local secrets
-make up          # starts the stack → http://127.0.0.1:3000
+make preflight   # read-only checks: Docker version, kernel settings, memory, port
+make up          # secrets (first run), build, ordered start, SonarQube bootstrap → http://127.0.0.1:3000
+make test-sec    # hardening, network isolation and swap checks
+make down        # stop (data kept); `make reset` removes the dsp project's data
 ```
+
+Without `make` (e.g. Git Bash on Windows): `bash deploy/scripts/up.sh`. Details: [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## Remote use
 

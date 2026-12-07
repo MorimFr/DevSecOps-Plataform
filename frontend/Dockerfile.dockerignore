@@ -1,0 +1,9 @@
+# Build context is the repository root: send only what the frontend image needs.
+*
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src
+!deploy/nginx

@@ -3,7 +3,7 @@
 > Status values: **Approved** (by the owner), **Proposed** (needs approval, listed in the final review §7),
 > **Proposed — contingent** (only applies if a hypothesis fails), **Superseded**. Changing an Approved decision
 > requires a new ADR with a justification.
-> Last revision: 2026-12-07 (Phase 00 final review).
+> Last revision: 2026-12-07 (Phase 00 final approval: residual-risk decisions RR-1…RR-8).
 
 | ID | Title | Status |
 |---|---|---|
@@ -31,6 +31,8 @@
 | ADR-022 | **tmpfs for scanner data; SonarQube/PostgreSQL on named volumes; resource targets** | **Approved as revised (P-02)** |
 | ADR-023 | **Analysis classification and coverage model** | **Approved** (definitions by the owner; limitations accepted, P-05) |
 | ADR-024 | **Request-type and CSRF policy (JSON, upload, OAuth callbacks)** | **NEW — Approved** (correction 1.5) |
+| ADR-025 | **Frontend publish network (`public`, non-internal, frontend only)** | **Proposed** (Phase 01 finding; needs owner approval) |
+| ADR-026 | **Frontend runtime image: official nginx run as non-root** | **Proposed** (Phase 01; needs owner approval) |
 
 ---
 
@@ -240,7 +242,10 @@ Router, react-i18next, Zod, Vitest, Testing Library, Playwright, ESLint, Prettie
    - Trivy DB registries come from a fixed list in code.
    - A window authorizes exactly one destination from these lists.
 4. **Always closed while scanners run** (`SCANNING`/`FINALIZING`). This invariant is enforced in code and tested.
-5. **Negative security and isolation tests:** ST-NET-01…09 must pass before the gateway is used outside tests.
+   **RR-1 condition (2026-12-07):** closing a window is not just refusing new `CONNECT`s. Every tunnel opened during
+   the window is **actively terminated** (both sockets closed), and the transition to `SCANNING` is blocked until
+   the gateway reports zero open tunnels. Test ST-NET-10.
+5. **Negative security and isolation tests:** ST-NET-01…10 must pass before the gateway is used outside tests.
 
 Consequence for Git URL sources (Q-03): a repository on a host that is not in the allowlist is rejected with the
 explicit reason `EGRESS_HOST_NOT_ALLOWED`. The operator decides which Git hosts are permitted.
@@ -282,7 +287,8 @@ containers.
 - The backend gains a security-critical module (~300 lines), covered by ≥ 90 % unit coverage and dedicated tests.
 - **Residual risk:** during an acquisition window, a compromised git process could send data to the allowed host,
   which for a Git URL source may be attacker-controlled. Only git runs in that window, the workspace holds only the
-  repository being cloned, and the window closes before any tool runs. Accepted (RR-1).
+  repository being cloned, and the window closes, with every tunnel terminated, before any tool runs. Accepted
+  with that condition (RR-1, owner decision 2026-12-07).
 - The backend keeps direct egress for provider APIs (fixed base URLs). It runs no untrusted content.
 
 **Approval:** granted by the owner on 2026-12-07, subject to the conditions above.
@@ -376,3 +382,50 @@ coverage** or present incomplete results as complete analyses.
 | **OAuth callbacks** `GET /api/providers/{github,azure-devops}/callback` | read-style GET with side effect | **Exempt from** the custom header and `Origin` checks: this is a top-level navigation from the identity provider, so `Sec-Fetch-Site` is `cross-site`. **Protected by:** Host allowlist. Single-use `state` bound server-side to the pre-auth session (the `SameSite=Lax` cookie is sent on top-level GET). PKCE verifier stored server-side. 10-minute expiry. Exact redirect URI. The only side effect is completing a flow that this session started with a JSON `POST`. Session ID rotated after success. Redirect only to a fixed SPA route (no user-controlled targets). Query string scrubbed from all logs. `Referrer-Policy: no-referrer`. |
 | Read endpoints, SSE, export downloads | `GET` | Host allowlist. `Sec-Fetch-Site` ∈ {`same-origin`, `none`} when present. No side effects (GETs never mutate state, except the OAuth callbacks above). |
 | Login initiation `POST /api/providers/{p}/login` | write | Same as state-changing JSON (prevents login CSRF), returns the authorization URL. |
+
+---
+
+## ADR-025 — Frontend publish network *(Proposed — Phase 01 finding)*
+
+**Context:** ARCHITECTURE §3.2 places the frontend only on the internal networks `edge` and `sonar-ui`, and publishes
+`127.0.0.1:3000` from it. Tested in Phase 01 (Docker Desktop, Engine 29.7.2, WSL2 kernel 6.18): **a port published by a container
+attached only to `internal` networks is not reachable** (connection refused). Docker's `isolated` gateway mode is
+also rejected for non-internal networks ("gateway mode 'isolated' can only be used for an internal network"). The
+approved topology therefore cannot publish the entry point as written.
+
+**Options evaluated (Phase 01, empirical):**
+
+| # | Option | Inbound publish | Frontend egress (Docker Desktop) | Verdict |
+|---|---|---|---|---|
+| 1 | Frontend only on internal networks (as approved) | **No** | none | Infeasible |
+| 2 | Extra non-internal bridge `public`, frontend only, `enable_ip_masquerade=false` | Yes | **Yes** (Docker Desktop proxies outbound traffic at VM level) | **Proposed** |
+| 3 | Same with `gateway_mode_ipv4=routed` | Yes | Yes | No benefit over 2 |
+| 4 | Publish from the backend instead | Yes | Backend already has egress | Rejected: contradicts ADR-012 and puts the browser-facing proxy in the token-holding process |
+
+**Decision (proposed):** add a sixth **network** (not a container) `public`: non-internal bridge, member **frontend
+only**, `com.docker.network.bridge.enable_ip_masquerade=false`. `edge`, `sonar-ui`, `core`, `db` stay internal; the
+scanner, SonarQube and PostgreSQL remain without any route out.
+
+**Consequences:**
+- The frontend gains an outbound route on Docker Desktop (verified). On native Linux Engine, disabling masquerade is
+  expected to prevent outbound NAT **[H-26, unverified]**.
+- The frontend's "must never reach the internet" becomes a configuration property (nginx makes no outbound
+  connections: fixed upstreams, Docker DNS resolver only, no user-controlled URLs) on Docker Desktop, and a network
+  property on Linux if H-26 holds. Residual risk: an RCE in nginx could open outbound connections. The frontend holds
+  no secrets and processes only operator requests.
+- No new container, dependency or published port. ST-HARD-01 expects `frontend` on `public`, `edge`, `sonar-ui`.
+
+## ADR-026 — Frontend runtime image: official nginx run as non-root *(Proposed — Phase 01)*
+
+**Context:** ADR-012 names `nginx-unprivileged`. On 2026-12-07 its newest stable build was nginx 1.30.6, which is
+affected by CVE-2026-123007, -123633, -121810, -123634, -113425, -125283, -118899 and -120967 (fixed in 1.30.7) and
+CVE-2026-132779 (fixed in 1.30.8) [nginx security advisories]. The official `nginx:1.30.8-alpine` image was patched.
+
+**Decision (proposed):** use the official `nginx` image, pinned by digest, and run it **unprivileged**: `user:
+101:101`, listen on 8080, all writable paths under a `/tmp` tmpfs, read-only root filesystem, `cap_drop: ALL`, image
+entrypoint scripts removed. This keeps ADR-012's intent (an unprivileged nginx as single entry point) with a patched
+nginx. Switch back to `nginx-unprivileged` when it ships a patched release, if preferred (one line in
+`frontend/Dockerfile`).
+
+**Consequences:** the non-root setup is maintained by the platform (nginx.conf, entrypoint) instead of the image
+vendor. Verified by ST-HARD-01 (non-root, read-only root, no capabilities).

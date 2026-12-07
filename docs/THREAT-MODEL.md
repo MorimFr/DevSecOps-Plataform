@@ -67,13 +67,15 @@
 | T-22 | Egress gateway abuse (E, I) | Scanner (or another container) uses the gateway outside a window, or to an internal target | M/H | Not a generic proxy: `CONNECT`-only, scanner-only. Default deny. Explicit destination allowlists. Windows opened only by backend state. Source-IP and per-window token checks. IP class blocking. Invariant: no window during `SCANNING`/`FINALIZING`. |
 | T-23 | Exfiltration during the acquisition window (I) | Exploited git sends data to the allowed (attacker) host | L/M | Window limited to one host for ≤ 10 min, only git runs, no other data in the workspace yet. Residual RR-1. |
 | T-24 | Upload endpoint CSRF (T) | Cross-site multipart form posts a ZIP | M/M | ADR-024: custom header + Origin + Sec-Fetch-Site required on uploads, `upload_id` bound to the session |
+| T-25 | Backend API reached from inside the stack (S, E) — *found in Phase 01* | A compromised scanner (or SonarQube) on `core` calls `backend:8000/api/*` directly, forging `Host`, `Origin` and `X-DSP-Request` headers, and acts as the operator | M/H | Phase 02: the backend API accepts requests only from the frontend (source address of the `edge` network peer, resolved from Docker DNS) and the worker/gateway listeners are separate. Until then the API exposes only `/api/health`. |
+| T-26 | Frontend outbound connectivity (I) — *found in Phase 01* | The publish network `public` gives nginx a route out on Docker Desktop (ADR-025) | L/L | nginx makes no outbound connections (fixed upstreams, Docker DNS only, no user URLs), non-root, read-only, no secrets. Linux: masquerade disabled (H-26). |
 
 ## 5. Threat → control → test traceability
 
 | Threat | Primary controls | Tests (TESTING-STRATEGY) |
 |---|---|---|
 | T-01, T-02 | Safe extractor, limits | ST-ZIP-01…06 |
-| T-03, T-22 | Egress gateway, allowlists, IP checks | ST-NET-01…09 |
+| T-03, T-22 | Egress gateway, allowlists, IP checks, tunnels terminated before scanning (RR-1) | ST-NET-01…10 |
 | T-04 | argv builders, ref validation | ST-INJ-01…03 |
 | T-05 | Local-dir containment | ST-PATH-01…03 |
 | T-06 | No symlinks, secret isolation | ST-LINK-01…03 |
@@ -91,11 +93,13 @@
 | T-18 | Loopback, remote guard | ST-HARD-02, ST-REM-01…02 |
 | T-20 | Classification, coverage | FT-CLS-01…03, FT-COV-01…03 |
 | T-23 | Window scope and timeout | ST-NET-05, ST-NET-06 |
+| T-25 | API source restriction (Phase 02) | ST-NET-11 |
+| T-26 | ADR-025, nginx configuration | `make net-check` (frontend egress reported), H-26 |
 
 ## 6. Residual risks — individual assessment (owner decision required per risk, P-04)
 
-Probability (P) and impact (I): L/M/H. No risk is accepted until the owner records a decision in the
-**Owner decision** column.
+Probability (P) and impact (I): L/M/H. **Owner decisions recorded 2026-12-07** (Phase 00 final approval). Each
+condition below is binding: a deployment that does not meet it is outside the accepted risk.
 
 ### RR-1 — Exfiltration during an acquisition egress window
 - **Description:** while the window is open (≤ 10 min, one allowlisted Git host), a git process compromised by a
@@ -114,6 +118,9 @@ Probability (P) and impact (I): L/M/H. No risk is accepted until the owner recor
 - **Justification for acceptance:** removing it would need a separate fetch container or TLS inspection. Both are
   excluded by the five-container constraint and the simplicity goal.
 - **Recommendation:** accept.
+- **Owner decision:** **accepted with condition.** Before any scanner tool starts, the gateway must **terminate every
+  existing tunnel** of the window, not only refuse new `CONNECT`s. The `SCANNING` transition is blocked until the
+  gateway reports zero open connections (ADR-021, test ST-NET-10).
 
 ### RR-2 — Unmasked source code and secrets in the SonarQube UI
 - **Description:** SonarQube's source viewer shows analysed files as they are, including any secret, for the lifetime
@@ -128,6 +135,7 @@ Probability (P) and impact (I): L/M/H. No risk is accepted until the owner recor
 - **Justification:** this is inherent to Q-01 (native UI access). The only full mitigation is removing the native UI
   link.
 - **Recommendation:** accept.
+- **Owner decision:** **accepted.**
 
 ### RR-3 — Residual persistence of SonarQube data on disk
 - **Description:** SonarQube/PostgreSQL use named volumes (P-02). Deleted projects, including **full source files**,
@@ -145,6 +153,7 @@ Probability (P) and impact (I): L/M/H. No risk is accepted until the owner recor
 - **Justification:** the owner chose configuration persistence and simplicity over ephemeral SonarQube storage (P-02).
   The SonarQube analysis can also be deselected per analysis for highly sensitive code.
 - **Recommendation:** accept, **on condition** that hosts processing sensitive code use full-disk encryption.
+- **Owner decision:** **accepted with condition:** full-disk encryption on every host that processes sensitive code.
 
 ### RR-4 — Memory not scrubbed (Python)
 - **Description:** Python cannot securely wipe memory. Tokens and results are dereferenced on logout or purge, but the
@@ -159,6 +168,7 @@ Probability (P) and impact (I): L/M/H. No risk is accepted until the owner recor
 - **Justification:** this is a language/runtime limitation. Alternatives (native secret store, another language) are
   disproportionate for the MVP.
 - **Recommendation:** accept.
+- **Owner decision:** **accepted.**
 
 ### RR-5 — Single-user trust model
 - **Description:** there is no platform login. Anyone who reaches the UI (local user of the machine, or anyone with SSH
@@ -175,6 +185,8 @@ Probability (P) and impact (I): L/M/H. No risk is accepted until the owner recor
 - **Justification:** "no administrative login" is an approved requirement. One operator per deployment is an explicit
   assumption (A-01).
 - **Recommendation:** accept, **on condition** of one operator per deployment and personal SSH keys.
+- **Owner decision:** **accepted with condition:** one operator per installation, and individual SSH keys for remote
+  deployments.
 
 ### RR-6 — Coverage gaps by design
 - **Description:**
@@ -186,6 +198,7 @@ Probability (P) and impact (I): L/M/H. No risk is accepted until the owner recor
   view and export, and the "not a certification" statement.
 - **Justification:** the owner accepted the coverage limitations in P-05.
 - **Recommendation:** accept (covered by P-05; confirm).
+- **Owner decision:** **accepted.**
 
 ### RR-7 — Host-level memory persistence outside container control
 - **Description:** data in RAM may reach disk through mechanisms the containers do not control:
@@ -197,6 +210,8 @@ Probability (P) and impact (I): L/M/H. No risk is accepted until the owner recor
   disable hibernation, FDE.
 - **Justification:** outside the application's control. Covered by host-hardening guidance.
 - **Recommendation:** accept.
+- **Owner decision:** **accepted with condition:** the host swap, hibernation and crash-dump protections (RUNBOOK) are
+  applied **before** the platform is used with sensitive data.
 
 ### RR-8 — Metadata in Docker log files on disk
 - **Description:** container stdout is stored by the Docker logging driver on host/VM disk. Platform logs exclude code,
@@ -206,19 +221,20 @@ Probability (P) and impact (I): L/M/H. No risk is accepted until the owner recor
   Optional `logging.driver: none` profile for `scanner` and `sonarqube`.
 - **Justification:** operability needs logs. The content is limited to metadata.
 - **Recommendation:** accept.
+- **Owner decision:** **accepted.**
 
 ### Summary
 
 | ID | Risk | P | I | Recommendation | Owner decision |
 |---|---|---|---|---|---|
-| RR-1 | Exfiltration during acquisition window | L | M | Accept | **Pending** |
-| RR-2 | Unmasked code/secrets in the SonarQube UI | H | M | Accept | **Pending** |
-| RR-3 | SonarQube data remanence on disk | H | M | Accept with FDE condition | **Pending** |
-| RR-4 | Memory not scrubbed | L | H | Accept | **Pending** |
-| RR-5 | Single-user trust model | M | H | Accept with one-operator condition | **Pending** |
-| RR-6 | Coverage gaps by design | H | M | Accept (P-05) | **Pending confirmation** |
-| RR-7 | Host swap/hibernation/crash dumps | L | M | Accept | **Pending** |
-| RR-8 | Log metadata on disk | M | L | Accept | **Pending** |
+| RR-1 | Exfiltration during acquisition window | L | M | Accept | **Accepted with condition:** all existing gateway connections terminated before scanners start (not only new `CONNECT`s blocked) |
+| RR-2 | Unmasked code/secrets in the SonarQube UI | H | M | Accept | **Accepted** |
+| RR-3 | SonarQube data remanence on disk | H | M | Accept with FDE condition | **Accepted with condition:** full-disk encryption on hosts processing sensitive code |
+| RR-4 | Memory not scrubbed | L | H | Accept | **Accepted** |
+| RR-5 | Single-user trust model | M | H | Accept with one-operator condition | **Accepted with condition:** one operator per installation, individual SSH keys remotely |
+| RR-6 | Coverage gaps by design | H | M | Accept (P-05) | **Accepted** |
+| RR-7 | Host swap/hibernation/crash dumps | L | M | Accept | **Accepted with condition:** host swap, hibernation and crash-dump protections applied before use with sensitive data |
+| RR-8 | Log metadata on disk | M | L | Accept | **Accepted** |
 
 ## 7. Review log
 
@@ -227,3 +243,5 @@ Probability (P) and impact (I): L/M/H. No risk is accepted until the owner recor
 | 2026-12-07 | 00 | Initial model. |
 | 2026-12-07 | 00 (final review) | Added T-20…T-24 (completeness, gateway, acquisition window, upload CSRF). Scanner isolation via ADR-021. tmpfs storage. Traceability table. |
 | 2026-12-07 | 00 (owner decisions) | P-01 gateway conditions (not a generic proxy, allowlists). P-02 SonarQube/PostgreSQL on volumes (RR-3 now certain). Individual residual-risk assessments, pending owner decisions. |
+| 2026-12-07 | 00 (final approval) | Owner decisions on RR-1…RR-8 recorded. RR-1 condition adds the "terminate existing tunnels" invariant (ST-NET-10). |
+| 2026-12-07 | 01 | T-25 (scanner/SonarQube can reach the backend API over `core`) and T-26 (frontend publish network has egress on Docker Desktop) found during the Phase 01 network checks. |

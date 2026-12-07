@@ -213,7 +213,7 @@ Disk-backed workspaces for very large repositories. Helm/Kustomize rendering.
 | P-01 | Egress gateway **approved with conditions**: no new containers or dependencies, not a generic proxy, deny by default with explicitly authorized destinations, closed while scanners run, negative security/isolation tests. | ADR-021, NFR-SEC-09, ST-NET-* |
 | P-02 | Resource targets: ≤ 3 GiB at rest, ≤ 6 GiB during analyses, future 4 vCPU / 8 GiB, repositories ≤ 1 GiB, all validated by benchmarks. tmpfs kept for the scanner (with limits and swap protection). SonarQube/PostgreSQL on named volumes with logical deletion and documented residual persistence. | ADR-022, NFR-PERF-*, ARCHITECTURE §12, SECURITY §9 |
 | P-03 | `/sonarqube` is the priority. `127.0.0.1:3001` is approved only as a fallback, without bypassing remote-access protection. | ADR-012 |
-| P-04 | Residual risks are to be presented individually. **Not automatically accepted.** Per-risk decisions are pending. | THREAT-MODEL §6, final review §6 |
+| P-04 | Residual risks presented individually, then decided by the owner (2026-12-07): all accepted, RR-1/3/5/7 with binding conditions. | THREAT-MODEL §6, final review §6 |
 | P-05 | Coverage limitations accepted. Never simulate coverage or present incomplete results as complete. | ADR-023, FR-COV-03 |
 
-Pending items: [reviews/PHASE-00-FINAL-REVIEW.md](reviews/PHASE-00-FINAL-REVIEW.md) §7.
+Phase 00 final approval and risk decisions: [reviews/PHASE-00-FINAL-REVIEW.md](reviews/PHASE-00-FINAL-REVIEW.md) §13.

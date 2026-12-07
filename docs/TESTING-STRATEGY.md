@@ -73,6 +73,8 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | ST-NET-07 | Gateway access from a non-scanner container, and without the window token | Refused |
 | ST-NET-08 | Not a generic proxy: absolute-URI `GET http://…`, `POST`, other methods, ports ≠ 443, `CONNECT` to a host outside the allowlists (incl. an allowlisted host that is not the window's target) | All refused, and logged as denied |
 | ST-NET-09 | Git URL on a host outside `DSP_EGRESS_GIT_HOSTS` | Rejected before any window opens (`EGRESS_HOST_NOT_ALLOWED`) |
+| ST-NET-10 | A tunnel opened during an acquisition window is still streaming when the window closes (RR-1 condition) | The tunnel is terminated (both sockets closed). The analysis does not enter `SCANNING` while any tunnel is open. No tool starts before the gateway reports zero tunnels. |
+| ST-NET-11 | Requests to `backend:8000/api/*` from the scanner and SonarQube containers, with forged `Host`, `Origin` and `X-DSP-Request` headers (T-25) | Refused. Only the frontend's requests are served. |
 | **ST-INJ-01** | Malicious refs (`--upload-pack=x`, `-b`, `a..b`, control characters) | Rejected before git runs |
 | ST-INJ-02 | Property-based argv builders | No user value becomes an option |
 | ST-INJ-03 | Malicious provider-returned names | Path-encoded and validated |
@@ -193,7 +195,7 @@ Results are recorded per phase. Container limits (ARCHITECTURE §12) are adjuste
 | FR-SRC-05 | ST-ZIP-01…06 |
 | FR-ANL-01…06, 12 | Engine unit/integration, FT-CAN-01, FT-FAIL-01 |
 | FR-ANL-07/08/13 | FT-CLS-01…03 |
-| FR-ANL-14, NFR-SEC-09 | ST-NET-01…09 |
+| FR-ANL-14, NFR-SEC-09 | ST-NET-01…10 |
 | FR-COV-01…04 | FT-COV-01…03, ST-EXEC-04/05 |
 | FR-RES-*, FR-EXP-* | Reporting tests, ST-XSS, ST-SEC-02 |
 | FR-RET-* | FT-RET-01, ST-DATA-01…05 |

@@ -1,7 +1,9 @@
 # Architecture
 
-> Status: **Phase 00 — final revision incorporating owner decisions P-01…P-05 (2026-12-07)**. Nothing described
-> here is implemented yet.
+> Status: **Phase 00 — final revision incorporating owner decisions P-01…P-05 (2026-12-07)**. **Phase 01 (Docker
+> foundation) is implemented** on branch `feat/phase-01-docker-foundation`: containers, networks, storage, hardening
+> and SonarQube bootstrap (§3). Everything from §4 onward is not implemented yet. Phase 01 results:
+> [reviews/PHASE-01-IMPLEMENTATION-REPORT.md](reviews/PHASE-01-IMPLEMENTATION-REPORT.md).
 > Every control is **designed, not validated**. Statements are marked **[Confirmed]** when backed by official
 > documentation (see §14) or **[Hypothesis H-xx]** when they must be proven during implementation (register in
 > [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md) §"Hypotheses register").
@@ -82,12 +84,15 @@ VM). The UI is always served on `http://127.0.0.1:3000` on the machine running i
 | `core` | yes | backend, scanner, sonarqube | Worker API. Scanner → egress gateway. Scanner → SonarQube (report upload). Backend → SonarQube Web API. |
 | `db` | yes | sonarqube, postgres | JDBC only. |
 | `egress` | **no** | backend | Backend's outbound HTTPS (provider APIs and gateway tunnels). |
+| `public` | **no** (`enable_ip_masquerade=false`) | frontend | Port publishing only (`127.0.0.1:3000`). **ADR-025, Proposed**: Docker cannot publish a port from a container attached only to internal networks (verified in Phase 01). |
 
 **[Confirmed]** `internal: true` creates an externally isolated network. **[Confirmed]** Since Docker Engine 26.0.0,
 DNS requests from a container connected only to internal networks are not forwarded to external DNS servers
 (CVE-2024-29018). The scanner is attached **only** to `core`, so it has neither an IP route nor external DNS
 resolution. **Requirement:** Docker Engine ≥ 26.0 (or a Docker Desktop release bundling it).
-**[Hypothesis H-04]** The same behaviour holds on Docker Desktop/WSL2.
+**[Verified on Docker Desktop 29.7.2/WSL2, Phase 01, H-04]** The same behaviour holds on Docker Desktop/WSL2: the
+scanner, SonarQube and PostgreSQL get neither a route nor external DNS (`make net-check`). On Docker Desktop the
+`public` network does give the frontend an outbound route (T-26, H-26).
 
 ### 3.3 Storage
 
@@ -96,7 +101,7 @@ resolution. **Requirement:** Docker Engine ≥ 26.0 (or a Docker Desktop release
 | `/workspaces` | **tmpfs** (initial `size=1280m`, tuned by benchmark; `memswap_limit == mem_limit`) | scanner | Per-analysis `src/`, intake archive, raw tool outputs, scanner work dirs | Deleted on discard/expiry/cancel/failure. Gone on any scanner restart. |
 | `/tmp` | tmpfs (small) | frontend, backend, scanner | Runtime temp | Container lifetime |
 | `tool_cache` | named volume (disk) | scanner | Trivy vulnerability DB and Java DB. **No user data.** | Until the next controlled update |
-| `sonarqube_data`, `sonarqube_extensions`, `postgres_data` (SonarQube file logs go to tmpfs via `SONAR_PATH_LOGS`) | named volumes (disk) | sonarqube, postgres | SonarQube configuration and state, incl. the **source code of the current analysis project** until the project is deleted | Configuration persists. Analysis projects are deleted **logically** (§8.3). Residual persistence on disk is documented in SECURITY §9 (RR-3). |
+| `sonarqube_data`, `sonarqube_extensions`, `postgres_data` (SonarQube file logs go to tmpfs via `SONAR_PATH_LOGS`; SonarQube's temp directory, `SONAR_PATH_TEMP`, is inside `sonarqube_data` because the exploded plugins need ~300 MiB per process) | named volumes (disk) | sonarqube, postgres | SonarQube configuration and state, incl. the **source code of the current analysis project** until the project is deleted | Configuration persists. Analysis projects are deleted **logically** (§8.3). Residual persistence on disk is documented in SECURITY §9 (RR-3). |
 | Local-directory sources | read-only bind mounts | scanner | Operator-allowlisted host directories | Host-owned |
 
 There is **no shared volume between backend and scanner**. tmpfs cannot be shared between containers **[Confirmed]**,
@@ -105,8 +110,9 @@ and sharing is not needed: ZIP uploads are streamed by the backend straight into
 **[Confirmed]** tmpfs usage counts against the container's memory limit. **[Confirmed]** tmpfs data may be written to
 swap. When `--memory-swap` equals `--memory`, the container has no access to swap. The scanner and the backend, which
 hold user data in tmpfs or memory, **must** set `memswap_limit == mem_limit`. The other services set it too by default.
-**[Hypothesis H-03]**
-This prevents tmpfs pages from being swapped on Linux and on Docker Desktop/WSL2.
+**[Verified on Docker Desktop/WSL2, Phase 01, H-03]**
+This prevents tmpfs pages from being swapped (`make swap-check`, ST-DATA-03). Native Linux still to be checked
+(Phase 08).
 
 ## 4. Component view
 

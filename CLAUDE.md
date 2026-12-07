@@ -8,9 +8,9 @@ A private, self-hosted, Docker-first DevSecOps platform. It runs SonarQube Commu
 and Checkov on demand and consolidates the results in a React UI. Read [README.md](README.md), then
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).
 
-**Current phase: 00 — Project Planning (owner decisions P-01…P-05 recorded; waiting for per-risk decisions on
-RR-1…RR-8 and the owner's final confirmation before Phase 01).** See
-[docs/reviews/PHASE-00-FINAL-REVIEW.md](docs/reviews/PHASE-00-FINAL-REVIEW.md).
+**Current phase: 01 — Docker Foundation** (Phase 00 approved 2026-12-07, residual risks decided). See
+[docs/reviews/PHASE-00-FINAL-REVIEW.md](docs/reviews/PHASE-00-FINAL-REVIEW.md) and
+[docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
 
 ## Process rules (non-negotiable)
 
@@ -36,7 +36,8 @@ RR-1…RR-8 and the owner's final confirmation before Phase 01).** See
 - The **scanner is attached only to the internal `core` network**. Outbound traffic goes only through the backend's
   egress gateway windows (acquisition, DB maintenance). Never during `SCANNING`/`FINALIZING` (ADR-021).
 - The egress gateway is **not a generic proxy**: `CONNECT`-only, scanner-only, deny by default, explicit allowlists
-  (`DSP_EGRESS_GIT_HOSTS`, fixed Trivy registries), Python standard library only. Negative tests ST-NET-01…09.
+  (`DSP_EGRESS_GIT_HOSTS`, fixed Trivy registries), Python standard library only.
+  Closing a window terminates every open tunnel before scanners start (RR-1). Negative tests ST-NET-01…10.
 - In the scanner and backend, source code, uploads and raw tool output live in **tmpfs** only, with
   `memswap_limit == mem_limit` (ADR-022). SonarQube and PostgreSQL use named volumes. Temporary Sonar projects are
   deleted logically, and physical remanence is a documented residual risk (RR-3). Never claim physical erasure.

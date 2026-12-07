@@ -52,8 +52,23 @@ hypothesis is resolved.**
 | H-23 | Tool processes cannot read the scanner worker's shared secret (separate UID, or a secret read at start and unmounted/unreadable) | 01/02 | Pass the secret through the environment of the worker only, with a process-separation design review |
 | H-24 | With a 1 GiB snapshot in tmpfs, the tool peaks fit the scanner memory limit and the stack peak stays ≤ 6 GiB | 03 | Owner decision: lower repository cap or higher scanner limit |
 | H-25 | SonarQube runs stably within 2.5 GiB with tuned heaps, and the whole stack idles at ≤ 3 GiB | 01 | Re-tune heaps. Report the deviation to the owner. |
+| H-26 | On native Linux Engine, a non-internal bridge with `enable_ip_masquerade=false` gives the frontend no outbound connectivity while the published port keeps working (ADR-025) | 01 (Linux host) / 08 | Host firewall rule (DOCKER-USER) documented in the RUNBOOK, or accept the configuration-level control |
 
 H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: they use named volumes.
+
+### Phase 01 outcomes (2026-12-07, Windows 11 + Docker Desktop 29.7.2 / WSL2 kernel 6.18; evidence in the Phase 01 report)
+
+| ID | Outcome | Evidence |
+|---|---|---|
+| H-01 | **Confirmed (HTTP level).** `/sonarqube` behind nginx: status, 301 to `/sonarqube/`, all 31 page assets under `/sonarqube/` load, login page, API. A manual browser walkthrough is still recommended. Port 3001 fallback not used. | `make net-check` |
+| H-03 | **Confirmed on Docker Desktop/WSL2.** `memory.swap.max = 0`, swap never used, writer OOM-killed at the limit; a swap-allowed control did swap (proves the probe). Native Linux: Phase 08. | `make swap-check` (ST-DATA-03) |
+| H-04 | **Confirmed on Docker Desktop/WSL2.** No route and no external DNS for scanner, SonarQube, PostgreSQL. | `make net-check` (ST-NET-01, ST-SQ-05) |
+| H-07 | **Confirmed on this workstation:** Docker Desktop's VM reports `vm.max_map_count = 1048576` without any host change. WSL2 Engine method documented in the RUNBOOK, not tested. | `make preflight` |
+| H-08 | **Confirmed.** All five services run with a read-only root filesystem (writable paths: tmpfs and named volumes only). | `make harden-check` |
+| H-22 | **Confirmed on Docker Desktop.** `local` driver, `max-size=10m`, `max-file=3`, `docker logs` works. | `docker inspect`, report §7 |
+| H-23 | **Separate tool UID: not possible** with `cap_drop: ALL` + `no-new-privileges` (no `setuid`). **Fallback applied:** secret only in the worker's environment, removed from `os.environ` at start, process non-dumpable, tools will get an allowlisted environment (`scrubbed_env`, unit-tested; no tools exist yet), no secret files in the scanner. Same-UID read of `/proc/1/environ` denied. Design review of process separation stays open for Phase 02/03. | `make net-check` (H-23 section), `scanner/tests` |
+| H-25 | **Confirmed at rest:** SonarQube 1.49 GiB of 2.5 GiB, stack 1.70 GiB (≤ 3 GiB). Behaviour during analyses: Phase 03 (H-24). | `make measure` (PT-01) |
+| H-26 | **Open.** Docker Desktop gives the `public` network a route out regardless of the masquerade option. Native Linux test pending. | `make net-check` (WARN) |
 
 ---
 
@@ -152,12 +167,15 @@ classification, SSE progress, cancellation, failure isolation, retention, purge,
    - deny by default, explicit allowlists (`DSP_EGRESS_GIT_HOSTS`, Trivy registries) and per-window single target;
    - IP class checks and pinning;
    - source and token checks, caps;
-   - "no window during `SCANNING`/`FINALIZING`" invariant.
+   - "no window during `SCANNING`/`FINALIZING`" invariant, and window close terminates every open tunnel before
+     `SCANNING` (RR-1 condition, ST-NET-10).
    It is standard library only, with no new dependency.
 5. Upload streaming path (`POST /api/uploads` → worker intake) with the ADR-024 guards.
 6. Request guards complete (ADR-024). In-memory rate limiting.
+7. API source restriction (T-25, Phase 01 finding): `/api/*` served only to the frontend's `edge` address;
+   ST-NET-11.
 
-**Tests:** FT-CLS-01, FT-CAN-01, FT-RET-01, ST-NET-02/04/05/06/07/08/09, ST-WEB-01…05, ST-DATA-02/04, ST-ZIP-04 (upload
+**Tests:** FT-CLS-01, FT-CAN-01, FT-RET-01, ST-NET-02/04/05/06/07/08/09/10/11, ST-WEB-01…05, ST-DATA-02/04, ST-ZIP-04 (upload
 cap), unit coverage floors.
 **Acceptance criteria:**
 - FR-ANL-01…08, 12, 13, 14 and FR-RET-01…05 demonstrated with the fake adapter.
@@ -198,7 +216,8 @@ egress during scans.
    development workstation needs ≥ 6 GiB for Docker, or a Linux benchmark host (R-27).
 
 **Tests:** adapter protocol (§7) for every tool, FT-CLS-02/03, FT-COV-01/02, ST-CFG-01…05, ST-EXEC-01…05, ST-NET-03,
-ST-SQ-01/02/04, ST-SEC-02, ST-LINK-01, FT-FAIL-01, PT-02, PT-03.
+ST-SQ-01/02/04, ST-SEC-02, ST-LINK-01, FT-FAIL-01, PT-02, PT-03. Phase 01 carry-over: check what SonarQube's Compute
+Engine leaves in `sonarqube_data/temp` after a task and after a restart (SECURITY §9 row "SonarQube temp directory").
 **Acceptance criteria:**
 - Every COVERAGE-MATRIX §7 example yields the expected classification.
 - `polyglot-vuln` → `PARTIAL` with the expected gaps. `python-clean-locked` → `COMPLETED`.

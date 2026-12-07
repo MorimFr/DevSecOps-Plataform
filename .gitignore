@@ -1,0 +1,22 @@
+# Generated secrets (deploy/scripts/bootstrap.sh). Never commit.
+deploy/secrets/*
+!deploy/secrets/README.md
+
+# Local overrides (e.g. DSP_PUBLIC_PORT)
+.env
+deploy/.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node
+node_modules/
+frontend/dist/
+
+# Local measurement output
+reports/local/

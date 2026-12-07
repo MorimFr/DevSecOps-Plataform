@@ -6,6 +6,9 @@
 > **Revision 2 (2026-12-07):** the owner decided P-01…P-05 ("Final Decisions & Phase 01 Authorization"). The outcomes are in
 > §11, the technical-blocker check is in §12, and §6, §7, §9 and §10 are updated. Text in §1–§5 describes the review
 > as delivered; where P-02 changed it, a note says so.
+>
+> **Revision 3 — final approval (2026-12-07):** the owner **approved Phase 00**, recorded a decision for each residual
+> risk (§6, §13) and **authorised Phase 01 — Docker Foundation**.
 
 ## 1. Executive summary
 
@@ -138,33 +141,34 @@ H-02 withdrawn by P-02).
 ## 6. Residual risks
 
 Per P-04, each residual risk is assessed individually in [THREAT-MODEL.md §6](../THREAT-MODEL.md), with its
-description, probability, impact, mitigation, justification and recommendation. **None is accepted automatically.**
+description, probability, impact, mitigation, justification and recommendation. None was accepted automatically; the
+owner decided each one on 2026-12-07.
 Summary:
 
 | ID | Residual risk | P | I | Recommendation | Owner decision |
 |---|---|---|---|---|---|
-| RR-1 | Exfiltration to the single allowed host during an acquisition window | L | M | Accept | Pending |
-| RR-2 | SonarQube UI shows unmasked code and secrets | H | M | Accept | Pending |
-| RR-3 | SonarQube/PostgreSQL disk remanence after logical deletion (volumes, P-02) | H | M | Accept, on condition of full-disk encryption on the host | Pending |
-| RR-4 | Python cannot scrub memory (tokens, buffers) | L | H | Accept | Pending |
-| RR-5 | Single-user trust model (no app login) | M | H | Accept, on condition of one operator and personal SSH keys only | Pending |
-| RR-6 | Coverage gaps by design | H | M | Accept (consistent with P-05) | Pending confirmation |
-| RR-7 | Host swap, hibernation and crash dumps | L | M | Accept | Pending |
-| RR-8 | Docker log metadata on disk | M | L | Accept | Pending |
+| RR-1 | Exfiltration to the single allowed host during an acquisition window | L | M | Accept | **Accepted with condition:** every existing gateway tunnel is terminated before scanners start; blocking new `CONNECT`s is not enough |
+| RR-2 | SonarQube UI shows unmasked code and secrets | H | M | Accept | **Accepted** |
+| RR-3 | SonarQube/PostgreSQL disk remanence after logical deletion (volumes, P-02) | H | M | Accept, on condition of full-disk encryption on the host | **Accepted with condition:** full-disk encryption on hosts processing sensitive code |
+| RR-4 | Python cannot scrub memory (tokens, buffers) | L | H | Accept | **Accepted** |
+| RR-5 | Single-user trust model (no app login) | M | H | Accept, on condition of one operator and personal SSH keys only | **Accepted with condition:** one operator per installation; individual SSH keys in remote deployments |
+| RR-6 | Coverage gaps by design | H | M | Accept (consistent with P-05) | **Accepted** |
+| RR-7 | Host swap, hibernation and crash dumps | L | M | Accept | **Accepted with condition:** host swap, hibernation and crash-dump protections applied before use with sensitive data |
+| RR-8 | Docker log metadata on disk | M | L | Accept | **Accepted** |
 
 Key project risks (ROADMAP §3): R-03 resource targets, R-05 compiled languages, R-14 SonarQube remanence, R-20 gateway
 correctness, R-27 workstation memory, R-28 1 GiB repository fit.
 
 ## 7. Decisions still requiring human approval
 
-P-01, P-02, P-03 and P-05 are decided (§11). Still open:
+None for Phase 00. P-01…P-05 are decided (§11) and every residual risk has an owner decision (§6). Items carried into
+Phase 01 and later:
 
-| ID | Decision | Recommendation | Blocks |
-|---|---|---|---|
-| **P-04** | Individual decision on each residual risk RR-1…RR-8 (§6, THREAT-MODEL §6): accept, accept with the stated condition, or reject (which requires a mitigation change). | See §6 per risk | Phase 00 closure |
-| **GO** | Owner's final confirmation to start Phase 01 — Docker Foundation | GO (§10) | Phase 01 |
-| *Optional* | Raise the WSL2 VM memory on the development workstation (e.g. 6–7 GB in `.wslconfig`), or provide a Linux host for analysis benchmarks (R-27) | Decide before Phase 03 | Not Phase 01 |
-| *Confirm* | Docker Desktop use is within its licence terms (< 250 employees and < USD 10 M revenue, or a paid subscription), or use Docker Engine in WSL2 (R-18) | Confirm | Not a technical blocker |
+| Item | Status |
+|---|---|
+| Raise the WSL2 VM memory on the development workstation (e.g. 6–7 GB in `.wslconfig`), or provide a Linux host for analysis benchmarks (R-27) | Decide before Phase 03. Host/WSL settings are not changed without authorisation. |
+| Docker Desktop use within its licence terms (< 250 employees and < USD 10 M revenue, or a paid subscription), or Docker Engine in WSL2 (R-18) | Owner confirmation (not technical) |
+| Owner conditions on RR-1, RR-3, RR-5, RR-7 | Tracked as gateway invariant (RR-1, Phase 02, ST-NET-10) and deployment prerequisites in the RUNBOOK (RR-3/5/7) |
 
 ## 8. Requirements compliance checklist (design level)
 
@@ -189,7 +193,7 @@ P-01, P-02, P-03 and P-05 are decided (§11). Still open:
 | tmpfs for untrusted data in the scanner/backend. Cleanup on every exit path | Designed (H-03) | ADR-022 |
 | SonarQube/PostgreSQL on volumes, logical deletion, documented remanence (P-02) | Designed. RR-3 decision pending | ADR-022, SECURITY §9 |
 | Logical vs physical deletion. Logs/swap/WAL/ES risks | Documented | SECURITY §9 |
-| Scanner egress restricted (not via telemetry flags) | Designed. Approved with conditions (P-01). ST-NET-01…09 planned | ADR-021 |
+| Scanner egress restricted (not via telemetry flags) | Designed. Approved with conditions (P-01). ST-NET-01…10 planned | ADR-021 |
 | Resource targets ≤ 3 GiB at rest / ≤ 6 GiB analysing / 4 vCPU-8 GiB / repos ≤ 1 GiB | Targets. Benchmarks PT-01…05 planned | ARCHITECTURE §12 |
 | Zip Slip/Bomb, Path Traversal, SSRF, Command Injection, CSRF | Designed | SECURITY §5–6, ST-* |
 | Non-root, no socket, no privileged, limits | Designed | SECURITY §3, ST-HARD-01 |
@@ -216,9 +220,9 @@ P-01, P-02, P-03 and P-05 are decided (§11). Still open:
 | 8 | No code implemented, no tools installed, no containers started, no commits | Done |
 | 9 | Owner decisions P-01, P-02, P-03, P-05 recorded in all documents | Done (§11) |
 | 10 | Residual risks RR-1…RR-8 presented individually (P-04) | Done (§6, THREAT-MODEL §6) |
-| 11 | Owner decision on each residual risk | **Pending** |
+| 11 | Owner decision on each residual risk | Done (2026-12-07, §6) |
 | 12 | Technical blockers for Phase 01 assessed | Done (§12): none |
-| 13 | Owner's final confirmation (GO) for Phase 01 | **Pending** |
+| 13 | Owner's final confirmation (GO) for Phase 01 | Done: **GO authorised** (2026-12-07) |
 
 ## 10. Recommendation
 
@@ -262,3 +266,20 @@ The recommendation changes to **NO-GO** if:
 | `vm.max_map_count ≥ 524288` | Not checked yet (no commands run that change the system). Checked by `make preflight` | Phase 01 preflight (H-07) |
 | Docker Desktop licence | Use must be within its terms, or Docker Engine in WSL2 is used instead | Owner confirmation (§7). Not technical |
 | Remaining hypotheses (H-01, H-03, H-04, H-07, H-08, H-22, H-23, H-25) | Each has a defined fallback that keeps the approved architecture | Resolved in Phase 01 |
+
+## 13. Final approval (2026-12-07)
+
+The owner approved Phase 00 and authorised **Phase 01 — Docker Foundation**. Residual-risk decisions:
+
+| ID | Decision | Where the condition is enforced |
+|---|---|---|
+| RR-1 | Accepted with condition: all existing gateway connections are terminated before scanners start | ADR-021 condition 4, THREAT-MODEL §6, ST-NET-10 (Phase 02) |
+| RR-2 | Accepted | — |
+| RR-3 | Accepted with condition: full-disk encryption on hosts processing sensitive code | RUNBOOK prerequisites, SECURITY §9 |
+| RR-4 | Accepted | — |
+| RR-5 | Accepted with condition: one operator per installation, individual SSH keys remotely | RUNBOOK prerequisites, ADR-015 |
+| RR-6 | Accepted | — |
+| RR-7 | Accepted with condition: host swap, hibernation and crash-dump protections before use with sensitive data | RUNBOOK prerequisites |
+| RR-8 | Accepted | — |
+
+**Final status: Phase 00 closed. GO for Phase 01.**
