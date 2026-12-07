@@ -2,6 +2,10 @@
 
 > Date: 2026-12-07. Scope: architecture review and the mandatory adjustments requested by the owner before Phase 01.
 > Nothing has been implemented. All controls are **designed, not validated**.
+>
+> **Revision 2 (2026-12-07):** the owner decided P-01…P-05 ("Final Decisions & Phase 01 Authorization"). The outcomes are in
+> §11, the technical-blocker check is in §12, and §6, §7, §9 and §10 are updated. Text in §1–§5 describes the review
+> as delivered; where P-02 changed it, a note says so.
 
 ## 1. Executive summary
 
@@ -12,8 +16,8 @@ Official documentation was re-checked for every disputed technical claim. Each c
 
 Main outcomes:
 - **Storage:** untrusted data (source, uploads, raw output) moves to **tmpfs**, with swap access denied per container.
-  There is no shared volume any more. The SonarQube/PostgreSQL storage target is also tmpfs (to be proven in Phase 01),
-  with a documented disk fallback.
+  There is no shared volume any more. *(Revised by P-02: SonarQube/PostgreSQL use named volumes with logical deletion
+  and documented remanence. The tmpfs option for them is withdrawn.)*
 - **Network:** the scanner loses its internet route entirely. Outbound traffic goes only through a **default-deny
   egress gateway** in the backend, which opens time-boxed windows for acquisition and DB updates. This adds no container,
   socket or privilege, but it is a new internal function and **needs approval** (ADR-021).
@@ -27,7 +31,9 @@ Main outcomes:
 - **Q-01 is feasible:** anonymous read-only access works for **public** projects with forced authentication off.
   Community Build 26.10 removed the "Anyone" group, so anonymous users cannot run analyses.
 
-**Recommendation: GO for Phase 01, conditional** on the approvals in §7 (P-01, P-02, P-04).
+**Recommendation (revision 2): GO for Phase 01, conditional** on the owner's per-risk decisions on RR-1…RR-8 and the
+owner's final confirmation (§10). P-01, P-02, P-03 and P-05 are decided (§11). There is no hard technical blocker
+(§12).
 
 ## 2. Problems identified
 
@@ -57,7 +63,7 @@ Main outcomes:
 
 | Correction (owner item) | Change | Documents |
 |---|---|---|
-| 1.1 Storage/privacy | Scanner workspace on tmpfs (1.5 GiB). No backend↔scanner volume (upload streamed). `memswap_limit == mem_limit` on data-bearing containers. Capacity rule (≈ 1 GiB of source, failure otherwise). SonarQube/PostgreSQL tmpfs target + disk fallback. Immediate wipe on cancel/failure. Logical vs physical deletion table including logs, swap (incl. WSL2), WAL, Elasticsearch, Docker log storage, hibernation and crash dumps. | ADR-022, ARCHITECTURE §3.3/§5.5/§12, SECURITY §7/§9, FR-RET-05/07 |
+| 1.1 Storage/privacy *(revised by P-02, see §11)* | Scanner workspace on tmpfs (1.5 GiB; now initial 1280 MiB). No backend↔scanner volume (upload streamed). `memswap_limit == mem_limit` on data-bearing containers. Capacity rule (≈ 1 GiB of source, failure otherwise). SonarQube/PostgreSQL tmpfs target + disk fallback. Immediate wipe on cancel/failure. Logical vs physical deletion table including logs, swap (incl. WSL2), WAL, Elasticsearch, Docker log storage, hibernation and crash dumps. | ADR-022, ARCHITECTURE §3.3/§5.5/§12, SECURITY §7/§9, FR-RET-05/07 |
 | 1.2 Egress | Scanner only on internal `core` (no route, no external DNS with Engine ≥ 26). Default-deny CONNECT gateway in the backend with acquisition and maintenance windows, IP pinning, SSRF classes, and the "no window during scanning" invariant. Six options evaluated. Telemetry flags demoted to defence in depth. Residual risks documented. | ADR-021, ARCHITECTURE §9, SECURITY §5.5/§11, T-22/T-23, ST-NET-* |
 | 1.3 Compiled languages | Removed the empty-binaries workaround. Java excluded via `sonar.exclusions` (as the official error message suggests) and reported UNAVAILABLE. C#/VB.NET UNAVAILABLE. Kotlin REDUCED. New COVERAGE-MATRIX (languages, IaC, SCA, secrets) with a responsibility model. "Not a certification" statement. | ADR-023, COVERAGE-MATRIX, ARCHITECTURE §7, FR-COV-* |
 | 1.4 Azure DevOps | Least privilege `vso.profile` + `vso.code` (confirmed per REST scopes), `.default` of a restricted registration, Web platform + PKCE (MSAL), manifest edit for `http://127.0.0.1`, MSA/Server limitations, policy ambiguity flagged, PAT `Code (Read)` fallback, memory-only tokens. | ADR-010, ARCHITECTURE §10 |
@@ -76,13 +82,13 @@ Main outcomes:
 | ADR-008 | Updated, Approved (Q-01) | Validated mechanism (CB 26.10 Anyone removal) |
 | ADR-009 | Updated, Approved | PKCE S256 confirmed, callback rules, PAT policies |
 | ADR-010 | Updated, Approved | Least-privilege scopes, `.default`, manifest redirect, limitations |
-| ADR-012 | Approved + contingency | Port 3001 fallback if H-01 fails (needs approval then) |
+| ADR-012 | Approved, fallback approved (P-03) | `/sonarqube` via the documented `sonar.web.context`. Port 3001 only if H-01 fails |
 | ADR-013 | Updated, Approved | DB updates via maintenance window, build-time fallback |
 | ADR-015 | Updated, Approved (Q-04) | SSH tunnel |
 | ADR-016, ADR-017 | Updated, Approved | Engine ≥ 26, WSL notes. Immediate wipe on cancel/failure |
-| **ADR-021** | **New, Proposed** | Scanner network isolation + egress gateway |
-| **ADR-022** | **New, Proposed** | tmpfs storage, SonarQube ephemeral storage target, sizing |
-| **ADR-023** | **New, Approved** | Classification and coverage model |
+| **ADR-021** | **New, Approved with conditions (P-01)** | Scanner network isolation + egress gateway |
+| **ADR-022** | **New, Approved as revised (P-02)** | Scanner tmpfs; SonarQube/PostgreSQL named volumes; resource targets |
+| **ADR-023** | **New, Approved (limitations accepted, P-05)** | Classification and coverage model |
 | **ADR-024** | **New, Approved** | Request-type and CSRF policy |
 
 ## 5. Official references used
@@ -123,32 +129,42 @@ Full list with URLs: [ARCHITECTURE.md §14.1](../ARCHITECTURE.md). Key sources f
   - CLI reference (§14.1)
 - **Semgrep:** supported languages https://semgrep.dev/docs/supported-languages, metrics, licensing (§14.1)
 
-Not confirmed by the documents read, and therefore registered as hypotheses: H-01…H-23 (IMPLEMENTATION-PLAN).
+- **SonarQube system properties** (`sonar.web.context`, confirmed for P-03):
+  https://docs.sonarsource.com/sonarqube-community-build/server-installation/system-properties/system-properties
+
+Not confirmed by the documents read, and therefore registered as hypotheses: H-01, H-03…H-25 (IMPLEMENTATION-PLAN;
+H-02 withdrawn by P-02).
 
 ## 6. Residual risks
 
-RR-1…RR-8 in [THREAT-MODEL.md §6](../THREAT-MODEL.md):
-- **RR-1:** possible exfiltration to the single allowed host during an acquisition window.
-- **RR-2:** the SonarQube UI shows unmasked code.
-- **RR-3:** disk remanence if the SonarQube tmpfs target fails.
-- **RR-4:** Python cannot scrub memory.
-- **RR-5:** single-user trust model.
-- **RR-6:** coverage gaps by design.
-- **RR-7:** host swap, hibernation and crash dumps.
-- **RR-8:** Docker log metadata on disk.
+Per P-04, each residual risk is assessed individually in [THREAT-MODEL.md §6](../THREAT-MODEL.md), with its
+description, probability, impact, mitigation, justification and recommendation. **None is accepted automatically.**
+Summary:
 
-Key project risks (ROADMAP §3): R-03 memory footprint, R-05 compiled languages, R-14 SonarQube tmpfs viability, R-17
-SonarQube sub-path, R-20 gateway correctness.
+| ID | Residual risk | P | I | Recommendation | Owner decision |
+|---|---|---|---|---|---|
+| RR-1 | Exfiltration to the single allowed host during an acquisition window | L | M | Accept | Pending |
+| RR-2 | SonarQube UI shows unmasked code and secrets | H | M | Accept | Pending |
+| RR-3 | SonarQube/PostgreSQL disk remanence after logical deletion (volumes, P-02) | H | M | Accept, on condition of full-disk encryption on the host | Pending |
+| RR-4 | Python cannot scrub memory (tokens, buffers) | L | H | Accept | Pending |
+| RR-5 | Single-user trust model (no app login) | M | H | Accept, on condition of one operator and personal SSH keys only | Pending |
+| RR-6 | Coverage gaps by design | H | M | Accept (consistent with P-05) | Pending confirmation |
+| RR-7 | Host swap, hibernation and crash dumps | L | M | Accept | Pending |
+| RR-8 | Docker log metadata on disk | M | L | Accept | Pending |
+
+Key project risks (ROADMAP §3): R-03 resource targets, R-05 compiled languages, R-14 SonarQube remanence, R-20 gateway
+correctness, R-27 workstation memory, R-28 1 GiB repository fit.
 
 ## 7. Decisions still requiring human approval
 
+P-01, P-02, P-03 and P-05 are decided (§11). Still open:
+
 | ID | Decision | Recommendation | Blocks |
 |---|---|---|---|
-| **P-01** | **ADR-021:** scanner on internal networks only, plus an egress gateway (CONNECT proxy, ~300 lines, standard library only) inside the backend. This is a new internal function and a network-design change, with no new container or dependency. | Approve. It is the only evaluated option meeting correction 1.2 within the constraints. | Phase 01 (network topology) |
-| **P-02** | **ADR-022 sizing and scope:** <br>• Docker memory ≥ 10 GiB (sum of limits ≈ 9.3 GiB); hosts with 16 GiB recommended. <br>• Scanner tmpfs 1.5 GiB, so repositories above ~1 GiB are **not supported in the MVP** (no disk fallback). <br>• SonarQube/PostgreSQL on tmpfs as the target, decided by the Phase 01 spike. | Approve. | Phase 01 |
-| P-03 | **Contingent (only if H-01 fails):** serve the SonarQube UI on a second loopback port `127.0.0.1:3001` through the frontend nginx. | Pre-approve as a contingency, or decide when H-01 is resolved. | Phase 01 (only if H-01 fails) |
-| **P-04** | Acceptance of residual risks RR-1…RR-8. | Accept. | Phase 00 closure |
-| P-05 | Acknowledge the classification consequence: most real-world Java, Kotlin, .NET, Maven, Helm or lockfile-less Node analyses will be **PARTIAL** by design. | Acknowledge. It follows the "never present limited as complete" rule. | — |
+| **P-04** | Individual decision on each residual risk RR-1…RR-8 (§6, THREAT-MODEL §6): accept, accept with the stated condition, or reject (which requires a mitigation change). | See §6 per risk | Phase 00 closure |
+| **GO** | Owner's final confirmation to start Phase 01 — Docker Foundation | GO (§10) | Phase 01 |
+| *Optional* | Raise the WSL2 VM memory on the development workstation (e.g. 6–7 GB in `.wslconfig`), or provide a Linux host for analysis benchmarks (R-27) | Decide before Phase 03 | Not Phase 01 |
+| *Confirm* | Docker Desktop use is within its licence terms (< 250 employees and < USD 10 M revenue, or a paid subscription), or use Docker Engine in WSL2 (R-18) | Confirm | Not a technical blocker |
 
 ## 8. Requirements compliance checklist (design level)
 
@@ -170,16 +186,18 @@ SonarQube sub-path, R-20 gateway correctness.
 | Native SonarQube UI, anonymous read-only inside the boundary (Q-01) | Designed. Validated against docs. Endpoints H-09 | ADR-008 |
 | PDF/HTML/JSON export | Designed | FR-EXP-* |
 | 60-minute retention. Discard. No history | Designed | FR-RET-* |
-| tmpfs for untrusted data. Cleanup on every exit path | Designed (H-02, H-03) | ADR-022 |
+| tmpfs for untrusted data in the scanner/backend. Cleanup on every exit path | Designed (H-03) | ADR-022 |
+| SonarQube/PostgreSQL on volumes, logical deletion, documented remanence (P-02) | Designed. RR-3 decision pending | ADR-022, SECURITY §9 |
 | Logical vs physical deletion. Logs/swap/WAL/ES risks | Documented | SECURITY §9 |
-| Scanner egress restricted (not via telemetry flags) | Designed. **Pending P-01** | ADR-021 |
+| Scanner egress restricted (not via telemetry flags) | Designed. Approved with conditions (P-01). ST-NET-01…09 planned | ADR-021 |
+| Resource targets ≤ 3 GiB at rest / ≤ 6 GiB analysing / 4 vCPU-8 GiB / repos ≤ 1 GiB | Targets. Benchmarks PT-01…05 planned | ARCHITECTURE §12 |
 | Zip Slip/Bomb, Path Traversal, SSRF, Command Injection, CSRF | Designed | SECURITY §5–6, ST-* |
 | Non-root, no socket, no privileged, limits | Designed | SECURITY §3, ST-HARD-01 |
 | Telemetry disabled | Designed (flags + isolation) | SECURITY §11 |
 | Pinned versions. Controlled updates | Designed | ADR-014 |
 | Remote access layer: SSH tunnel (Q-04) | Designed | ADR-015 |
 | Premium UI, dark/English default, light/pt-BR optional, Settings, localStorage | Designed | FR-UI-* |
-| `127.0.0.1:3000` | Designed (H-01 may add 3001, subject to P-03) | ADR-012 |
+| `127.0.0.1:3000` | Designed (`/sonarqube`; approved fallback 3001 only if H-01 fails, P-03) | ADR-012 |
 | Excluded technologies not used. No mandatory paid services | Compliant | REQUIREMENTS §5, ADR-016 |
 | Private, proprietary. Semgrep rules internal use | Compliant | ARCHITECTURE §14 |
 | Windows/Docker Desktop/WSL2, Linux, VPS, Azure feasibility | Assessed (H-03/04/07/18) | ARCHITECTURE §13 |
@@ -189,22 +207,58 @@ SonarQube sub-path, R-20 gateway correctness.
 | # | Criterion | Status |
 |---|---|---|
 | 1 | All ten original documents updated and consistent, plus COVERAGE-MATRIX and this review | Done |
-| 2 | Mandatory corrections 1.1–1.6 addressed | Done (1.2 pending approval P-01) |
+| 2 | Mandatory corrections 1.1–1.6 addressed | Done (1.2 approved with conditions, P-01) |
 | 3 | Q-01…Q-08 recorded. Q-01 feasibility validated | Done |
 | 4 | Canonical state model used consistently across all documents | Done |
 | 5 | Every claim marked Confirmed (with official source) or Hypothesis (with phase and fallback) | Done |
 | 6 | Every threat mapped to controls and tests. Every requirement mapped to tests | Done (THREAT-MODEL §5, TESTING-STRATEGY §10) |
 | 7 | Measurable acceptance criteria for each phase | Done |
 | 8 | No code implemented, no tools installed, no containers started, no commits | Done |
-| 9 | Pending decisions P-01, P-02, P-04 approved by the owner | **Pending** |
-| 10 | Owner GO for Phase 01 | **Pending** |
+| 9 | Owner decisions P-01, P-02, P-03, P-05 recorded in all documents | Done (§11) |
+| 10 | Residual risks RR-1…RR-8 presented individually (P-04) | Done (§6, THREAT-MODEL §6) |
+| 11 | Owner decision on each residual risk | **Pending** |
+| 12 | Technical blockers for Phase 01 assessed | Done (§12): none |
+| 13 | Owner's final confirmation (GO) for Phase 01 | **Pending** |
 
 ## 10. Recommendation
 
-**GO for Phase 01 — Docker Foundation, conditional on approval of P-01 (egress gateway), P-02 (sizing and tmpfs
-scope) and P-04 (residual risks).** P-03 can be pre-approved or deferred. P-05 is an acknowledgement.
+**GO for Phase 01 — Docker Foundation**, provided that:
+1. the owner records a decision for each of RR-1…RR-8 (§6); and
+2. the owner gives the final confirmation.
 
-Rationale: the remaining uncertainties are infrastructure hypotheses (H-01…H-04, H-07, H-08, H-22, H-23). Phase 01 is
-designed to resolve them first, each with a defined fallback. None of them invalidates the approved architecture. If
-P-01 is not approved, the recommendation becomes **NO-GO**: correction 1.2 would remain unmet, and an alternative
-network design would have to be agreed first.
+Until both happen, the status is **NO-GO (waiting)**. This is a process hold, not a technical problem.
+
+Rationale:
+- P-01, P-02, P-03 and P-05 are decided and reflected in every document.
+- No technical blocker exists for Phase 01 (§12).
+- The remaining uncertainties are infrastructure hypotheses (H-01, H-03, H-04, H-07, H-08, H-22, H-23, H-25). Phase 01
+  is designed to resolve them first, each with a defined fallback. None of them invalidates the approved architecture.
+
+The recommendation changes to **NO-GO** if:
+- the owner rejects a residual risk whose mitigation needs an architectural change (most likely RR-3 or RR-5); that
+  change must be agreed first; or
+- the owner withdraws or narrows a P-01 condition in a way that the gateway design cannot satisfy.
+
+## 11. Owner decisions (2026-12-07)
+
+| ID | Decision | Applied in |
+|---|---|---|
+| P-01 | ADR-021 **approved with conditions**: no new container or dependency; not a generic proxy; deny by default with explicitly authorised destinations; closed while the scanner runs tools; negative security and isolation tests. Consequence: Git URL hosts must be on `DSP_EGRESS_GIT_HOSTS` (R-29). | ADR-021, ARCHITECTURE §9, SECURITY §5.5, FR-SRC-03, NFR-SEC-09, ST-NET-08/09, CLAUDE.md |
+| P-02 | **Resource targets** ≤ 3 GiB at rest, ≤ 6 GiB during analyses, future 4 vCPU / 8 GiB, repositories ≤ 1 GiB, all validated by benchmarks. No fixed 10 GiB / 16 GiB requirement. Scanner keeps tmpfs with limits and swap protection. SonarQube/PostgreSQL on named volumes, logical deletion, residual persistence documented. | ADR-022, ARCHITECTURE §3.3/§8.3/§12, SECURITY §3/§9, NFR-PERF-*, FR-RET-07, PT-01…05, H-24/H-25 (H-02 withdrawn), README |
+| P-03 | `/sonarqube` via the documented `sonar.web.context` is the priority. `127.0.0.1:3001` is approved **only as a fallback**, without bypassing the remote-access protection (loopback only, Host allowlist, SSH tunnel, remote guard). | ADR-012, ARCHITECTURE §8.4, R-17 |
+| P-04 | Residual risks presented individually. **Not automatically approved.** Decisions pending. | THREAT-MODEL §6, §6 above |
+| P-05 | Coverage limitations accepted. Coverage is never simulated, and incomplete results are never presented as complete. | ADR-023, COVERAGE-MATRIX |
+
+## 12. Technical blockers for Phase 01
+
+**Result: no hard technical blocker.** Checked items:
+
+| Item | Finding | Status |
+|---|---|---|
+| Docker Engine version (internal-network DNS isolation, CVE-2024-29018, needs ≥ 26.0) | Docker Desktop reports Engine 29.7.2 on the development workstation | OK |
+| cgroup v2 / memory limits under WSL2 | Docker Desktop on WSL2 uses cgroup v2. `memswap_limit` behaviour is verified in Phase 01 (ST-DATA-03, H-04) | To verify in Phase 01 (H-04) |
+| Memory for Phase 01 | Docker VM has ~4.7 GiB (WSL default on a ~9.8 GiB host). Enough for the at-rest target (≤ 3 GiB) | OK for Phase 01 |
+| Memory for analyses (Phase 03+) | ~4.7 GiB is below the 6 GiB analysis target | Not a Phase 01 blocker. Before Phase 03: raise WSL `memory` (e.g. 6–7 GB) or benchmark on a Linux host (R-27) |
+| `vm.max_map_count ≥ 524288` | Not checked yet (no commands run that change the system). Checked by `make preflight` | Phase 01 preflight (H-07) |
+| Docker Desktop licence | Use must be within its terms, or Docker Engine in WSL2 is used instead | Owner confirmation (§7). Not technical |
+| Remaining hypotheses (H-01, H-03, H-04, H-07, H-08, H-22, H-23, H-25) | Each has a defined fallback that keeps the approved architecture | Resolved in Phase 01 |

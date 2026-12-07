@@ -71,6 +71,8 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | ST-NET-05 | DNS rebinding (test resolver flips the answer) | The gateway connects only to the validated IP |
 | ST-NET-06 | Acquisition window scope | Only the validated host is reachable, the window closes at acquisition end or after 10 min |
 | ST-NET-07 | Gateway access from a non-scanner container, and without the window token | Refused |
+| ST-NET-08 | Not a generic proxy: absolute-URI `GET http://…`, `POST`, other methods, ports ≠ 443, `CONNECT` to a host outside the allowlists (incl. an allowlisted host that is not the window's target) | All refused, and logged as denied |
+| ST-NET-09 | Git URL on a host outside `DSP_EGRESS_GIT_HOSTS` | Rejected before any window opens (`EGRESS_HOST_NOT_ALLOWED`) |
 | **ST-INJ-01** | Malicious refs (`--upload-pack=x`, `-b`, `a..b`, control characters) | Rejected before git runs |
 | ST-INJ-02 | Property-based argv builders | No user value becomes an option |
 | ST-INJ-03 | Malicious provider-returned names | Path-encoded and validated |
@@ -109,11 +111,11 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | ST-SQ-03 | The default admin password does not work after bootstrap | True |
 | ST-SQ-04 | Project analysis token works only for its own project. Revoked at purge. | True |
 | ST-SQ-05 | SonarQube has no egress. It is reachable only via the frontend proxy and `core`. | True |
-| **ST-DATA-01** | Canary string from a fixture searched across all Docker volumes and container writable layers after an analysis and after discard | Not found (SonarQube volumes excluded only in the ADR-022 fallback) |
+| **ST-DATA-01** | Canary string from a fixture searched across all Docker volumes and container writable layers after an analysis and after discard | Not found outside the SonarQube/PostgreSQL volumes. Its presence there is recorded as RR-3 evidence. |
 | ST-DATA-02 | Discard / expiry / cancel / failure / restart paths each remove the workspace, Sonar project and token | True within 30 s |
 | ST-DATA-03 | Scanner container swap usage under memory pressure (`memory.swap.current`) | 0 (H-03) |
 | ST-DATA-04 | Workspace capacity overflow | `FAILED` with `WORKSPACE_CAPACITY_EXCEEDED`, no partial data left |
-| ST-DATA-05 | SonarQube/PostgreSQL restart on tmpfs | All SonarQube data gone. Bootstrap restores a working, hardened instance (H-02). |
+| ST-DATA-05 | SonarQube logical deletion: after purge, the project, its issues, its sources and its token are not retrievable via the Web API, and no `dsp-*` project remains after the startup sweep | True |
 | ST-DATA-06 | Log content audit after a full analysis | No source code, secrets or finding text in the logs |
 | **ST-SUP-01** | All images/binaries pinned and verified (digests, checksums) | True |
 | ST-SUP-02 | Blocked Trivy versions rejected by the build | True |
@@ -134,6 +136,18 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | FT-RET-01 | Fake-clock retention | Available at 59:59, purged by 60:00 + 30 s |
 | FT-CAN-01 | Cancel during each phase | Process group gone ≤ 10 s, workspace wiped ≤ 15 s, `CANCELLED` |
 | FT-FAIL-01 | SonarQube stopped | SonarQube adapter `FAILED`, others run, `PARTIAL` |
+
+## 6a. Performance benchmarks (owner targets, P-02)
+
+| ID | Benchmark | Target |
+|---|---|---|
+| PT-01 | Whole stack at rest, 10 minutes after healthy (`docker stats` sum) | ≤ 3 GiB |
+| PT-02 | Peak during analysis of `polyglot-vuln` and of a ~50k LOC reference repository | ≤ 6 GiB |
+| PT-03 | Worst case: 1 GiB snapshot (generated fixture) | Peak ≤ 6 GiB, no OOM kill. Correct status if limits are hit (H-24). |
+| PT-04 | Full journey on a 4 vCPU / 8 GiB Linux VM | Completes. PT-01/02 hold. |
+| PT-05 | Cold start until healthy | ≤ 4 min |
+
+Results are recorded per phase. Container limits (ARCHITECTURE §12) are adjusted from them.
 
 ## 7. Adapter test protocol (per tool and pinned version)
 
@@ -179,7 +193,7 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | FR-SRC-05 | ST-ZIP-01…06 |
 | FR-ANL-01…06, 12 | Engine unit/integration, FT-CAN-01, FT-FAIL-01 |
 | FR-ANL-07/08/13 | FT-CLS-01…03 |
-| FR-ANL-14, NFR-SEC-09 | ST-NET-01…03 |
+| FR-ANL-14, NFR-SEC-09 | ST-NET-01…09 |
 | FR-COV-01…04 | FT-COV-01…03, ST-EXEC-04/05 |
 | FR-RES-*, FR-EXP-* | Reporting tests, ST-XSS, ST-SEC-02 |
 | FR-RET-* | FT-RET-01, ST-DATA-01…05 |
@@ -189,7 +203,7 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | NFR-SEC-06/07 | ST-HARD-01/02, ST-DATA-03 |
 | NFR-SEC-11 | ST-REM-01/02 |
 | NFR-SEC-12 | ST-DATA-01…06 |
-| NFR-PERF-* | Performance runs |
+| NFR-PERF-* | PT-01…05 |
 
 The full per-requirement matrix is produced in Phase 08.
 

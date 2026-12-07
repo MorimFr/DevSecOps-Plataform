@@ -28,8 +28,7 @@ hypothesis is resolved.**
 
 | ID | Hypothesis | Phase | Fallback if false |
 |---|---|---|---|
-| H-01 | SonarQube CB works under `sonar.web.context=/sonarqube` behind nginx | 01 | ADR-012 contingency: UI on `127.0.0.1:3001` (needs approval) |
-| H-02 | PostgreSQL PGDATA and the SonarQube data dir (ES) run on tmpfs within +1.5 GiB, and the cold start incl. bootstrap is ≤ 4 min | 01 | Named volumes. Remanence documented (RR-3). |
+| H-01 | The documented `sonar.web.context=/sonarqube` behaves correctly behind the nginx proxy (UI, API, assets, redirects) | 01 | Approved fallback: UI on `127.0.0.1:3001` (P-03) |
 | H-03 | `memswap_limit == mem_limit` prevents tmpfs/anonymous pages of the container from being swapped (Linux and Docker Desktop/WSL2) | 01 | Recommend host/WSL `swap=0`. Residual risk extended. |
 | H-04 | Internal-only networks give no route and no external DNS on Docker Desktop/WSL2 (confirmed for Engine ≥ 26 in the docs) | 01 | Block the unsupported runtime version in preflight |
 | H-05 | git clones through the CONNECT gateway via `http.proxy` | 02 | Investigate git/curl proxy settings. Otherwise ADR revision. |
@@ -51,6 +50,10 @@ hypothesis is resolved.**
 | H-21 | No tool hangs beyond its timeout when egress is blocked | 03 | Tighter timeouts, flags |
 | H-22 | Docker logging driver behaviour (`local`, rotation) on all targets | 01 | json-file with rotation |
 | H-23 | Tool processes cannot read the scanner worker's shared secret (separate UID, or a secret read at start and unmounted/unreadable) | 01/02 | Pass the secret through the environment of the worker only, with a process-separation design review |
+| H-24 | With a 1 GiB snapshot in tmpfs, the tool peaks fit the scanner memory limit and the stack peak stays ≤ 6 GiB | 03 | Owner decision: lower repository cap or higher scanner limit |
+| H-25 | SonarQube runs stably within 2.5 GiB with tuned heaps, and the whole stack idles at ≤ 3 GiB | 01 | Re-tune heaps. Report the deviation to the owner. |
+
+H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: they use named volumes.
 
 ---
 
@@ -69,9 +72,10 @@ and tests (THREAT-MODEL §5).
 
 ## Phase 01 — Docker Foundation
 
-**Objectives:** reproducible, hardened five-container stack with the final network topology (scanner isolated), tmpfs
-storage, SonarQube bootstrapped securely. Infrastructure hypotheses resolved. No business logic.
-**Dependencies:** Phase 00 GO. Approval of ADR-021 (network topology) and ADR-022 sizing.
+**Objectives:** reproducible, hardened five-container stack with the final network topology (scanner isolated),
+scanner tmpfs, SonarQube/PostgreSQL on named volumes, SonarQube bootstrapped securely. Infrastructure hypotheses
+resolved. Resource baseline measured. No business logic.
+**Dependencies:** owner decisions on RR-1…RR-8 (P-04) and the owner's final confirmation.
 **Tasks:**
 1. Pin versions and digests:
    - SonarQube Community Build (latest 26.x);
@@ -96,14 +100,18 @@ storage, SonarQube bootstrapped securely. Infrastructure hypotheses resolved. No
 6. Scanner skeleton: worker `/health` with shared-secret auth. Tool user separated from the worker user (H-23).
 7. SonarQube config: telemetry off, update centre off, `sonar.forceAuthentication=false`, default project visibility
    private, `sonar.web.context` (H-01), heap tuning, logs to tmpfs/stdout.
-8. **Spike H-02:** PostgreSQL + SonarQube data on tmpfs. Measure memory and cold start. Decide target or fallback and
-   record it in ADR-022.
-9. `bootstrap.sh` (idempotent, runs on every start when on tmpfs):
+8. **Resource baseline (PT-01, PT-05, H-25):** measure the stack at rest and at cold start with the initial limits
+   (ARCHITECTURE §12). Tune SonarQube heaps. Record the results.
+9. `bootstrap.sh` (idempotent; SonarQube/PostgreSQL volumes persist):
    - generate secrets with a CSPRNG (first run only);
    - set the admin password;
+   - set `sonar.forceAuthentication=false` via the settings API;
+   - set default project visibility to private;
    - verify that anonymous users can only browse.
-10. `preflight.sh`: Docker Engine ≥ 26, `vm.max_map_count`/`fs.file-max`, available memory ≥ 10 GiB, free disk,
-    WSL2 checks (H-07).
+10. `preflight.sh`:
+    - Docker Engine ≥ 26, `vm.max_map_count`/`fs.file-max` (H-07), free disk;
+    - memory available to Docker, reported against the targets as a warning, not a hard requirement;
+    - WSL2 checks.
 11. `harden-check.sh` (ST-HARD-01/02). Network isolation check (ST-NET-01).
 12. Makefile (`up`, `down`, `logs`, `bootstrap`, `preflight`, `reset`, `check`). `.gitignore`, `.dockerignore`,
     `.editorconfig`.
@@ -111,16 +119,17 @@ storage, SonarQube bootstrapped securely. Infrastructure hypotheses resolved. No
 
 **Deliverables:** compose files, Dockerfiles (skeletons), nginx config, scripts, `VERSIONS.md`, runbook draft, an
 H-01…H-04/H-07/H-08/H-22 resolution note, and a measured resource baseline.
-**Tests:** `docker compose config`, Hadolint, ST-HARD-01/02, ST-NET-01, ST-SQ-03, ST-SQ-05, ST-DATA-03 (swap), ST-DATA-05
-(if the tmpfs target is adopted). Smoke test on Linux and on Windows/WSL2.
+**Tests:** `docker compose config`, Hadolint, ST-HARD-01/02, ST-NET-01, ST-SQ-03, ST-SQ-05, ST-DATA-03 (swap), PT-01,
+PT-05. Smoke test on Windows/Docker Desktop (development workstation). Linux smoke test when a Linux host is
+available.
 **Acceptance criteria:**
 - `make up` on a clean machine → 5 healthy services in ≤ 4 min (images present).
 - ST-HARD-01/02 and ST-NET-01 pass. The scanner cannot resolve or reach any external host.
-- Idle memory ≤ 4 GiB. Sum of limits ≤ 10 GiB.
+- Stack at rest ≤ 3 GiB (PT-01). Any deviation is reported to the owner with measurements, never silently accepted.
 - SonarQube: default admin rejected, telemetry off, anonymous users can only browse.
 - No secrets in git. `make reset` returns to a pristine state.
-- Each Phase-01 hypothesis is marked confirmed, or its fallback is applied and documented (with owner approval for the
-  ADR-012 contingency).
+- Each Phase-01 hypothesis is marked confirmed, or its fallback is applied and documented. The ADR-012 fallback (port
+  3001) is used only if H-01 fails.
 
 ---
 
@@ -138,16 +147,18 @@ classification, SSE progress, cancellation, failure isolation, retention, purge,
    - single-slot lock, scanner client, SSE;
    - retention scheduler (fake clock);
    - Discard, idempotent purge, startup sweep.
-4. **Egress gateway** (ADR-021):
-   - CONNECT proxy and window policy;
+4. **Egress gateway** (ADR-021, owner conditions P-01):
+   - `CONNECT`-only, scanner-only (not a generic proxy);
+   - deny by default, explicit allowlists (`DSP_EGRESS_GIT_HOSTS`, Trivy registries) and per-window single target;
    - IP class checks and pinning;
    - source and token checks, caps;
-   - "no window during `SCANNING`" invariant.
+   - "no window during `SCANNING`/`FINALIZING`" invariant.
+   It is standard library only, with no new dependency.
 5. Upload streaming path (`POST /api/uploads` → worker intake) with the ADR-024 guards.
 6. Request guards complete (ADR-024). In-memory rate limiting.
 
-**Tests:** FT-CLS-01, FT-CAN-01, FT-RET-01, ST-NET-02/04/05/06/07, ST-WEB-01…05, ST-DATA-02/04, ST-ZIP-04 (upload cap),
-unit coverage floors.
+**Tests:** FT-CLS-01, FT-CAN-01, FT-RET-01, ST-NET-02/04/05/06/07/08/09, ST-WEB-01…05, ST-DATA-02/04, ST-ZIP-04 (upload
+cap), unit coverage floors.
 **Acceptance criteria:**
 - FR-ANL-01…08, 12, 13, 14 and FR-RET-01…05 demonstrated with the fake adapter.
 - Cancel: process group gone ≤ 10 s, workspace wiped ≤ 15 s.
@@ -183,9 +194,11 @@ egress during scans.
 5. "Update vulnerability databases" maintenance action through a gateway window (H-06).
 6. Coverage report assembly. Edition limitations text.
 7. Gitleaks vs Betterleaks note (ADR-019). Update COVERAGE-MATRIX with the H-16/H-17 outcomes.
+8. Analysis benchmarks PT-02 and PT-03 (H-24). Tune the scanner limit and tmpfs size. Before this task, the
+   development workstation needs ≥ 6 GiB for Docker, or a Linux benchmark host (R-27).
 
 **Tests:** adapter protocol (§7) for every tool, FT-CLS-02/03, FT-COV-01/02, ST-CFG-01…05, ST-EXEC-01…05, ST-NET-03,
-ST-SQ-01/02/04, ST-SEC-02, ST-LINK-01, FT-FAIL-01.
+ST-SQ-01/02/04, ST-SEC-02, ST-LINK-01, FT-FAIL-01, PT-02, PT-03.
 **Acceptance criteria:**
 - Every COVERAGE-MATRIX §7 example yields the expected classification.
 - `polyglot-vuln` → `PARTIAL` with the expected gaps. `python-clean-locked` → `COMPLETED`.
@@ -193,6 +206,8 @@ ST-SQ-01/02/04, ST-SEC-02, ST-LINK-01, FT-FAIL-01.
 - No outbound connection attempt succeeds during scans (gateway log shows none allowed).
 - Secrets masked in all normalized output.
 - No `sonar.java.binaries` property is set anywhere.
+- Stack peak during an analysis ≤ 6 GiB (PT-02). A 1 GiB repository fits (PT-03), or the deviation is reported to the
+  owner for a decision.
 
 ---
 
@@ -209,7 +224,8 @@ ST-SQ-01/02/04, ST-SEC-02, ST-LINK-01, FT-FAIL-01.
    - accounts/profile/projects/repos/refs listing;
    - clone via bearer (H-11) or PAT fallback;
    - manifest redirect runbook, MSA and tenant-consent guidance (H-14).
-4. Git URL provider: validation, temporary credential via `GIT_ASKPASS`, acquisition window.
+4. Git URL provider: validation, host allowlist `DSP_EGRESS_GIT_HOSTS` (error `EGRESS_HOST_NOT_ALLOWED`, P-01),
+   temporary credential via `GIT_ASKPASS`, acquisition window.
 5. Local directory provider: allowlist config, read-only mounts, containment, snapshot copy without links (H-18).
 6. ZIP provider: safe extractor in the scanner.
 7. Shallow/history clone (depth 1 / ≤ 500), capacity checks.
@@ -276,7 +292,7 @@ scan. Residual-risk sign-off.
 **Objectives:** prove the release candidate on every supported target.
 **Dependencies:** Phase 07.
 **Tasks:** platform matrix (Linux, Windows + Docker Desktop, Windows + Engine in WSL2, VPS, Azure VM; arm64 best effort
-H-20). Performance (NFR-PERF). Egress capture audit (packet/DNS capture shows only allowed destinations during windows,
+H-20). Performance (NFR-PERF, PT-01…05, including PT-04 on a 4 vCPU / 8 GiB VM). Egress capture audit (packet/DNS capture shows only allowed destinations during windows,
 none during scans). Full traceability matrix. Fixes. Evaluate project CI/CD (Q-07).
 **Acceptance criteria:** all release gates green. Every Must requirement traced to a passing test. Budgets met or
 deviations approved.

@@ -8,7 +8,8 @@ A private, self-hosted, Docker-first DevSecOps platform. It runs SonarQube Commu
 and Checkov on demand and consolidates the results in a React UI. Read [README.md](README.md), then
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).
 
-**Current phase: 00 — Project Planning (final review done; waiting for human GO).** See
+**Current phase: 00 — Project Planning (owner decisions P-01…P-05 recorded; waiting for per-risk decisions on
+RR-1…RR-8 and the owner's final confirmation before Phase 01).** See
 [docs/reviews/PHASE-00-FINAL-REVIEW.md](docs/reviews/PHASE-00-FINAL-REVIEW.md).
 
 ## Process rules (non-negotiable)
@@ -34,8 +35,15 @@ and Checkov on demand and consolidates the results in a React UI. Read [README.m
 - Untrusted content (clone, unzip, copy, tool runs) is handled **only in the scanner**.
 - The **scanner is attached only to the internal `core` network**. Outbound traffic goes only through the backend's
   egress gateway windows (acquisition, DB maintenance). Never during `SCANNING`/`FINALIZING` (ADR-021).
-- Source code, uploads and raw tool output live in **tmpfs** only. Every data-bearing container sets
-  `memswap_limit == mem_limit` (ADR-022).
+- The egress gateway is **not a generic proxy**: `CONNECT`-only, scanner-only, deny by default, explicit allowlists
+  (`DSP_EGRESS_GIT_HOSTS`, fixed Trivy registries), Python standard library only. Negative tests ST-NET-01…09.
+- In the scanner and backend, source code, uploads and raw tool output live in **tmpfs** only, with
+  `memswap_limit == mem_limit` (ADR-022). SonarQube and PostgreSQL use named volumes. Temporary Sonar projects are
+  deleted logically, and physical remanence is a documented residual risk (RR-3). Never claim physical erasure.
+- Resource targets (not yet validated): ≤ 3 GiB at rest, ≤ 6 GiB during an analysis, 4 vCPU / 8 GiB host, repos
+  ≤ 1 GiB (ARCHITECTURE §12).
+- SonarQube is served at `/sonarqube` (`sonar.web.context`). The `127.0.0.1:3001` fallback applies only if H-01 fails
+  (ADR-012).
 - One active analysis. Sequential executor behind an `Executor` interface.
 - Canonical states and classification are defined in ARCHITECTURE §5.1 (ADR-023): `COMPLETED`, `PARTIAL`, `FAILED`,
   `CANCELLED`. Tool statuses: `NOT_SELECTED`, `NOT_APPLICABLE`, `PENDING`, `RUNNING`, `SUCCEEDED`, `LIMITED`, `FAILED`,

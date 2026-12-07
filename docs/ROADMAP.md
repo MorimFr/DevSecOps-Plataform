@@ -1,6 +1,7 @@
 # Roadmap
 
-> Status: **Phase 00 — final review complete, awaiting the GO decision** (see
+> Status: **Phase 00 — owner decisions recorded. Awaiting residual-risk decisions (P-04) and final owner
+> confirmation** (see
 > [reviews/PHASE-00-FINAL-REVIEW.md](reviews/PHASE-00-FINAL-REVIEW.md)). Each phase ends with a gate that requires
 > explicit human approval. Detailed per-phase content: [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
 
@@ -9,7 +10,7 @@
 | Phase | Name | Goal | Depends on |
 |---|---|---|---|
 | 00 | Project Planning | Approved architecture, requirements, security model, plan | — |
-| 01 | Docker Foundation | Hardened five-container stack with network isolation and tmpfs storage. SonarQube bootstrapped. Infrastructure hypotheses proven. | 00 |
+| 01 | Docker Foundation | Hardened five-container stack with network isolation, scanner tmpfs and SonarQube/PostgreSQL volumes. SonarQube bootstrapped. Infrastructure hypotheses proven. Resource baseline measured. | 00 |
 | 02 | Scan Engine | Worker API, executor, workspaces, lifecycle, classification, retention, cancellation, **egress gateway** (fake adapter) | 01 |
 | 03 | Scanner Integration | Five adapters, coverage model, normalization, dedup, masking, offline DBs | 02 |
 | 04 | Source Providers | GitHub, Azure DevOps, Git URL, local directory, ZIP | 02 (03 for E2E) |
@@ -30,7 +31,7 @@ Security is continuous: each phase implements and tests its own controls. Phase 
 
 | Milestone | Definition (measurable) |
 |---|---|
-| M1 (end of 01) | `make up` → 5 healthy services ≤ 4 min. ST-HARD-01/02 and ST-NET-01 pass. Infrastructure hypotheses H-01…H-04, H-07, H-08 resolved. |
+| M1 (end of 01) | `make up` → 5 healthy services ≤ 4 min. ST-HARD-01/02 and ST-NET-01 pass. PT-01 (≤ 3 GiB at rest) measured. Infrastructure hypotheses H-01, H-03, H-04, H-07, H-08, H-22, H-25 resolved. |
 | M2 (end of 03) | A ZIP analysed by all five tools via the API, with correct classification and coverage for all fixtures (FT-CLS-02). |
 | M3 (end of 04) | All five sources work. ST-SEC-01 passes for every credential type. |
 | M4 (end of 06) | E2E journeys 1–5 pass in both languages and themes. |
@@ -45,7 +46,7 @@ P = probability, I = impact (L/M/H). Status reflects the final Phase 00 review.
 |---|---|---|---|---|---|
 | R-01 | SonarQube CB: one branch per project | H | M | Ephemeral project per analysis (ADR-007) | 03 |
 | R-02 | CB language coverage reduced (26.11 removals; no C/C++/Swift) | H | M | COVERAGE-MATRIX, Semgrep as SAST sentinel, explicit gaps | 03 |
-| R-03 | Memory footprint (limits ≈ 9.3 GiB; Docker needs ≥ 10 GiB) vs "lightweight" | H | M | Measured budgets, tmpfs sizing, Sonar heap tuning. Hosts with 16 GiB recommended. | 01 |
+| R-03 | Owner targets (≤ 3 GiB at rest, ≤ 6 GiB analysing, 4 vCPU/8 GiB) may not be met. SonarQube dominates. | M | M | Initial limits ≈ 6.3 GiB, heap tuning, benchmarks PT-01…05. If a target is missed, the owner decides (e.g. lower repo cap, Sonar optional per analysis). | 01, 03, 08 |
 | R-04 | `vm.max_map_count` on WSL2/Docker Desktop (persistence unverified) | M | H | Preflight check and documented method (H-07) | 01 |
 | R-05 | **Compiled languages unavailable in SonarQube** (Java, C#, VB.NET; Kotlin reduced) | H | M | Explicit UNAVAILABLE/REDUCED, `PARTIAL`, Semgrep coverage. No builds. | 03 |
 | R-06 | Legacy Azure DevOps OAuth retired in 2026 | H | M | Entra ID only (ADR-010) | 04 |
@@ -56,10 +57,10 @@ P = probability, I = impact (L/M/H). Status reflects the final Phase 00 review.
 | R-11 | Supply-chain incidents (Trivy 2026) | M | H | ADR-014 | 01, 03 |
 | R-12 | Gitleaks maintenance-only | M | L | ADR-019 | 03 |
 | R-13 | Semgrep Rules License (internal use only) | L | H | Platform stays internal | 09 |
-| R-14 | SonarQube storage on tmpfs not viable (H-02) → disk remanence | M | M | Fallback volumes + documented remanence + reset + FDE | 01 |
+| R-14 | SonarQube data persists physically on disk after logical deletion (volumes, P-02) | H | M | Logical deletion, autovacuum, `make reset`, FDE recommendation. Residual risk RR-3 (owner decision pending). | 03, 07 |
 | R-15 | Unmasked secrets in the SonarQube UI | H | M | Warning, 60-minute retention | 03, 06 |
 | R-16 | Restart loses in-flight analysis | M | L | Accepted. Startup sweep. | 02 |
-| R-17 | `sonar.web.context` sub-path unverified (H-01) | M | M | Contingency port 127.0.0.1:3001 (needs approval) | 01 |
+| R-17 | `sonar.web.context` (documented) misbehaves behind the proxy (H-01) | L | L | Approved fallback `127.0.0.1:3001` (P-03) | 01 |
 | R-18 | Docker Desktop licensing | M | M | Docker Engine in WSL2 supported | 01 |
 | R-19 | Trivy DB staleness | M | M | DB age in UI and reports, maintenance window | 03 |
 | R-20 | Egress gateway bugs create an egress path | M | H | Default deny, invariant tests, ≥ 90 % coverage, ST-NET suite | 02 |
@@ -69,6 +70,9 @@ P = probability, I = impact (L/M/H). Status reflects the final Phase 00 review.
 | R-24 | WeasyPrint system libraries | M | L | Browser print fallback | 05 |
 | R-25 | arm64 availability | M | L | Best effort | 08 |
 | R-26 | Windows bind mounts of local directories: performance/permissions (H-18) | M | L | Documentation, limits | 04 |
+| R-27 | **Development workstation memory:** the Docker Desktop VM currently has ~4.7 GiB (WSL default, ~9.8 GiB host), below the 6 GiB analysis target | H | M | Phase 01 targets the at-rest budget (≤ 3 GiB), which fits. Before Phase 03 integration runs, the owner raises the WSL `memory` (e.g. 6–7 GB in `.wslconfig`) or benchmarks run on a separate Linux host. | 01, 03 |
+| R-28 | A 1 GiB snapshot plus tool peaks may not fit the scanner limit (H-24) | M | M | Benchmark PT-03. The owner decides between the repository cap and the scanner limit. | 03 |
+| R-29 | The Git URL host allowlist (P-01) restricts Q-03 to operator-approved hosts | H | L | Clear error `EGRESS_HOST_NOT_ALLOWED`. Documented configuration. | 04 |
 
 ## 4. Change control
 

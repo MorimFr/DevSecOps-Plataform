@@ -18,7 +18,7 @@
 | ADR-009 | GitHub via a GitHub App (web flow + PKCE) | **Updated** — Approved (architecture review) |
 | ADR-010 | Azure DevOps via Microsoft Entra ID, least privilege | **Updated** — Approved (architecture review) |
 | ADR-011 | Reports: Jinja2 HTML, WeasyPrint PDF, versioned JSON | Approved |
-| ADR-012 | Frontend as the single entry point and reverse proxy | Approved. **Contingency proposed** for H-01 |
+| ADR-012 | Frontend as the single entry point and reverse proxy | Approved. Fallback port 3001 approved (P-03) |
 | ADR-013 | Offline-first rules and databases | **Updated** — Approved |
 | ADR-014 | Version pinning and controlled updates | Approved |
 | ADR-015 | Remote access through an SSH tunnel | **Updated** — Approved (Q-04) |
@@ -27,9 +27,9 @@
 | ADR-018 | Tools never load repository-controlled configuration | Approved |
 | ADR-019 | Gitleaks maintenance status | Approved |
 | ADR-020 | Tooling and libraries | Approved |
-| ADR-021 | **Scanner network isolation and backend egress gateway** | **NEW — Proposed (needs approval)** |
-| ADR-022 | **tmpfs storage for untrusted data; ephemeral SonarQube storage** | **NEW — Proposed (needs approval of sizing)** |
-| ADR-023 | **Analysis classification and coverage model** | **NEW — Approved** (definitions given by the owner) |
+| ADR-021 | **Scanner network isolation and backend egress gateway** | **Approved with conditions (P-01)** |
+| ADR-022 | **tmpfs for scanner data; SonarQube/PostgreSQL on named volumes; resource targets** | **Approved as revised (P-02)** |
+| ADR-023 | **Analysis classification and coverage model** | **Approved** (definitions by the owner; limitations accepted, P-05) |
 | ADR-024 | **Request-type and CSRF policy (JSON, upload, OAuth callbacks)** | **NEW — Approved** (correction 1.5) |
 
 ---
@@ -145,14 +145,19 @@ Entra apps.
 CSP meta). PDF via WeasyPrint with a deny-all `url_fetcher`. Every report includes the classification, per-tool
 statuses, the coverage report and the limitations. Fallback for PDF: browser print CSS.
 
-## ADR-012 — Frontend as the single entry point *(contingency added)*
+## ADR-012 — Frontend as the single entry point *(P-03 approved as fallback)*
 **Decision:** `nginx-unprivileged` serves the SPA and proxies `/api` → backend and `/sonarqube` → SonarQube. Only
 `127.0.0.1:3000` is published.
-**H-01:** sub-path hosting relies on `sonar.web.context=/sonarqube`, which the Community Build docs consulted do not
-describe.
-**Contingency (Proposed — contingent, needs approval only if H-01 fails):** publish SonarQube's UI through the same
-frontend nginx on a **second loopback port `127.0.0.1:3001`** (root context), and still tunnel it over SSH remotely.
-Rejected alternative: HTML rewriting (`sub_filter`), which is fragile.
+- **Priority:** SonarQube served at `/sonarqube` via `sonar.web.context=/sonarqube` (env `SONAR_WEB_CONTEXT`). It is a
+  documented Community Build system property **[Confirmed]**. Its behaviour behind the proxy is verified in Phase 01
+  (H-01).
+- **Fallback, approved only if H-01 fails:** the same frontend nginx publishes SonarQube's UI on
+  **`127.0.0.1:3001`** (root context).
+  - It binds to loopback only, with the same Host allowlist and security headers.
+  - Remotely it is reachable only through the SSH tunnel (`-L 3001:127.0.0.1:3001`). It never bypasses the
+    remote-access layer.
+  - The `compose.remote.yaml` guard covers it.
+- **Rejected:** HTML rewriting (`sub_filter`), which is fragile.
 
 ## ADR-013 — Offline-first rules and databases *(updated)*
 **Decision:**
@@ -190,7 +195,8 @@ Rejected alternative: HTML rewriting (`sub_filter`), which is fragile.
 **Decision:** Docker Engine ≥ 26.0 + Compose v2 (Linux, or a WSL2 distro), or Docker Desktop **within its free-use
 terms** (< 250 employees and < USD 10M revenue, or personal/education). Docker Desktop is never mandatory.
 **Windows notes:**
-- Set the WSL2 `memory` to ≥ 10 GiB.
+- Set the WSL2 `memory` high enough for the measured analysis peak (target ≤ 6 GiB). The WSL default is 50 % of host
+  RAM.
 - WSL swap defaults to 25 % of RAM **[Confirmed]**. Containers are denied swap by `memswap_limit` (H-03). `swap=0` is
   recommended for privacy.
 - The `vm.max_map_count` persistence method is H-07.
@@ -218,7 +224,26 @@ Router, react-i18next, Zod, Vitest, Testing Library, Playwright, ESLint, Prettie
 
 ---
 
-## ADR-021 — Scanner network isolation and backend egress gateway *(NEW — Proposed, needs approval)*
+## ADR-021 — Scanner network isolation and backend egress gateway *(Approved with conditions — P-01)*
+
+**Owner conditions (binding):**
+1. No new containers or architectural dependencies. The gateway is implemented with the Python standard library
+   inside the existing backend.
+2. **Not a generic proxy.**
+   - Only `CONNECT` is accepted.
+   - Plain HTTP forwarding and every other method are refused.
+   - Only the scanner may connect.
+   - Only allowlisted destinations, and only during an open window.
+3. **Deny by default with explicitly authorized destinations.**
+   - Git hosts come from the operator allowlist `DSP_EGRESS_GIT_HOSTS`. The default is `github.com` and
+     `dev.azure.com`. Any other Git host, e.g. for Git URL sources, must be added explicitly.
+   - Trivy DB registries come from a fixed list in code.
+   - A window authorizes exactly one destination from these lists.
+4. **Always closed while scanners run** (`SCANNING`/`FINALIZING`). This invariant is enforced in code and tested.
+5. **Negative security and isolation tests:** ST-NET-01…09 must pass before the gateway is used outside tests.
+
+Consequence for Git URL sources (Q-03): a repository on a host that is not in the allowlist is rejected with the
+explicit reason `EGRESS_HOST_NOT_ALLOWED`. The operator decides which Git hosts are permitted.
 
 **Context:** The scanner processes hostile content and must not have unrestricted internet access during analyses
 (correction 1.2). It still needs outbound HTTPS for (a) cloning remote repositories and (b) controlled vulnerability-DB
@@ -260,10 +285,25 @@ containers.
   repository being cloned, and the window closes before any tool runs. Accepted (RR-1).
 - The backend keeps direct egress for provider APIs (fixed base URLs). It runs no untrusted content.
 
-**Approval needed:** this introduces a new internal function (the gateway) in an existing container. It is not a new
-component or dependency, but it changes the network design.
+**Approval:** granted by the owner on 2026-12-07, subject to the conditions above.
 
-## ADR-022 — tmpfs storage for untrusted data; ephemeral SonarQube storage *(NEW — Proposed)*
+## ADR-022 — tmpfs for scanner data; SonarQube/PostgreSQL on named volumes; resource targets *(Approved as revised — P-02)*
+
+> **Revision 2026-12-07 (owner decision P-02).** This supersedes points 1, 5 and 6 of the original text below:
+> - **Scanner** workspace stays on **tmpfs**, with limits and swap protection (`memswap_limit == mem_limit`). Initial
+>   size is 1280 MiB, tuned by benchmark.
+> - **SonarQube and PostgreSQL use conventional named volumes**, preserving their configuration. Temporary projects
+>   are deleted **logically** (Web API), and residual persistence on disk is documented (SECURITY §9, RR-3). The
+>   tmpfs option for SonarQube/PostgreSQL is **withdrawn**.
+> - **Resource targets** (validated by benchmarks, not yet requirements):
+>   - ≤ 3 GiB at rest;
+>   - ≤ 6 GiB during analyses;
+>   - future deployability on 4 vCPU / 8 GiB;
+>   - repositories ≤ 1 GiB.
+>
+>   No fixed host size (10 GiB / 16 GiB) is required before benchmarks. Initial limits are in ARCHITECTURE §12.
+>
+> The original text follows for traceability.
 
 **Context:** Correction 1.1: evaluate tmpfs for source code, imports and temporary results; consider memory limits and
 large repositories; distinguish logical deletion from physical erasure.
@@ -291,13 +331,18 @@ large repositories; distinguish logical deletion from physical erasure.
    the remanence documented in SECURITY §9.
 7. `tool_cache` (Trivy DB) stays on a disk volume. It holds no user data.
 
-**Consequences:**
-- Physical erasure on restart for all user data held in tmpfs, and no disk writes of source code in the scanner.
-- The memory budget increases (ARCHITECTURE §12). Docker needs ≥ 10 GiB.
+**Consequences (as revised by P-02):**
+- Physical erasure on restart for all user data held in the scanner and backend tmpfs, and no disk writes of source
+  code in the scanner.
+- SonarQube data (analysed code, issues, snippets) is written to disk volumes. Deletion is logical only (RR-3).
+- The memory budget follows the targets in ARCHITECTURE §12. The original "Docker ≥ 10 GiB" consequence is withdrawn.
 - Repositories > ~1 GiB are not supported in the MVP.
 - Swap and host hibernation/crash dumps remain residual paths (RR-3/RR-7).
 
-## ADR-023 — Analysis classification and coverage model *(NEW — Approved definitions)*
+## ADR-023 — Analysis classification and coverage model *(Approved — limitations accepted, P-05)*
+
+**Owner decision P-05 (2026-12-07):** the coverage limitations are accepted. The platform must **never simulate
+coverage** or present incomplete results as complete analyses.
 
 **Decision:**
 - Canonical analysis states, tool statuses and the classification algorithm are those in ARCHITECTURE §5.1, the

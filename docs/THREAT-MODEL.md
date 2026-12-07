@@ -57,14 +57,14 @@
 | T-12 | Token leakage (I) | Logs, URLs, argv, errors, reports, storage | M/H | §4, §7. Canary tests. |
 | T-13 | Over-privileged provider access (E) | Write scopes misused | L/H | GitHub App `Contents/Metadata: read`. Entra `vso.profile`+`vso.code` only, no `user_impersonation`. Read-only client allowlist. |
 | T-14 | SonarQube exposure (I, E) | Default admin, anonymous access beyond the boundary, rogue analysis | M/M | Admin rotated at bootstrap. No host port. No egress. Anonymous read only on public `dsp-*`. Anonymous cannot analyse (CB ≥ 26.10). Reachable only inside the trust boundary. |
-| T-15 | Data remanence (I) | Recover deleted code from disk, WAL, ES segments, swap, logs | M/M | ADR-022 tmpfs, `memswap_limit`, log policy, reset, FDE. Residual RR-3/RR-7. |
+| T-15 | Data remanence (I) | Recover deleted code from disk, WAL, ES segments, swap, logs | M/M | Scanner tmpfs + `memswap_limit`. SonarQube logical deletion + autovacuum + `make reset`. Log policy. FDE recommendation. Residual RR-3/RR-7/RR-8. |
 | T-16 | Supply-chain compromise (T, E) | Tampered tool release (Trivy 2026) | M/H | Digests, checksums, signatures, blocked versions, reviewed updates, scanner isolation limits the blast radius |
 | T-17 | Resource exhaustion (D) | Huge repository, pathological inputs | M/L | Limits, timeouts, tmpfs capacity, single-slot lock, finding cap |
 | T-18 | Unauthorized remote access (S, I) | Port 3000 exposed on a VPS | M/H | Loopback binding, SSH tunnel only, `compose.remote.yaml` guard, NSG/firewall |
 | T-19 | OAuth flow attacks (S) | Login CSRF, code injection, open redirect | L/M | ADR-024 callback controls, `state`+PKCE, fixed redirects, session rotation |
 | T-20 | Misleading completeness (R, T) | A report suggests full verification while tools failed or coverage was missing | M/M | ADR-023 classification, coverage report, banners, "not a certification" statement |
 | T-21 | Results tampering by a compromised scanner (T) | Exploited tool reports "no findings" | L/M | Isolation. Anomaly warnings (implausible durations). Residual. |
-| T-22 | Egress gateway abuse (E, I) | Scanner (or another container) uses the gateway outside a window, or to an internal target | M/H | Default deny. Windows opened only by backend state. Source-IP and per-window token checks. IP class blocking. Invariant: no window during `SCANNING`. |
+| T-22 | Egress gateway abuse (E, I) | Scanner (or another container) uses the gateway outside a window, or to an internal target | M/H | Not a generic proxy: `CONNECT`-only, scanner-only. Default deny. Explicit destination allowlists. Windows opened only by backend state. Source-IP and per-window token checks. IP class blocking. Invariant: no window during `SCANNING`/`FINALIZING`. |
 | T-23 | Exfiltration during the acquisition window (I) | Exploited git sends data to the allowed (attacker) host | L/M | Window limited to one host for ≤ 10 min, only git runs, no other data in the workspace yet. Residual RR-1. |
 | T-24 | Upload endpoint CSRF (T) | Cross-site multipart form posts a ZIP | M/M | ADR-024: custom header + Origin + Sec-Fetch-Site required on uploads, `upload_id` bound to the session |
 
@@ -73,7 +73,7 @@
 | Threat | Primary controls | Tests (TESTING-STRATEGY) |
 |---|---|---|
 | T-01, T-02 | Safe extractor, limits | ST-ZIP-01…06 |
-| T-03, T-22 | Egress gateway, IP checks | ST-NET-01…07 |
+| T-03, T-22 | Egress gateway, allowlists, IP checks | ST-NET-01…09 |
 | T-04 | argv builders, ref validation | ST-INJ-01…03 |
 | T-05 | Local-dir containment | ST-PATH-01…03 |
 | T-06 | No symlinks, secret isolation | ST-LINK-01…03 |
@@ -92,18 +92,133 @@
 | T-20 | Classification, coverage | FT-CLS-01…03, FT-COV-01…03 |
 | T-23 | Window scope and timeout | ST-NET-05, ST-NET-06 |
 
-## 6. Residual risks (owner sign-off required)
+## 6. Residual risks — individual assessment (owner decision required per risk, P-04)
 
-| ID | Residual risk |
-|---|---|
-| RR-1 | During an acquisition window, a compromised git process could send data to the single allowed host (attacker-controlled for Git URL sources). A compromised scanner can always reach SonarQube on `core`. |
-| RR-2 | SonarQube's native UI shows unmasked source code (including secrets) during retention, to anyone inside the trust boundary. |
-| RR-3 | If the ADR-022 SonarQube tmpfs target is not feasible (H-02), physical erasure of SonarQube data on disk (PostgreSQL WAL and free pages, Elasticsearch segments, SSD) is not guaranteed. |
-| RR-4 | Python cannot scrub memory. Tokens and results are dereferenced, not wiped. |
-| RR-5 | Single-user trust model: anyone who reaches the UI (locally, or through the SSH tunnel) has full use of the connected sessions and can browse SonarQube anonymously. |
-| RR-6 | Coverage gaps by design (no builds): Java/C#/VB.NET have no SonarQube analysis, Kotlin is reduced, Helm/Kustomize/CDK are not analysed, SCA needs lockfiles. Mitigated by explicit reporting. |
-| RR-7 | Host-level memory persistence outside container control: host or WSL2 VM swap used by other processes, hibernation files, crash dumps. |
-| RR-8 | Docker log files on host disk could contain metadata (e.g. SonarQube file paths). |
+Probability (P) and impact (I): L/M/H. No risk is accepted until the owner records a decision in the
+**Owner decision** column.
+
+### RR-1 — Exfiltration during an acquisition egress window
+- **Description:** while the window is open (≤ 10 min, one allowlisted Git host), a git process compromised by a
+  malicious repository could send data to that host. A compromised scanner can also always reach SonarQube on `core`.
+- **P: Low.** It needs a working exploit in the pinned, patched git, delivered by the very repository being cloned.
+- **I: Medium.**
+  - At that moment the scanner holds only the repository being cloned and the short-lived, **read-only** clone
+    credential.
+  - No other analysis exists (single slot).
+  - SonarQube contains at most the current project.
+- **Mitigation:**
+  - Window limited to one allowlisted host and closed before any tool runs.
+  - `CONNECT`-only gateway with IP pinning.
+  - Hardened git (no hooks, LFS or submodules), prompt git patching.
+  - Read-only, short-lived tokens. Project-scoped Sonar token.
+- **Justification for acceptance:** removing it would need a separate fetch container or TLS inspection. Both are
+  excluded by the five-container constraint and the simplicity goal.
+- **Recommendation:** accept.
+
+### RR-2 — Unmasked source code and secrets in the SonarQube UI
+- **Description:** SonarQube's source viewer shows analysed files as they are, including any secret, for the lifetime
+  of the project (≤ 60 min).
+- **P: High.** Any repository containing secrets.
+- **I: Medium.**
+  - Visible only inside the trust boundary (loopback/SSH tunnel), to the same operator who could read the source
+    anyway.
+  - The exposure ends at purge.
+- **Mitigation:** anonymous read-only access only within the boundary, warning next to the SonarQube link, 60-minute
+  retention, Discard, logical deletion.
+- **Justification:** this is inherent to Q-01 (native UI access). The only full mitigation is removing the native UI
+  link.
+- **Recommendation:** accept.
+
+### RR-3 — Residual persistence of SonarQube data on disk
+- **Description:** SonarQube/PostgreSQL use named volumes (P-02). Deleted projects, including **full source files**,
+  can remain physically on disk in PostgreSQL dead tuples, free pages and WAL, Elasticsearch segments, and
+  filesystem/SSD blocks. On Docker Desktop this is inside the WSL2 VHDX on the Windows drive.
+- **P: High.** Data is written to disk on every analysis that includes SonarQube.
+- **I: Medium.** Recovery needs host-level disk access (admin/forensics, stolen device, disk image or backup). With
+  that access, the code of past analyses may be recoverable.
+- **Mitigation:**
+  - Logical deletion at purge and by the sweep. Autovacuum.
+  - `make reset` (drops the volumes).
+  - Volumes never exposed.
+  - **Full-disk encryption recommended** on every host, which neutralizes the lost or stolen device scenario.
+  - Hosts must be excluded from unencrypted backups.
+- **Justification:** the owner chose configuration persistence and simplicity over ephemeral SonarQube storage (P-02).
+  The SonarQube analysis can also be deselected per analysis for highly sensitive code.
+- **Recommendation:** accept, **on condition** that hosts processing sensitive code use full-disk encryption.
+
+### RR-4 — Memory not scrubbed (Python)
+- **Description:** Python cannot securely wipe memory. Tokens and results are dereferenced on logout or purge, but the
+  bytes stay until overwritten.
+- **P: Low.** Needs memory access to the backend process (root on the host, or a core dump).
+- **I: High.** Live provider tokens, though read-only and short-lived.
+- **Mitigation:**
+  - The backend has no swap access (`memswap_limit`).
+  - Core dumps disabled (`RLIMIT_CORE=0`).
+  - Non-root container without capabilities.
+  - Tokens expire (GitHub 8 h) and are read-only.
+- **Justification:** this is a language/runtime limitation. Alternatives (native secret store, another language) are
+  disproportionate for the MVP.
+- **Recommendation:** accept.
+
+### RR-5 — Single-user trust model
+- **Description:** there is no platform login. Anyone who reaches the UI (local user of the machine, or anyone with SSH
+  access to the remote host) can use the connected provider sessions, the allowlisted local directories, the results
+  and the SonarQube UI.
+- **P: Medium.** Shared workstations or shared SSH accounts make it realistic.
+- **I: High.** Read access to private repositories through the connected sessions.
+- **Mitigation:**
+  - Loopback binding, Host/Origin/CSRF guards.
+  - SSH key-only, per-person access remotely.
+  - Session idle timeout and manual disconnect.
+  - Read-only scopes.
+  - Operator-controlled directory allowlist.
+- **Justification:** "no administrative login" is an approved requirement. One operator per deployment is an explicit
+  assumption (A-01).
+- **Recommendation:** accept, **on condition** of one operator per deployment and personal SSH keys.
+
+### RR-6 — Coverage gaps by design
+- **Description:**
+  - No builds, so Java/C#/VB.NET have no SonarQube analysis and Kotlin is reduced.
+  - Helm, Kustomize and CDK are not analysed.
+  - SCA needs lockfiles. Semgrep CE is intra-file only.
+- **P: High** (certain). **I: Medium.** Vulnerabilities in uncovered content can be missed.
+- **Mitigation:** COVERAGE-MATRIX, the `LIMITED`/`PARTIAL` classification, coverage report and limitations in every
+  view and export, and the "not a certification" statement.
+- **Justification:** the owner accepted the coverage limitations in P-05.
+- **Recommendation:** accept (covered by P-05; confirm).
+
+### RR-7 — Host-level memory persistence outside container control
+- **Description:** data in RAM may reach disk through mechanisms the containers do not control:
+  - host or WSL2 VM swap used by other processes (WSL default swap = 25 % of RAM);
+  - Windows hibernation file;
+  - kernel or host crash dumps.
+- **P: Low. I: Medium.**
+- **Mitigation:** `memswap_limit == mem_limit` on the scanner and backend (H-03). Guidance: `swap=0` in `.wslconfig`,
+  disable hibernation, FDE.
+- **Justification:** outside the application's control. Covered by host-hardening guidance.
+- **Recommendation:** accept.
+
+### RR-8 — Metadata in Docker log files on disk
+- **Description:** container stdout is stored by the Docker logging driver on host/VM disk. Platform logs exclude code,
+  secrets and finding text, but SonarQube logs may include project keys and file paths.
+- **P: Medium. I: Low.**
+- **Mitigation:** log policy and redaction (SECURITY §7), `local` driver with rotation, SonarQube file logs on tmpfs.
+  Optional `logging.driver: none` profile for `scanner` and `sonarqube`.
+- **Justification:** operability needs logs. The content is limited to metadata.
+- **Recommendation:** accept.
+
+### Summary
+
+| ID | Risk | P | I | Recommendation | Owner decision |
+|---|---|---|---|---|---|
+| RR-1 | Exfiltration during acquisition window | L | M | Accept | **Pending** |
+| RR-2 | Unmasked code/secrets in the SonarQube UI | H | M | Accept | **Pending** |
+| RR-3 | SonarQube data remanence on disk | H | M | Accept with FDE condition | **Pending** |
+| RR-4 | Memory not scrubbed | L | H | Accept | **Pending** |
+| RR-5 | Single-user trust model | M | H | Accept with one-operator condition | **Pending** |
+| RR-6 | Coverage gaps by design | H | M | Accept (P-05) | **Pending confirmation** |
+| RR-7 | Host swap/hibernation/crash dumps | L | M | Accept | **Pending** |
+| RR-8 | Log metadata on disk | M | L | Accept | **Pending** |
 
 ## 7. Review log
 
@@ -111,3 +226,4 @@
 |---|---|---|
 | 2026-12-07 | 00 | Initial model. |
 | 2026-12-07 | 00 (final review) | Added T-20…T-24 (completeness, gateway, acquisition window, upload CSRF). Scanner isolation via ADR-021. tmpfs storage. Traceability table. |
+| 2026-12-07 | 00 (owner decisions) | P-01 gateway conditions (not a generic proxy, allowlists). P-02 SonarQube/PostgreSQL on volumes (RR-3 now certain). Individual residual-risk assessments, pending owner decisions. |

@@ -1,6 +1,7 @@
 # Architecture
 
-> Status: **Phase 00 — final review revision (2026-12-07)**. Nothing described here is implemented yet.
+> Status: **Phase 00 — final revision incorporating owner decisions P-01…P-05 (2026-12-07)**. Nothing described
+> here is implemented yet.
 > Every control is **designed, not validated**. Statements are marked **[Confirmed]** when backed by official
 > documentation (see §14) or **[Hypothesis H-xx]** when they must be proven during implementation (register in
 > [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md) §"Hypotheses register").
@@ -38,7 +39,7 @@ VM). The UI is always served on `http://127.0.0.1:3000` on the machine running i
 │ frontend  (nginx-unprivileged, static React SPA)                   │
 │   /            → SPA assets                                        │
 │   /api/*       → backend:8000                                      │
-│   /sonarqube/* → sonarqube:9000  (H-01: sonar.web.context)         │
+│   /sonarqube/* → sonarqube:9000  (sonar.web.context=/sonarqube)    │
 └──────────┬───────────────────────────────────────┬─────────────────┘
            │ net: edge (internal)                  │ net: sonar-ui (internal)
 ┌──────────▼──────────────────────────┐            │
@@ -92,18 +93,19 @@ resolution. **Requirement:** Docker Engine ≥ 26.0 (or a Docker Desktop release
 
 | Storage | Type | Mounted in | Contents | Lifecycle |
 |---|---|---|---|---|
-| `/workspaces` | **tmpfs** (default 1.5 GiB, configurable) | scanner | Per-analysis `src/`, intake archive, raw tool outputs, scanner work dirs | Deleted on discard/expiry/cancel/failure. Gone on any scanner restart. |
+| `/workspaces` | **tmpfs** (initial `size=1280m`, tuned by benchmark; `memswap_limit == mem_limit`) | scanner | Per-analysis `src/`, intake archive, raw tool outputs, scanner work dirs | Deleted on discard/expiry/cancel/failure. Gone on any scanner restart. |
 | `/tmp` | tmpfs (small) | frontend, backend, scanner | Runtime temp | Container lifetime |
 | `tool_cache` | named volume (disk) | scanner | Trivy vulnerability DB and Java DB. **No user data.** | Until the next controlled update |
-| SonarQube data, PostgreSQL data | **tmpfs (target)** or named volumes (fallback) | sonarqube, postgres | SonarQube state, incl. the **source code of the current analysis project** | See ADR-022 and §8.3 |
+| `sonarqube_data`, `sonarqube_extensions`, `postgres_data` (SonarQube file logs go to tmpfs via `SONAR_PATH_LOGS`) | named volumes (disk) | sonarqube, postgres | SonarQube configuration and state, incl. the **source code of the current analysis project** until the project is deleted | Configuration persists. Analysis projects are deleted **logically** (§8.3). Residual persistence on disk is documented in SECURITY §9 (RR-3). |
 | Local-directory sources | read-only bind mounts | scanner | Operator-allowlisted host directories | Host-owned |
 
 There is **no shared volume between backend and scanner**. tmpfs cannot be shared between containers **[Confirmed]**,
 and sharing is not needed: ZIP uploads are streamed by the backend straight into the scanner's worker API (§5.2).
 
 **[Confirmed]** tmpfs usage counts against the container's memory limit. **[Confirmed]** tmpfs data may be written to
-swap. When `--memory-swap` equals `--memory`, the container has no access to swap. Every data-bearing container
-(scanner, backend, and sonarqube/postgres when on tmpfs) sets `memswap_limit == mem_limit`. **[Hypothesis H-03]**
+swap. When `--memory-swap` equals `--memory`, the container has no access to swap. The scanner and the backend, which
+hold user data in tmpfs or memory, **must** set `memswap_limit == mem_limit`. The other services set it too by default.
+**[Hypothesis H-03]**
 This prevents tmpfs pages from being swapped on Linux and on Docker Desktop/WSL2.
 
 ## 4. Component view
@@ -274,7 +276,7 @@ Failed steps are retried with backoff and are also covered by the startup sweep.
 |---|---|
 | Scanner restart | tmpfs is gone. The workspace disappears automatically. |
 | Backend restart | All sessions, tokens and results are lost (by design). The startup sweep calls scanner `/purge-all`, deletes every `dsp-*` SonarQube project and revokes stale platform tokens. |
-| SonarQube/PostgreSQL restart | On tmpfs storage (ADR-022), all SonarQube state is gone and the bootstrap re-runs. On disk storage, the startup sweep removes `dsp-*`. |
+| SonarQube/PostgreSQL restart | Configuration persists (volumes). When SonarQube becomes healthy again, the backend's sweep removes any `dsp-*` project and platform token. |
 | Host reboot | All tmpfs is gone. The sweep runs at startup. |
 
 ## 6. Data model (normalized finding)
@@ -316,7 +318,8 @@ All tools run with `cwd` in a platform-owned directory, never inside the reposit
 - The SonarQube admin credential is a Compose secret, used only by the backend.
 
 ### 8.2 Native UI access (Q-01, approved; ADR-008)
-- `sonar.forceAuthentication=false`. Anonymous users can browse **public** projects **[Confirmed]**.
+- `sonar.forceAuthentication=false`. Anonymous users can browse **public** projects **[Confirmed]**. This is an
+  instance setting, not a system property: the bootstrap sets it through the settings Web API **[H-09]**.
 - Since Community Build 26.10 the "Anyone" group no longer exists. Anonymous users **cannot run analyses**, because
   Execute Analysis can no longer be granted to them **[Confirmed]**. Administration requires an authenticated admin.
 - With forced authentication disabled, a documented list of Web API endpoints is reachable anonymously (e.g.
@@ -329,28 +332,40 @@ All tools run with `cwd` in a platform-owned directory, never inside the reposit
 ### 8.3 Data handling
 - SonarScanner uploads the analysed **source code** into SonarQube. It is stored in PostgreSQL and indexed in
   Elasticsearch until the project is deleted. The SonarQube UI shows it **unmasked**.
-- ADR-022 target: PostgreSQL data and the SonarQube data directory on **tmpfs**, re-bootstrapped at every start, so
-  that no SonarQube data ever reaches disk (subject to [H-02], [H-03]). Fallback: named volumes, with documented
-  remanence (SECURITY §9).
+- SonarQube and PostgreSQL use **conventional named volumes**, which preserve their configuration (owner decision P-02,
+  ADR-022). Temporary projects are deleted **logically** through the Web API at purge and by the sweep. Residual
+  persistence on disk is **not** prevented: PostgreSQL dead tuples, free pages and WAL, Elasticsearch segments, and
+  filesystem/SSD remanence (SECURITY §9, RR-3).
 
 ### 8.4 Other constraints
 - Kernel: host `vm.max_map_count ≥ 524288`, `fs.file-max ≥ 131072`, ≥ 131072 file descriptors, ≥ 8192 threads
   **[Confirmed]**. WSL2 persistence method: **[H-07]**.
 - PostgreSQL 15–18 supported from Community Build 26.8 **[Confirmed]**. Plan: PostgreSQL 17.
-- `sonar.web.context` is not described in the Community Build docs consulted. Sub-path proxying is **[H-01]**, with a
-  contingency in DECISIONS ADR-012.
-- Telemetry off (`SONAR_TELEMETRY_ENABLE=false`) **and** no egress network.
+- `sonar.web.context=/sonarqube` (env `SONAR_WEB_CONTEXT`, must start with `/`) is a documented system property
+  **[Confirmed]**. Correct behaviour behind the nginx proxy is verified in Phase 01 **[H-01]**. The approved fallback
+  is `127.0.0.1:3001` (ADR-012).
+- Telemetry off (`SONAR_TELEMETRY_ENABLE=false`), Marketplace update checks off (`SONAR_UPDATECENTER_ACTIVATE=false`)
+  **[Confirmed properties]**, **and** no egress network.
+- JVM heaps are tuned through `SONAR_WEB_JAVAOPTS`, `SONAR_CE_JAVAOPTS` and `SONAR_SEARCH_JAVAOPTS` **[Confirmed
+  properties]** to meet the resource targets (§12).
 
 ## 9. Egress model (ADR-021)
 
 | Phase | Scanner egress | Backend gateway policy |
 |---|---|---|
 | Idle | none | closed |
-| `ACQUIRING` (git sources) | via gateway only | CONNECT allowed **only** to the validated `host:443` of this analysis, to its pinned public IP, for ≤ 10 min or until the scanner reports acquisition done |
+| `ACQUIRING` (git sources) | via gateway only | CONNECT allowed **only** to the validated `host:443` of this analysis, which must also be on the **operator allowlist** `DSP_EGRESS_GIT_HOSTS` (default `github.com`, `dev.azure.com`; other Git hosts such as `gitlab.com` must be added explicitly). The connection goes to the host's pinned public IP, for ≤ 10 min or until the scanner reports acquisition done. |
 | `ACQUIRING` (ZIP, local) | none | closed |
 | `SCANNING`, `FINALIZING` | none | closed |
 | Maintenance "Update vulnerability databases" (only when no analysis is active) | via gateway only | CONNECT allowed only to the Trivy registries (`mirror.gcr.io`, `ghcr.io`, `pkg-containers.githubusercontent.com`, `googlecode.l.googleusercontent.com` **[Confirmed as Trivy's documented hosts]**) for ≤ 15 min |
 | Always | scanner → `sonarqube:9000` on `core` | n/a (internal) |
+
+**The gateway is not a generic proxy** (owner condition, P-01):
+- It accepts only the `CONNECT` method. Plain HTTP forwarding, `GET http://…` and other methods are refused.
+- It accepts connections only from the scanner, and only while a window is open.
+- Destinations are limited to the intersection of the explicit allowlists (Git hosts, Trivy registries) and the
+  current window's single target.
+- It is always closed while scanners run.
 
 The gateway resolves DNS itself, rejects non-public addresses (SSRF classes in SECURITY §5.5) and connects to the IP it
 validated. That pins the IP and defeats DNS rebinding. It never decrypts TLS (CONNECT tunnel). It logs only the
@@ -380,27 +395,44 @@ default, `pt-BR`), Zod. Dark theme by default. `localStorage` holds only `theme`
 Strict CSP. No `dangerouslySetInnerHTML`. No third-party scripts, fonts or CDNs. The results view always shows the
 classification, the per-tool status and the coverage report before the findings.
 
-## 12. Resource budget (estimates — measured in Phase 01, enforced in Phase 08)
+## 12. Resource targets and initial budget (owner decision P-02 — to be validated by benchmarks)
 
-| Container | CPU | `mem_limit` = `memswap_limit` | Notes |
+**Targets.** These are goals to measure. No host size is a requirement until Phase 08 benchmarks confirm it.
+
+| Target | Value |
+|---|---|
+| Whole stack at rest | ≤ 3 GiB RAM |
+| Whole stack during an analysis (peak) | ≤ 6 GiB RAM |
+| Future deployability | 4 vCPU / 8 GiB host |
+| Repository snapshot (MVP) | ≤ 1 GiB |
+
+**Initial limits.** Starting point for the Phase 01 benchmarks, adjusted from the measurements.
+
+| Container | CPU | `mem_limit` (= `memswap_limit`) | Notes |
 |---|---|---|---|
 | frontend | 0.25 | 64 MiB | |
-| backend | 1.0 | 768 MiB | PDF rendering, results in memory, gateway buffers |
-| scanner | 2.0 | 4 GiB | Includes the 1.5 GiB `/workspaces` tmpfs |
-| sonarqube | 2.0 | 3.5 GiB | Web + CE + ES JVMs, plus its data dir on tmpfs (ADR-022) |
-| postgres | 0.5 | 1 GiB | Includes PGDATA on tmpfs (ADR-022) |
-| **Sum of limits** | | **≈ 9.3 GiB** | Typical usage is well below the limits. Idle target ≤ 4 GiB |
+| backend | 1.0 | 512 MiB | Results in memory, PDF rendering, gateway |
+| scanner | 2.0 | 2.75 GiB | Includes the `/workspaces` tmpfs (`size=1280m`); tools get the rest |
+| sonarqube | 2.0 | 2.5 GiB | Web/CE/search heaps tuned via `SONAR_*_JAVAOPTS` |
+| postgres | 0.5 | 512 MiB | |
+| Sum of limits | | ≈ 6.3 GiB | Limits are ceilings. The measured peak must stay ≤ 6 GiB. |
 
-Sizing guidance: Docker should have **≥ 10 GiB of memory available**. Windows: set the WSL2 `memory` in `.wslconfig`
-(default: 50 % of host RAM), so a **16 GiB host** is the practical minimum. Linux: 12 GiB minimum, 16 GiB recommended.
-Free disk: 15 GiB (images, Trivy DB). Repositories whose snapshot exceeds the workspace tmpfs (~1 GiB of source) fail
-acquisition with an explicit reason. There is no disk-backed fallback in the MVP (ADR-022).
+Open points, benchmarked in Phase 01/03:
+- **[H-24]** Tool peaks (Semgrep, SonarScanner, Checkov) fit in the scanner's remaining memory with a 1 GiB snapshot
+  in tmpfs. If not, the owner decides between a lower repository cap and a higher scanner limit.
+- **[H-25]** SonarQube runs stably within 2.5 GiB, and the whole stack idles at ≤ 3 GiB.
+
+Free disk: ~10 GiB (images, Trivy DB, SonarQube volumes).
+
+Observed on the development workstation (2026-12-07): Docker Desktop VM with ~4.7 GiB (WSL2 default of 50 % of
+~9.8 GiB host RAM). That is enough for the at-rest target, but below the 6 GiB analysis target. See the final review
+§12.
 
 ## 13. Deployment feasibility
 
 | Target | Feasible | Notes / hypotheses |
 |---|---|---|
-| Windows 11 + Docker Desktop (WSL2 backend) | Yes, with conditions | Docker Desktop licence terms apply (ADR-016). Set `vm.max_map_count` in the Docker Desktop VM and persist it [H-07]. WSL `memory` ≥ 10 GiB. WSL swap defaults to 25 % of RAM **[Confirmed]**; containers are denied swap via `memswap_limit` [H-03], and optionally WSL `swap=0`. Local-directory bind mounts from Windows paths work but are slow, and non-root readability must be checked [H-18]. Internal-network DNS behaviour [H-04]. |
+| Windows 11 + Docker Desktop (WSL2 backend) | Yes, with conditions | Docker Desktop licence terms apply (ADR-016). Set `vm.max_map_count` in the Docker Desktop VM and persist it [H-07]. WSL `memory` must cover the analysis peak (target ≤ 6 GiB; the WSL default is 50 % of host RAM). WSL swap defaults to 25 % of RAM **[Confirmed]**; containers are denied swap via `memswap_limit` [H-03], and optionally WSL `swap=0`. Local-directory bind mounts from Windows paths work but are slow, and non-root readability must be checked [H-18]. Internal-network DNS behaviour [H-04]. |
 | Windows 11 + Docker Engine inside a WSL2 distro | Yes | No Docker Desktop licence needed. Same kernel/memory notes. |
 | Linux workstation | Yes | Reference platform. |
 | Linux VPS | Yes | Same Compose file. Access only through the SSH tunnel (ADR-015). Host FDE and swap guidance (SECURITY §9). |
@@ -431,6 +463,7 @@ Validated on 2026-12-07 against official sources. Exact versions are pinned in P
 
 SonarQube Community Build:
 - Linux pre-installation (kernel limits): https://docs.sonarsource.com/sonarqube-community-build/server-installation/pre-installation/linux
+- System properties (`sonar.web.context`, telemetry, update centre, JVM options, paths, JDBC): https://docs.sonarsource.com/sonarqube-community-build/server-installation/system-properties/system-properties
 - Database requirements: https://docs.sonarsource.com/sonarqube-community-build/setup-and-upgrade/installation-requirements/database-requirements
 - Languages overview: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/overview
 - Java: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/java

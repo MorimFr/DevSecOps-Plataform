@@ -51,7 +51,10 @@ out: outbound traffic goes only through short, purpose-bound windows of the back
 ## Host requirements (planned)
 
 - Docker Engine **≥ 26.0** + Compose v2 (Linux or WSL2), or Docker Desktop **within its licence terms**.
-- Memory available to Docker **≥ 10 GiB** (16 GiB hosts recommended). On Windows, set the WSL2 `memory` accordingly.
+- Memory: the stack targets **≤ 3 GiB at rest** and **≤ 6 GiB during an analysis**, with future deployability on a
+  **4 vCPU / 8 GiB** host. These are targets, to be validated by benchmarks during implementation (ARCHITECTURE §12).
+  On Windows, give the WSL2 VM enough `memory` for the analysis target.
+- Repositories up to **1 GiB** in the MVP.
 - SonarQube kernel settings: `vm.max_map_count ≥ 524288`, `fs.file-max ≥ 131072`.
 - ~15 GiB free disk.
 

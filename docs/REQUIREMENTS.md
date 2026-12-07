@@ -26,7 +26,7 @@ of several tools. Single operator. **No administrative login.** Authentication o
 |---|---|---|---|
 | FR-SRC-01 | GitHub: connect, select owner/org → repository → branch. | M | Listing and analysis succeed with a GitHub App user token that has only `Contents: read` + `Metadata: read`. |
 | FR-SRC-02 | Azure DevOps via Microsoft Entra ID: select organization → project → repository → branch. | M | Works with an Entra token whose consented delegated permissions are only `vso.profile` + `vso.code`. |
-| FR-SRC-03 | Git URL over HTTPS, public **and private** repositories, with a temporary credential when needed (Q-03). | M | The credential is never in a URL, argv, log or disk (canary test). |
+| FR-SRC-03 | Git URL over HTTPS, public **and private** repositories, with a temporary credential when needed (Q-03). The host must be on the operator's Git-host allowlist (P-01). | M | The credential is never in a URL, argv, log or disk (canary test). Hosts not on the allowlist are rejected with `EGRESS_HOST_NOT_ALLOWED`. |
 | FR-SRC-04 | Local directory from an operator-configured allowlist. | M | Traversal corpus 100 % rejected. |
 | FR-SRC-05 | ZIP upload: ≤ 200 MiB compressed, ≤ 1 GiB extracted, ≤ 100,000 entries, compression ratio ≤ 100:1 (Q-05). | M | Each limit is enforced at its exact threshold (boundary tests). |
 | FR-SRC-06 | All sources produce the same workspace snapshot for the same engine. | M | One engine code path, verified by contract tests per provider. |
@@ -91,7 +91,7 @@ of several tools. Single operator. **No administrative login.** Authentication o
 | FR-RET-04 | The UI shows the remaining retention time. | M | — |
 | FR-RET-05 | Cleanup after expiry, discard, **cancellation**, **failure** and **restart** (startup sweep). | M | Each path verified to remove workspace, Sonar project and token. |
 | FR-RET-06 | A new analysis may start while a previous result is retained. | S | — |
-| FR-RET-07 | In the scanner and backend, source code, uploads and raw tool output are held in **tmpfs**, never on persistent disk. SonarQube's copy of the source follows ADR-022 (tmpfs target, disk fallback with documented remanence). | M | A canary string from the fixture is not found in any Docker volume or container writable layer after an analysis (SonarQube volumes excluded only when the ADR-022 fallback is active). |
+| FR-RET-07 | In the scanner and backend, source code, uploads and raw tool output are held in **tmpfs**, never on persistent disk. SonarQube keeps its copy on its named volumes until the project is **logically** deleted. Residual disk persistence is documented (ADR-022, SECURITY §9). | M | A canary string from the fixture is not found in any Docker volume or container writable layer **other than the SonarQube/PostgreSQL volumes** after an analysis. After purge, the SonarQube project is not retrievable through the API. |
 
 ### 3.6 UI and UX (FR-UI)
 
@@ -121,7 +121,7 @@ of several tools. Single operator. **No administrative login.** Authentication o
 | NFR-SEC-06 | Non-root containers, all capabilities dropped, `no-new-privileges`, no Docker socket, no privileged containers. | M |
 | NFR-SEC-07 | CPU, memory, swap, PID and time limits on all containers and tool runs. | M |
 | NFR-SEC-08 | No execution of repository code, builds, hooks or package-manager scripts. | M |
-| NFR-SEC-09 | **Network isolation** of the scanner: no direct internet route, no external DNS. Egress only through time-boxed gateway windows for acquisition and controlled DB updates. Telemetry flags are additional, not a substitute. | M |
+| NFR-SEC-09 | **Network isolation** of the scanner: no direct internet route, no external DNS. Egress only through the backend gateway: `CONNECT` only, not a generic proxy, deny by default, explicitly allowlisted destinations, time-boxed windows for acquisition and controlled DB updates, **always closed while scanners run**. Telemetry flags are additional, not a substitute. | M |
 | NFR-SEC-10 | Every image, tool, rule pack and dependency pinned (version + digest/checksum); controlled updates. | M |
 | NFR-SEC-11 | Remote deployments only through an access-control layer: **SSH tunnel** for v1.0 (Q-04). | M |
 | NFR-SEC-12 | Clear separation and documentation of logical deletion vs physical erasure (logs, swap, PostgreSQL WAL, Elasticsearch, Docker storage). | M |
@@ -129,11 +129,15 @@ of several tools. Single operator. **No administrative login.** Authentication o
 
 ### 4.2 Performance and resources (NFR-PERF)
 
+Targets set by the owner (P-02). They are **validated by benchmarks during implementation**, and no host size is a
+requirement before that.
+
 | ID | Requirement | Target |
 |---|---|---|
-| NFR-PERF-01 | Idle footprint of the stack | ≤ 4 GiB RAM (measured with `docker stats`) |
-| NFR-PERF-02 | Sum of container memory limits | ≤ 10 GiB (ARCHITECTURE §12) |
-| NFR-PERF-03 | ~50k LOC repository on the reference host (4 vCPU, Docker with 10 GiB) | ≤ 10 min end-to-end |
+| NFR-PERF-01 | Whole stack at rest | ≤ 3 GiB RAM (measured with `docker stats`) |
+| NFR-PERF-02 | Whole stack during an analysis (peak) | ≤ 6 GiB RAM |
+| NFR-PERF-08 | Future deployability | Full journey works on a 4 vCPU / 8 GiB Linux host (verified in Phase 08) |
+| NFR-PERF-03 | ~50k LOC repository on a 4 vCPU host | ≤ 10 min end-to-end |
 | NFR-PERF-04 | UI first contentful paint (local) | ≤ 1.5 s |
 | NFR-PERF-05 | Tool state change → UI | ≤ 2 s |
 | NFR-PERF-06 | Cold start until all services healthy (including SonarQube bootstrap) | ≤ 4 min |
@@ -178,7 +182,7 @@ of several tools. Single operator. **No administrative login.** Authentication o
 |---|---|
 | A-01 | Single operator / single concurrent user per deployment. |
 | A-02 | The operator can register a GitHub App and an Entra ID app (including a manifest edit), or skip those providers. |
-| A-03 | The host can set `vm.max_map_count` and give Docker ≥ 10 GiB of memory. |
+| A-03 | The host can set `vm.max_map_count` and give Docker enough memory for the measured peak (target ≤ 6 GiB). |
 | A-04 | Losing results on restart is acceptable. |
 | A-05 | Analysed repositories may be hostile. |
 | A-06 | Repository snapshots fit in ~1 GiB (MVP). |
@@ -202,5 +206,14 @@ Disk-backed workspaces for very large repositories. Helm/Kustomize rendering.
 | Q-07 | Local validation and tests first. The project's own CI/CD is evaluated later. | NFR-MNT-07 |
 | Q-08 | Technical documentation in English. pt-BR user guide at release. | Phase 09 |
 
-Decisions still pending human approval are listed in
-[reviews/PHASE-00-FINAL-REVIEW.md](reviews/PHASE-00-FINAL-REVIEW.md) §7.
+## 9. Owner decisions on the final review (2026-12-07)
+
+| ID | Decision | Reflected in |
+|---|---|---|
+| P-01 | Egress gateway **approved with conditions**: no new containers or dependencies, not a generic proxy, deny by default with explicitly authorized destinations, closed while scanners run, negative security/isolation tests. | ADR-021, NFR-SEC-09, ST-NET-* |
+| P-02 | Resource targets: ≤ 3 GiB at rest, ≤ 6 GiB during analyses, future 4 vCPU / 8 GiB, repositories ≤ 1 GiB, all validated by benchmarks. tmpfs kept for the scanner (with limits and swap protection). SonarQube/PostgreSQL on named volumes with logical deletion and documented residual persistence. | ADR-022, NFR-PERF-*, ARCHITECTURE §12, SECURITY §9 |
+| P-03 | `/sonarqube` is the priority. `127.0.0.1:3001` is approved only as a fallback, without bypassing remote-access protection. | ADR-012 |
+| P-04 | Residual risks are to be presented individually. **Not automatically accepted.** Per-risk decisions are pending. | THREAT-MODEL §6, final review §6 |
+| P-05 | Coverage limitations accepted. Never simulate coverage or present incomplete results as complete. | ADR-023, FR-COV-03 |
+
+Pending items: [reviews/PHASE-00-FINAL-REVIEW.md](reviews/PHASE-00-FINAL-REVIEW.md) §7.

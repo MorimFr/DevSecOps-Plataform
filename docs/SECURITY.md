@@ -1,6 +1,6 @@
 # Security
 
-> Status: **Phase 00 — final review revision (2026-12-07)**. Every control below is **designed, not implemented
+> Status: **Phase 00 — final revision incorporating owner decisions P-01…P-05 (2026-12-07)**. Every control below is **designed, not implemented
 > and not validated**. A control counts as validated only when it is implemented and its tests (IDs in
 > [TESTING-STRATEGY.md](TESTING-STRATEGY.md)) pass (NFR-SEC-13). Threats are in [THREAT-MODEL.md](THREAT-MODEL.md).
 
@@ -31,8 +31,9 @@ anonymous read access exists only inside it.
 - Non-root UID/GID in every container. `cap_drop: [ALL]` and no `cap_add`. `no-new-privileges:true`. Default
   seccomp/AppArmor. Never `privileged`. **No Docker socket**. No host network/PID namespaces.
 - `read_only: true` root filesystems for frontend, backend and scanner. SonarQube/PostgreSQL feasibility is H-08.
-- `mem_limit`, **`memswap_limit == mem_limit`** (no swap access, protects tmpfs data), `cpus`, `pids_limit` on every
-  service.
+- `mem_limit`, **`memswap_limit == mem_limit`** (no swap access), `cpus`, `pids_limit` on every service. No swap
+  access is **mandatory** for the scanner (tmpfs workspace) and the backend (in-memory tokens and results). Core dumps
+  are disabled (`ulimits: core: 0`) on both.
 - Only `frontend` publishes a port: `127.0.0.1:3000`.
 - Networks per ARCHITECTURE §3.2. **The scanner is attached only to the internal `core` network.** Only the backend has
   egress.
@@ -113,7 +114,12 @@ anonymous read access exists only inside it.
   rendering, CDK synthesis or Terraform module downloads.
 
 ### 5.5 Outbound requests (SSRF) — enforced by the egress gateway (ADR-021)
-- Only CONNECT to port 443. The host must match the single host allowed by the open window.
+- **Not a generic proxy (P-01):**
+  - Only `CONNECT` to port 443. Every other method, absolute-URI HTTP requests and other ports are refused.
+  - Clients other than the scanner are refused.
+  - The destination must be on an explicit allowlist (operator `DSP_EGRESS_GIT_HOSTS`, default `github.com`,
+    `dev.azure.com`; fixed Trivy registry list) **and** be the single host authorized by the open window.
+  - Deny by default. Always closed during `SCANNING`/`FINALIZING`.
 - The gateway resolves DNS itself and rejects these address classes:
   - loopback;
   - RFC 1918 private ranges;
@@ -186,14 +192,17 @@ anonymous read access exists only inside it.
 | Source snapshot, intake ZIP, raw tool output | Scanner **tmpfs** | Discard, expiry, cancel, failure (immediate), startup sweep | **Yes**, once the tmpfs pages are freed. Exceptions: pages swapped before deletion (prevented by `memswap_limit`, H-03); host hibernation or crash dumps (RR-7). |
 | Normalized results, sessions, tokens | Backend memory | Discard, expiry, logout, restart | Memory freed but not scrubbed (RR-4). No swap (`memswap_limit`). |
 | Exports | Streamed, never stored | n/a | Copies downloaded by the user are the user's responsibility. |
-| SonarQube project data (issues, measures, **source files**) — **target: tmpfs** (ADR-022) | PostgreSQL + Elasticsearch on tmpfs | Project deletion at purge | Rows/segments may persist in tmpfs pages until PostgreSQL VACUUM or ES merges reuse them. **All of it is erased when the sonarqube/postgres containers restart.** Never on disk (subject to H-02/H-03). |
-| SonarQube project data — **fallback: disk volumes** | PostgreSQL + ES on named volumes | Project deletion at purge | **Not guaranteed.** PostgreSQL MVCC keeps dead tuples until VACUUM, and freed space and **WAL segments** retain data until overwritten. **Elasticsearch** marks documents deleted until segment merges. Filesystem/SSD remanence beyond that. |
+| SonarQube project data (issues, measures, **source files**) | PostgreSQL + Elasticsearch on **named volumes** (P-02) | Project deletion via Web API at purge and by the sweep (**logical**) | **Not guaranteed (RR-3).** PostgreSQL MVCC keeps dead tuples until (auto)VACUUM. Freed pages and **WAL segments** retain data until overwritten. **Elasticsearch** marks documents deleted until segment merges. Beyond that, filesystem/SSD remanence. On Docker Desktop the volumes live inside the WSL2 virtual disk (VHDX) on the Windows drive. |
+| SonarQube configuration (admin password hash, settings, permissions) | Named volumes | Persistent by design | Not user data. |
 | Container logs | Docker logging driver storage on host/VM disk | Rotation | Rotated files are deleted, not erased. Our logs contain no code or secrets by design. SonarQube logs may contain file paths. |
 | Swap | Host/VM swap | n/a | Data-bearing containers have no swap access (H-03). Other host processes and **WSL2's VM swap** (default 25 % of RAM) are outside container control. Recommend `swap=0` in `.wslconfig` or encrypted swap on Linux. |
 | Trivy DB (`tool_cache`) | Disk | n/a | No user data. |
 
 **Additional measures:**
-- A full-reset command (`make reset`) removes every platform volume and re-bootstraps.
+- PostgreSQL autovacuum stays enabled, so dead tuples are reclaimed sooner. This does not guarantee erasure.
+- A full-reset command (`make reset`) removes every platform volume, including SonarQube/PostgreSQL, and
+  re-bootstraps. It is the strongest erasure available at the application level, but even after it the underlying disk
+  blocks are only freed, not overwritten.
 - Recommend **full-disk encryption** on every host (BitLocker on Windows, LUKS on Linux, Azure disk encryption).
 - Recommend disabling hibernation on hosts where privacy matters.
 
