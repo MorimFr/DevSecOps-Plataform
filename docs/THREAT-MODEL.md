@@ -1,8 +1,9 @@
 # Threat Model
 
-> Status: **Phase 00 — final review revision (2026-12-07)**. Method: STRIDE per data flow, Likelihood/Impact
-> (L/M/H). **Controls are designed, not validated.** §5 maps every threat to its controls and tests
-> (test IDs in [TESTING-STRATEGY.md](TESTING-STRATEGY.md)).
+> Status: **Phase 02 revision (2026-12-07)**. Method: STRIDE per data flow, Likelihood/Impact (L/M/H). Controls
+> are designed unless §5 marks them *implemented (Phase 02)* with their tests; even then, "implemented" means the
+> listed tests pass, not that the threat is eliminated. §5 maps every threat to its controls and tests (test IDs in
+> [TESTING-STRATEGY.md](TESTING-STRATEGY.md)).
 
 ## 1. System overview
 
@@ -48,7 +49,7 @@
 | T-03 | SSRF via Git URL (I, E) | Metadata IP, internal services, DNS rebinding, redirects, odd transports | M/H | §5.5 gateway with IP checks and pinning, HTTPS only, redirects off, scanner without a route (ADR-021) |
 | T-04 | Command/argument injection (E) | Branch `--upload-pack=…`, paths starting with `-` | M/H | §5.4 argv, ref validation, `--` |
 | T-05 | Path traversal in local dirs (I) | `../`, symlink escape | M/H | §5.3 |
-| T-06 | Symlink exfiltration of container secrets (I) | Repository symlink → `/run/secrets/*`, `/proc/self/environ` | M/H | `core.symlinks=false`, extractor rejects links, local copy skips links. Scanner tool processes cannot read the worker secret (H-23). Sonar token only in the SonarScanner env. |
+| T-06 | Symlink exfiltration of container secrets (I) | Repository symlink → `/run/secrets/*`, `/proc/self/environ` | M/H | `core.symlinks=false`, extractor rejects links, local copy skips links. The scanner holds only the SHA-256 verifier of the worker secret, never the secret (ADR-027); the worker is non-dumpable. Sonar token only in the SonarScanner env. |
 | T-07 | Repository-controlled tool config (T, I) | `sonar.host.url` → attacker (token + code exfiltration). Permissive `.gitleaks.toml`, `.checkov.yaml`, `.trivyignore` | H/H | ADR-018 (platform cwd, explicit config, CLI overrides). **Plus ADR-021: no egress during scans**. Project-scoped Sonar token. |
 | T-08 | Code execution via tools (E) | Hooks, LFS filters, fsmonitor, Terraform module download, Helm/Kustomize remote fetch, builds | M/H | §5.2 hardened git, §5.4 no builds, Checkov without helm/kustomize, external modules off |
 | T-09 | Parser exploit in a tool or git (E) | Crafted file → RCE in the scanner | L/H | Container isolation, **no internet route**, no long-lived tokens in the scanner, prompt patching. Residual RR-1. |
@@ -56,7 +57,7 @@
 | T-11 | Stored XSS via findings (T, E) | Script in file names, messages, snippets | H/M | React escaping, CSP, Jinja2 autoescape, scriptless HTML, deny-all PDF fetcher, `https:`-only links |
 | T-12 | Token leakage (I) | Logs, URLs, argv, errors, reports, storage | M/H | §4, §7. Canary tests. |
 | T-13 | Over-privileged provider access (E) | Write scopes misused | L/H | GitHub App `Contents/Metadata: read`. Entra `vso.profile`+`vso.code` only, no `user_impersonation`. Read-only client allowlist. |
-| T-14 | SonarQube exposure (I, E) | Default admin, anonymous access beyond the boundary, rogue analysis | M/M | Admin rotated at bootstrap. No host port. No egress. Anonymous read only on public `dsp-*`. Anonymous cannot analyse (CB ≥ 26.10). Reachable only inside the trust boundary. |
+| T-14 | SonarQube exposure (I, E) | Default admin, anonymous access beyond the boundary, rogue analysis | M/M | Admin rotated at bootstrap by the backend. **Fail-closed gate:** nginx serves `/sonarqube/` only while the backend has verified the bootstrap for the running instance (re-verified on restart, instance change and every 5 min). Read-only proxy: GET/HEAD, login/admin paths not served, `Authorization`/`Cookie` stripped. No host port. No egress. Anonymous read only on public `dsp-*`. Anonymous cannot analyse (CB ≥ 26.10). |
 | T-15 | Data remanence (I) | Recover deleted code from disk, WAL, ES segments, swap, logs | M/M | Scanner tmpfs + `memswap_limit`. SonarQube logical deletion + autovacuum + `make reset`. Log policy. FDE recommendation. Residual RR-3/RR-7/RR-8. |
 | T-16 | Supply-chain compromise (T, E) | Tampered tool release (Trivy 2026) | M/H | Digests, checksums, signatures, blocked versions, reviewed updates, scanner isolation limits the blast radius |
 | T-17 | Resource exhaustion (D) | Huge repository, pathological inputs | M/L | Limits, timeouts, tmpfs capacity, single-slot lock, finding cap |
@@ -67,7 +68,10 @@
 | T-22 | Egress gateway abuse (E, I) | Scanner (or another container) uses the gateway outside a window, or to an internal target | M/H | Not a generic proxy: `CONNECT`-only, scanner-only. Default deny. Explicit destination allowlists. Windows opened only by backend state. Source-IP and per-window token checks. IP class blocking. Invariant: no window during `SCANNING`/`FINALIZING`. |
 | T-23 | Exfiltration during the acquisition window (I) | Exploited git sends data to the allowed (attacker) host | L/M | Window limited to one host for ≤ 10 min, only git runs, no other data in the workspace yet. Residual RR-1. |
 | T-24 | Upload endpoint CSRF (T) | Cross-site multipart form posts a ZIP | M/M | ADR-024: custom header + Origin + Sec-Fetch-Site required on uploads, `upload_id` bound to the session |
-| T-25 | Backend API reached from inside the stack (S, E) — *found in Phase 01* | A compromised scanner (or SonarQube) on `core` calls `backend:8000/api/*` directly, forging `Host`, `Origin` and `X-DSP-Request` headers, and acts as the operator | M/H | Phase 02: the backend API accepts requests only from the frontend (source address of the `edge` network peer, resolved from Docker DNS) and the worker/gateway listeners are separate. Until then the API exposes only `/api/health`. |
+| T-25 | Backend API reached from inside the stack (S, E) — *found in Phase 01* | A compromised scanner (or SonarQube) on `core` calls `backend:8000/api/*` directly, forging `Host`, `Origin`, `Sec-Fetch-Site` and `X-DSP-Request` headers, and acts as the operator | M/H | ADR-027 (Phase 02): `/api/*` and `/internal/sonar-gate` accept only the frontend's network identity (TCP peer address vs. Docker DNS), never headers. nginx listens only on its `public` address, so no container can relay through it. |
+| T-27 | Same-origin SonarQube UI drives the platform (S, I, E) — *Phase 02 review* | A script in a SonarQube page (SonarQube XSS on untrusted analysis data, from Phase 03) runs on the platform's origin: same-origin `fetch` to `/api/*`, `localStorage`, non-`HttpOnly` cookies, scripting a SPA window | M/H | Phase 02 mitigations (ADR-028): path-scoped CSP `connect-src`/`form-action` on `/sonarqube/`, COOP split (SPA `same-origin`, SonarQube `same-origin-allow-popups`), `frame-ancestors 'none'` everywhere, cookies and auth stripped toward SonarQube, `HttpOnly` session cookie (Phase 04). **Residual** (CSP path matching ignored after redirects; browser-dependent): separate origin proposed in ADR-028. |
+| T-28 | SonarQube default credentials during startup (S, E) — *correction 1.1* | A direct `docker compose up`, a restart or an interrupted bootstrap exposes SonarQube with `admin:admin` through the published port | M/H | Fail-closed gate (`auth_request` → backend `/internal/sonar-gate`), closed while SonarQube is unavailable, not yet verified, failed verification or the status poll is stale; the default password is never usable through the proxy (`Authorization` stripped, login paths not served). |
+| T-29 | Worker API abuse from inside the scanner (S, E) — *correction 1.2* | A tool process reads the worker secret (environment, `/proc`, files) and drives the worker API (purge, new jobs) | M/M | ADR-027: the scanner holds only the verifier; the worker API also requires the backend's address; worker non-dumpable; scrubbed tool environment. |
 | T-26 | Frontend outbound connectivity (I) — *found in Phase 01* | The publish network `public` gives nginx a route out on Docker Desktop (ADR-025) | L/L | nginx makes no outbound connections (fixed upstreams, Docker DNS only, no user URLs), non-root, read-only, no secrets. Linux: masquerade disabled (H-26). |
 
 ## 5. Threat → control → test traceability
@@ -93,7 +97,11 @@
 | T-18 | Loopback, remote guard | ST-HARD-02, ST-REM-01…02 |
 | T-20 | Classification, coverage | FT-CLS-01…03, FT-COV-01…03 |
 | T-23 | Window scope and timeout | ST-NET-05, ST-NET-06 |
-| T-25 | API source restriction (Phase 02) | ST-NET-11 |
+| T-25 | Network identity, nginx `public`-only listener (ADR-027) — *implemented (Phase 02)* | ST-NET-11 (`make net-check`), `test_peers.py`, `test_netid.py` |
+| T-27 | Path-scoped CSP, COOP split, cookie stripping (ADR-028 mitigations) — *implemented, browser behaviour unverified (H-27)* | `make net-check` (headers), manual browser check pending |
+| T-28 | Fail-closed SonarQube gate — *implemented (Phase 02)* | `deploy/tests/gate_check.sh` (S1–S6), `test_gate.py` |
+| T-29 | Verifier-only scanner, peer + bearer on the worker API — *implemented (Phase 02)* | `make net-check` (worker section), `secret-probe` scenario (`engine_check.py`), scanner `test_api.py` |
+| T-22, T-23 (Phase 02 status) | Gateway implemented: CONNECT-only, scanner-only, windows, token, IP classes, pinning, caps, tunnels terminated on close | `test_gateway.py`, `test_policy.py`, ST-NET-02/06…10 in `engine_check.py` and `make net-check` |
 | T-26 | ADR-025, nginx configuration | `make net-check` (frontend egress reported), H-26 |
 
 ## 6. Residual risks — individual assessment (owner decision required per risk, P-04)
@@ -245,3 +253,4 @@ condition below is binding: a deployment that does not meet it is outside the ac
 | 2026-12-07 | 00 (owner decisions) | P-01 gateway conditions (not a generic proxy, allowlists). P-02 SonarQube/PostgreSQL on volumes (RR-3 now certain). Individual residual-risk assessments, pending owner decisions. |
 | 2026-12-07 | 00 (final approval) | Owner decisions on RR-1…RR-8 recorded. RR-1 condition adds the "terminate existing tunnels" invariant (ST-NET-10). |
 | 2026-12-07 | 01 | T-25 (scanner/SonarQube can reach the backend API over `core`) and T-26 (frontend publish network has egress on Docker Desktop) found during the Phase 01 network checks. |
+| 2026-12-07 | 02 | T-25 closed by ADR-027 (tests ST-NET-11). New T-27 (same-origin SonarQube, ADR-028 proposed), T-28 (startup default credentials, fail-closed gate), T-29 (worker secret inside the scanner). New data flows: browser → nginx → backend upload stream → scanner `/uploads/{id}` (tmpfs); nginx `auth_request` → backend `/internal/sonar-gate`; scanner → backend `:3128` CONNECT (windows only); backend → SonarQube admin API (bootstrap, verification, `dsp-*` cleanup). |

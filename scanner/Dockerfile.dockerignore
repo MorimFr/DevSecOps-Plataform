@@ -1,0 +1,14 @@
+# Build context is the repository root: send only what the scanner image needs.
+*
+!scanner/pyproject.toml
+!scanner/requirements.lock
+!scanner/requirements-dev.lock
+!scanner/engine
+!scanner/tests
+!shared/dsp_common
+!shared/schemas
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache

@@ -1,6 +1,6 @@
 # Implementation Plan
 
-> Status: **Phase 00 — final review revision (2026-12-07)**. For every phase: objectives, dependencies, tasks,
+> Status: **Phase 02 implementation revision (2026-12-07)**; current phase 02 — Scan Engine (awaiting gate review). For every phase: objectives, dependencies, tasks,
 > deliverables, tests and measurable acceptance criteria. **No phase starts without explicit human approval of the
 > previous gate.** Test IDs refer to [TESTING-STRATEGY.md](TESTING-STRATEGY.md).
 
@@ -53,6 +53,9 @@ hypothesis is resolved.**
 | H-24 | With a 1 GiB snapshot in tmpfs, the tool peaks fit the scanner memory limit and the stack peak stays ≤ 6 GiB | 03 | Owner decision: lower repository cap or higher scanner limit |
 | H-25 | SonarQube runs stably within 2.5 GiB with tuned heaps, and the whole stack idles at ≤ 3 GiB | 01 | Re-tune heaps. Report the deviation to the owner. |
 | H-26 | On native Linux Engine, a non-internal bridge with `enable_ip_masquerade=false` gives the frontend no outbound connectivity while the published port keeps working (ADR-025) | 01 (Linux host) / 08 | Host firewall rule (DOCKER-USER) documented in the RUNBOOK, or accept the configuration-level control |
+| H-27 | Browsers enforce the extra `/sonarqube/` CSP (path-scoped `connect-src`/`form-action`) and the COOP split (SPA `same-origin`, SonarQube `same-origin-allow-popups`) as specified, and the SonarQube UI stays fully usable under them (ADR-028 mitigations) | 02 (manual) / 06 | Separate origin (ADR-028 option B/C) |
+| H-28 | A container with `cap_drop: ALL` cannot obtain a TCP connection to another container under a third container's source address, so the peer address is a sound identity (ADR-027) | 02 / 07 | Mutual authentication per listener (bearer secret per caller) |
+| H-29 | `*.localhost` host names resolve to loopback in the operator's browsers without host configuration (RFC 6761), including through the SSH tunnel (ADR-028 option C) | before 03 | ADR-028 option B (second loopback port) |
 
 H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: they use named volumes.
 
@@ -69,6 +72,15 @@ H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: t
 | H-23 | **Separate tool UID: not possible** with `cap_drop: ALL` + `no-new-privileges` (no `setuid`). **Fallback applied:** secret only in the worker's environment, removed from `os.environ` at start, process non-dumpable, tools will get an allowlisted environment (`scrubbed_env`, unit-tested; no tools exist yet), no secret files in the scanner. Same-UID read of `/proc/1/environ` denied. Design review of process separation stays open for Phase 02/03. | `make net-check` (H-23 section), `scanner/tests` |
 | H-25 | **Confirmed at rest:** SonarQube 1.49 GiB of 2.5 GiB, stack 1.70 GiB (≤ 3 GiB). Behaviour during analyses: Phase 03 (H-24). | `make measure` (PT-01) |
 | H-26 | **Open.** Docker Desktop gives the `public` network a route out regardless of the masquerade option. Native Linux test pending. | `make net-check` (WARN) |
+
+### Phase 02 outcomes (2026-12-07, same workstation; evidence in the Phase 02 report)
+
+| ID | Outcome | Evidence |
+|---|---|---|
+| H-23 | **Superseded by ADR-027 (correction 1.2).** The scanner no longer holds the secret in any form it could use: only its SHA-256 verifier is mounted; no secret in the environment, the container metadata or files; the worker API also requires the backend's address. A tool process (`secret-probe` scenario) cannot read `/proc/1/environ` or `/proc/1/mem`, finds no secret and is refused by the worker API. | `make net-check` (worker section), `engine_check.py` |
+| H-27 | **Open.** Headers verified at the HTTP level only; browser enforcement and SonarQube UI usability need a manual browser check. | `make net-check` (SonarQube proxy section) |
+| H-28 | **Supported, not proven.** ST-NET-11 refuses every forged-header request from the scanner and SonarQube; all containers run with `cap_drop: ALL` (ST-HARD-01). | `make net-check`, `make harden-check` |
+| H-29 | **Open** (only relevant if the owner chooses ADR-028 option C). | — |
 
 ---
 

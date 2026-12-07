@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Static checks and unit tests, all inside pinned containers (nothing installed on the host):
-#   compose config, Hadolint, ShellCheck, backend + scanner (Ruff, mypy --strict, pytest),
-#   frontend (tsc strict + Vite build), secret-scan guard for deploy/secrets.
+#   compose config (base + test overlay), Hadolint, ShellCheck, backend + scanner (Ruff,
+#   mypy --strict, pytest incl. the shared-schema drift test, coverage floors), frontend (tsc strict + Vite build),
+#   nginx -t, secret-scan guard for deploy/secrets.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_docker
 
@@ -18,17 +19,32 @@ root_w="$DSP_ROOT"
 compose_config() {
     # Validates the Compose model. Needs the secret files to exist (run `make bootstrap`).
     secrets_present || bash "$DSP_DEPLOY/scripts/bootstrap.sh" >/dev/null
-    dc config --quiet
+    dc config --quiet && DSP_COMPOSE_TEST=1 dc config --quiet
 }
 hadolint() {
     docker run --rm -i --network none "$HADOLINT_IMAGE" hadolint --failure-threshold warning - <"$DSP_ROOT/$1"
 }
 shellcheck() {
     docker run --rm --network none -v "$root_w:/mnt:ro" -w /mnt "$SHELLCHECK_IMAGE" \
-        --severity=warning --external-sources deploy/scripts/*.sh deploy/nginx/entrypoint.sh
+        --severity=warning --external-sources deploy/scripts/*.sh deploy/tests/*.sh deploy/nginx/entrypoint.sh
 }
 py_tests() {
-    docker build -q --target test -t "dsp/$1:test" "$DSP_ROOT/$1" >/dev/null
+    # Root context (shared/dsp_common). The test stage runs Ruff, mypy --strict, pytest and the
+    # coverage floors (TESTING-STRATEGY section 3); the build fails if any of them fails.
+    docker build -q --target test -f "$DSP_ROOT/$1/Dockerfile" -t "dsp/$1:test" "$DSP_ROOT" >/dev/null
+}
+nginx_config() {
+    # nginx -t on the built frontend image, with the entrypoint's generated includes.
+    # shellcheck disable=SC2016  # $http_host is nginx syntax, not a shell variable
+    local script='
+mkdir -p /tmp/nginx/client_body /tmp/nginx/proxy /tmp/nginx/fastcgi /tmp/nginx/uwsgi /tmp/nginx/scgi
+echo "map \$http_host \$dsp_host_ok { default 0; }" > /tmp/nginx/allowed_hosts.conf
+echo "listen 127.0.0.1:8080 default_server;" > /tmp/nginx/listen.conf
+echo "add_header Content-Security-Policy \"connect-src x\" always;" > /tmp/nginx/sonar-csp.conf
+nginx -t -q -c /etc/nginx/nginx.conf'
+    docker build -q --target runtime -f "$DSP_ROOT/frontend/Dockerfile" -t dsp/frontend:check "$DSP_ROOT" >/dev/null \
+        && docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --user 101:101 \
+            --entrypoint sh dsp/frontend:check -c "$script"
 }
 frontend_build() {
     docker build -q --target build -f "$DSP_ROOT/frontend/Dockerfile" -t dsp/frontend:build "$DSP_ROOT" >/dev/null
@@ -46,6 +62,7 @@ step "shellcheck deploy scripts" shellcheck
 step "backend: ruff, mypy --strict, pytest" py_tests backend
 step "scanner: ruff, mypy --strict, pytest" py_tests scanner
 step "frontend: tsc strict + vite build" frontend_build
+step "nginx configuration (nginx -t)" nginx_config
 step "deploy/secrets git-ignored and untracked" secrets_ignored
 
 if (( failures > 0 )); then

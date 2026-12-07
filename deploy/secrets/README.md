@@ -7,8 +7,10 @@ copy or share these files.
 |---|---|---|
 | `postgres_password` | postgres, sonarqube | Password of the `sonar` database role |
 | `sonarqube_admin_password` | backend | SonarQube `admin` password (set by the SonarQube bootstrap) |
-| `worker_secret` | backend | Shared secret for the scanner worker API |
-| `scanner.env` | scanner | Same worker secret, delivered only through the worker environment (H-23) |
+| `worker_secret` | backend | Bearer secret for the scanner worker API |
+| `worker_secret_sha256` | scanner | SHA-256 verifier of `worker_secret` (derived; the scanner never holds the secret) |
+
+`scanner.env` (Phase 01) is obsolete: `make bootstrap` deletes it when it holds exactly the current worker secret.
 
 The directory is mode `0700`: it is the access control on the host. Files are `0444` because Compose bind-mounts
 file secrets with their host ownership and the containers run under other UIDs. On Windows (NTFS) POSIX modes are

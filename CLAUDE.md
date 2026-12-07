@@ -8,9 +8,9 @@ A private, self-hosted, Docker-first DevSecOps platform. It runs SonarQube Commu
 and Checkov on demand and consolidates the results in a React UI. Read [README.md](README.md), then
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).
 
-**Current phase: 01 — Docker Foundation** (Phase 00 approved 2026-12-07, residual risks decided). See
-[docs/reviews/PHASE-00-FINAL-REVIEW.md](docs/reviews/PHASE-00-FINAL-REVIEW.md) and
-[docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
+**Current phase: 02 — Scan Engine** (Phase 01 gate approved 2026-12-07 with ADR-025/026 and F-05; Phase 02 implemented,
+awaiting gate review). See [docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md)
+and [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
 
 ## Process rules (non-negotiable)
 
@@ -30,6 +30,10 @@ and Checkov on demand and consolidates the results in a React UI. Read [README.m
 ## Architecture invariants
 
 - Exactly five containers: `frontend`, `backend`, `scanner`, `sonarqube`, `postgres`.
+- Internal listeners authorize by network identity (TCP peer vs Docker DNS), never by headers (ADR-027). The scanner
+  holds only the worker-secret verifier. nginx listens only on its `public` address.
+- `/sonarqube/` is served only while the backend's SonarQube gate is open (fail closed); the proxy is GET/HEAD only and
+  credential-free.
 - Backend has **no database**. PostgreSQL is SonarQube's only. No SQLite, Redis or Celery. Uvicorn runs **one worker**.
 - **No Docker socket, no privileged containers.** The backend talks to the scanner through its internal HTTP API.
 - Untrusted content (clone, unzip, copy, tool runs) is handled **only in the scanner**.

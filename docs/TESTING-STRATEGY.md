@@ -1,6 +1,6 @@
 # Testing Strategy
 
-> Status: **Phase 00 — final review revision (2026-12-07)**. Test IDs below are referenced by
+> Status: **Phase 02 revision (2026-12-07)**. Test IDs below are referenced by
 > [THREAT-MODEL.md](THREAT-MODEL.md) §5 and by the acceptance criteria in
 > [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md). All tests run **locally** (Q-07). CI/CD for the project is
 > evaluated later.
@@ -74,7 +74,8 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | ST-NET-08 | Not a generic proxy: absolute-URI `GET http://…`, `POST`, other methods, ports ≠ 443, `CONNECT` to a host outside the allowlists (incl. an allowlisted host that is not the window's target) | All refused, and logged as denied |
 | ST-NET-09 | Git URL on a host outside `DSP_EGRESS_GIT_HOSTS` | Rejected before any window opens (`EGRESS_HOST_NOT_ALLOWED`) |
 | ST-NET-10 | A tunnel opened during an acquisition window is still streaming when the window closes (RR-1 condition) | The tunnel is terminated (both sockets closed). The analysis does not enter `SCANNING` while any tunnel is open. No tool starts before the gateway reports zero tunnels. |
-| ST-NET-11 | Requests to `backend:8000/api/*` from the scanner and SonarQube containers, with forged `Host`, `Origin` and `X-DSP-Request` headers (T-25) | Refused. Only the frontend's requests are served. |
+| ST-NET-11 | Requests to `backend:8000/api/*` and `/internal/sonar-gate` from the scanner and SonarQube containers, with forged `Host`, `Origin`, `Sec-Fetch-Site`, `X-DSP-Request` and `X-Forwarded-For` headers; SonarQube and the backend connecting to nginx on their shared networks (T-25, ADR-027) | Refused (403 / connection refused). Only the frontend's requests are served. |
+| ST-NET-12 | Worker API: called without, with a wrong, and with the right bearer secret from the backend; with the right secret from SonarQube; from the scanner itself; from a tool process with the mounted verifier (T-29, ADR-027) | Only the backend with the right secret is served (200); every other case 401/403. |
 | **ST-INJ-01** | Malicious refs (`--upload-pack=x`, `-b`, `a..b`, control characters) | Rejected before git runs |
 | ST-INJ-02 | Property-based argv builders | No user value becomes an option |
 | ST-INJ-03 | Malicious provider-returned names | Path-encoded and validated |
@@ -105,6 +106,7 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | ST-SEC-02 | Masking in UI/API/exports | Only masked forms |
 | ST-SEC-03 | Disconnect / logout | Session store empty of the provider's tokens |
 | ST-SEC-04 | Log redaction unit tests for every pattern class | Redacted |
+| ST-SEC-05 | Worker secret isolation (T-29, correction 1.2): a tool process (`secret-probe` scenario) and `docker exec` probes look for the secret in `/proc/*/environ`, `/proc/1/mem`, `/run/secrets`, the filesystem, the exec environment and `docker inspect` | Secret absent everywhere in the scanner; only the verifier is mounted; worker memory and environment unreadable |
 | **ST-PRV-01** | GitHub client method/path allowlist | Write calls impossible |
 | ST-PRV-02 | Azure DevOps client allowlist and requested scope | Only `.default` of the registration. No `user_impersonation`. |
 | ST-PRV-03 | Manual: real GitHub App and Entra app with least-privilege configuration complete listing + clone | Pass (manual checklist) |
@@ -113,6 +115,8 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | ST-SQ-03 | The default admin password does not work after bootstrap | True |
 | ST-SQ-04 | Project analysis token works only for its own project. Revoked at purge. | True |
 | ST-SQ-05 | SonarQube has no egress. It is reachable only via the frontend proxy and `core`. | True |
+| ST-SQ-06 | Fail-closed startup gate (T-28, correction 1.1): direct `docker compose up` on empty volumes, SonarQube restart, backend restart, admin password drift and recovery, simulated Docker restart, bootstrap interrupted on a fresh install. Sampled invariant: never `/sonarqube/` 200 through the published port while `admin:admin` is valid | `/sonarqube/` answers 503 until the backend verifies the instance; the invariant holds in every sample (`deploy/tests/gate_check.sh`) |
+| ST-SQ-07 | SonarQube proxy is read-only and credential-free (T-14, T-27): non-GET methods, login/account/admin/token paths, `Authorization` with the real admin password, `Set-Cookie`, path-scoped CSP and COOP headers | 405 / 404 / refused / absent / present (`make net-check`) |
 | **ST-DATA-01** | Canary string from a fixture searched across all Docker volumes and container writable layers after an analysis and after discard | Not found outside the SonarQube/PostgreSQL volumes. Its presence there is recorded as RR-3 evidence. |
 | ST-DATA-02 | Discard / expiry / cancel / failure / restart paths each remove the workspace, Sonar project and token | True within 30 s |
 | ST-DATA-03 | Scanner container swap usage under memory pressure (`memory.swap.current`) | 0 (H-03) |
@@ -209,8 +213,20 @@ Results are recorded per phase. Container limits (ARCHITECTURE §12) are adjuste
 
 The full per-requirement matrix is produced in Phase 08.
 
-## 11. Commands (planned)
+## 11. Commands
 
 ```
-make lint | test | test-int | test-e2e | test-sec | check
+make lint | test | test-int | test-e2e | test-sec | check      (planned names)
 ```
+
+Implemented in Phase 02:
+
+| Command | What it runs |
+|---|---|
+| `make check` | Compose config (base and test overlay), Hadolint, ShellCheck, backend and scanner test stages (Ruff, `mypy --strict`, pytest, coverage floors of §3), frontend build, `nginx -t` |
+| `make test-sec` | `harden-check`, `net-check` (ST-NET-01/06/07/08/11/12, ST-SQ-05/07, ST-SEC-05 container probes, ST-WEB-01/08 partial), `swap-check` |
+| `make test-int` | `deploy/tests/engine_check.py` against the stack started with the test overlay (`DSP_COMPOSE_TEST=1 make up`): outcomes, concurrency, cancel, SSE, isolation, secret probe, egress windows (ST-NET-02/06/09/10), upload, discard, retention, crash recovery |
+| `make test-gate` | `deploy/tests/gate_check.sh` (ST-SQ-06) on a separate, disposable Compose project |
+
+Coverage floors are enforced per package group with `coverage report --fail-under` in the Dockerfile test stages
+(`coverage` is a dev-only dependency, pinned with hashes).

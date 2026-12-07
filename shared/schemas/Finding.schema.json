@@ -1,0 +1,163 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v1",
+  "$defs": {
+    "Category": {
+      "enum": [
+        "SAST",
+        "SCA",
+        "SECRETS",
+        "IAC",
+        "QUALITY"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "FindingSource": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Tool",
+          "type": "string"
+        },
+        "tool_rule_id": {
+          "maxLength": 256,
+          "title": "Tool Rule Id",
+          "type": "string"
+        },
+        "tool_version": {
+          "maxLength": 64,
+          "title": "Tool Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "tool_rule_id",
+        "tool_version"
+      ],
+      "title": "FindingSource",
+      "type": "object"
+    },
+    "Location": {
+      "additionalProperties": false,
+      "properties": {
+        "end_line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Line"
+        },
+        "path": {
+          "maxLength": 1024,
+          "title": "Path",
+          "type": "string"
+        },
+        "start_line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Line"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "Location",
+      "type": "object"
+    },
+    "Severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ],
+      "title": "Severity",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "category": {
+      "$ref": "#/$defs/Category"
+    },
+    "cve": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16,
+      "title": "Cve",
+      "type": "array"
+    },
+    "cwe": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16,
+      "title": "Cwe",
+      "type": "array"
+    },
+    "description": {
+      "default": "",
+      "maxLength": 4096,
+      "title": "Description",
+      "type": "string"
+    },
+    "fingerprint": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Fingerprint",
+      "type": "string"
+    },
+    "id": {
+      "maxLength": 64,
+      "title": "Id",
+      "type": "string"
+    },
+    "location": {
+      "$ref": "#/$defs/Location"
+    },
+    "severity": {
+      "$ref": "#/$defs/Severity"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/FindingSource"
+      },
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    },
+    "title": {
+      "maxLength": 512,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "fingerprint",
+    "sources",
+    "category",
+    "severity",
+    "title",
+    "location"
+  ],
+  "title": "Finding",
+  "type": "object"
+}

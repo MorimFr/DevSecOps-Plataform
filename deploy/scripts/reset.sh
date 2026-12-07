@@ -26,7 +26,7 @@ fi
 dc down --volumes --remove-orphans --timeout 30
 
 if [[ "${DSP_RESET_SECRETS:-no}" == "yes" ]]; then
-    for f in postgres_password sonarqube_admin_password worker_secret scanner.env; do
+    for f in postgres_password sonarqube_admin_password worker_secret worker_secret_sha256 scanner.env; do
         if [[ -f "$DSP_SECRETS/$f" ]]; then
             rm -f -- "$DSP_SECRETS/$f"
             info "removed deploy/secrets/$f"

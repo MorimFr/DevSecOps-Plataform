@@ -1,7 +1,7 @@
 [project]
 name = "dsp-backend"
 version = "0.1.0"
-description = "DevSecOps Platform backend (Phase 01 skeleton)"
+description = "DevSecOps Platform backend"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "fastapi>=0.120",
@@ -14,6 +14,7 @@ dev = [
     "httpx>=0.28",
     "ruff>=0.14",
     "mypy>=1.18",
+    "coverage>=7.10",
 ]
 
 [tool.ruff]
@@ -24,14 +25,34 @@ target-version = "py313"
 select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "A", "C4", "SIM", "RUF"]
 ignore = ["S101"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["app", "dsp_common", "tests"]
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106"]
 
 [tool.mypy]
 strict = true
 python_version = "3.13"
-files = ["app"]
+files = ["app", "dsp_common"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+pythonpath = ["."]
+# Socket ResourceWarnings come from test clients closed without wait_closed(); every other
+# warning fails the run.
+filterwarnings = [
+    "error",
+    "ignore::ResourceWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["app"]
+omit = ["app/healthcheck.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

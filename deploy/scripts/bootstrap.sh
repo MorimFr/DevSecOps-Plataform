@@ -5,8 +5,12 @@
 # Files (deploy/secrets/, git-ignored):
 #   postgres_password         PostgreSQL password for the `sonar` role (postgres, sonarqube)
 #   sonarqube_admin_password  SonarQube admin password (backend only)
-#   worker_secret             backend -> scanner worker shared secret (backend file)
-#   scanner.env               the same worker secret, as the scanner's only copy (env_file)
+#   worker_secret             backend -> scanner worker bearer secret (backend only)
+#   worker_secret_sha256      SHA-256 verifier of worker_secret (scanner only). Derived: rewritten
+#                             whenever it does not match worker_secret (correction 1.2)
+#
+# The Phase 01 file `scanner.env` (a copy of the secret in the scanner's environment) is obsolete:
+# it is deleted when it holds exactly the current worker secret.
 #
 # Permissions: directory 0700 (the access control on the host); files 0444, because Compose
 # bind-mounts file secrets with their host ownership and the containers run as other UIDs.
@@ -38,16 +42,33 @@ write_secret postgres_password "$(rand_hex)"
 write_secret sonarqube_admin_password "Dsp!$(rand_hex)Z9"
 write_secret worker_secret "$(rand_hex)"
 
-if [[ -s "$DSP_SECRETS/scanner.env" ]]; then
-    dim "kept      deploy/secrets/scanner.env"
+sha256_hex() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum | cut -d' ' -f1
+    else
+        shasum -a 256 | cut -d' ' -f1
+    fi
+}
+
+verifier="$(printf '%s' "$(cat "$DSP_SECRETS/worker_secret")" | sha256_hex)"
+[[ "$verifier" =~ ^[0-9a-f]{64}$ ]] || die "could not compute the worker secret verifier"
+if [[ -s "$DSP_SECRETS/worker_secret_sha256" \
+    && "$(cat "$DSP_SECRETS/worker_secret_sha256")" == "$verifier" ]]; then
+    dim "kept      deploy/secrets/worker_secret_sha256"
 else
-    printf 'DSP_WORKER_SECRET=%s\n' "$(cat "$DSP_SECRETS/worker_secret")" >"$DSP_SECRETS/scanner.env"
-    chmod 0444 "$DSP_SECRETS/scanner.env"
-    info "generated deploy/secrets/scanner.env"
+    rm -f -- "$DSP_SECRETS/worker_secret_sha256"
+    printf '%s' "$verifier" >"$DSP_SECRETS/worker_secret_sha256"
+    chmod 0444 "$DSP_SECRETS/worker_secret_sha256"
+    info "generated deploy/secrets/worker_secret_sha256"
 fi
 
-if ! grep -qx "DSP_WORKER_SECRET=$(cat "$DSP_SECRETS/worker_secret")" "$DSP_SECRETS/scanner.env"; then
-    die "deploy/secrets/scanner.env does not match deploy/secrets/worker_secret"
+if [[ -f "$DSP_SECRETS/scanner.env" ]]; then
+    if grep -qx "DSP_WORKER_SECRET=$(cat "$DSP_SECRETS/worker_secret")" "$DSP_SECRETS/scanner.env"; then
+        rm -f -- "$DSP_SECRETS/scanner.env"
+        info "removed   deploy/secrets/scanner.env (obsolete copy of the worker secret)"
+    else
+        warn "deploy/secrets/scanner.env is obsolete and unused: review it and delete it manually"
+    fi
 fi
 
 if git -C "$DSP_ROOT" check-ignore -q "deploy/secrets/postgres_password" 2>/dev/null; then

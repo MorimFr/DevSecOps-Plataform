@@ -1,0 +1,55 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v1",
+  "additionalProperties": false,
+  "properties": {
+    "active_job": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Active Job"
+    },
+    "instance_id": {
+      "title": "Instance Id",
+      "type": "string"
+    },
+    "service": {
+      "const": "scanner",
+      "title": "Service",
+      "type": "string"
+    },
+    "status": {
+      "const": "ok",
+      "title": "Status",
+      "type": "string"
+    },
+    "test_mode": {
+      "title": "Test Mode",
+      "type": "boolean"
+    },
+    "workspace_free_bytes": {
+      "title": "Workspace Free Bytes",
+      "type": "integer"
+    },
+    "workspaces_mounted": {
+      "title": "Workspaces Mounted",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "status",
+    "service",
+    "instance_id",
+    "active_job",
+    "workspaces_mounted",
+    "workspace_free_bytes",
+    "test_mode"
+  ],
+  "title": "WorkerHealth",
+  "type": "object"
+}

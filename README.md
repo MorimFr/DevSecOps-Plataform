@@ -3,9 +3,10 @@
 A private, lightweight, modular, **self-hosted** and **Docker-first** platform that runs security and code-quality
 analyses on demand and consolidates the results of several tools in one web interface.
 
-> **Status: Phase 01 — Docker Foundation implemented, awaiting owner review** (branch
-> `feat/phase-01-docker-foundation`). The five-container stack, networks, hardening and SonarQube bootstrap run; there
-> are no analysis features yet. See [docs/reviews/PHASE-01-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-01-IMPLEMENTATION-REPORT.md).
+> **Status: Phase 02 — Scan Engine implemented, awaiting owner review** (branch `feat/phase-02-scan-engine`). The
+> engine, its API, the egress gateway and the Phase 01 security corrections run. Analyses are synthetic only (fake
+> adapters, test mode); real scanners and source providers come in Phases 03–04. See
+> [docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md).
 
 ## What it does
 
@@ -48,6 +49,7 @@ out: outbound traffic goes only through short, purpose-bound windows of the back
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Architecture Decision Records |
 | [docs/reviews/PHASE-00-FINAL-REVIEW.md](docs/reviews/PHASE-00-FINAL-REVIEW.md) | Phase 00 final review and GO/NO-GO recommendation |
 | [docs/reviews/PHASE-01-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-01-IMPLEMENTATION-REPORT.md) | Phase 01 implementation report, evidence and measurements |
+| [docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md) | Phase 02 implementation report: corrections 1.1–1.5, scan engine, gateway, evidence |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | Installation and operation (draft) |
 | [VERSIONS.md](VERSIONS.md) | Pinned versions and digests |
 | [CLAUDE.md](CLAUDE.md) | Working rules for AI-assisted development |
@@ -62,12 +64,14 @@ out: outbound traffic goes only through short, purpose-bound windows of the back
 - SonarQube kernel settings: `vm.max_map_count ≥ 524288`, `fs.file-max ≥ 131072`.
 - ~15 GiB free disk.
 
-## Quick start (Phase 01: infrastructure only)
+## Quick start (Phase 02: engine with synthetic analyses only)
 
 ```bash
 make preflight   # read-only checks: Docker version, kernel settings, memory, port
-make up          # secrets (first run), build, ordered start, SonarQube bootstrap → http://127.0.0.1:3000
-make test-sec    # hardening, network isolation and swap checks
+make up          # secrets (first run), build, start, wait for the verified SonarQube gate → http://127.0.0.1:3000
+make check       # static checks, unit tests and coverage floors (in containers)
+make test-sec    # hardening, network isolation, internal identity and swap checks
+make up-test && make test-int   # test overlay + engine integration checks (synthetic data only)
 make down        # stop (data kept); `make reset` removes the dsp project's data
 ```
 

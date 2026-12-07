@@ -10,7 +10,7 @@ set -euo pipefail
 DSP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && { pwd -W 2>/dev/null || pwd; })"
 DSP_DEPLOY="$DSP_ROOT/deploy"
 DSP_SECRETS="$DSP_DEPLOY/secrets"
-DSP_PROJECT="dsp"
+DSP_PROJECT="${DSP_PROJECT:-dsp}"
 DSP_PUBLIC_PORT="${DSP_PUBLIC_PORT:-3000}"
 export DSP_PUBLIC_PORT
 
@@ -40,8 +40,14 @@ fail() { printf '%s[FAIL]%s %s\n' "$C_ERR" "$C_END" "$*"; }
 die()  { printf '%s[ERROR]%s %s\n' "$C_ERR" "$C_END" "$*" >&2; exit 1; }
 dim()  { printf '%s%s%s\n' "$C_DIM" "$*" "$C_END"; }
 
+# DSP_COMPOSE_TEST=1 adds the test overlay (synthetic analyses, short retention): integration and
+# security tests only.
 dc() {
-    docker compose --project-directory "$DSP_DEPLOY" -f "$DSP_DEPLOY/compose.yaml" -p "$DSP_PROJECT" "$@"
+    local files=(-f "$DSP_DEPLOY/compose.yaml")
+    if [[ "${DSP_COMPOSE_TEST:-0}" == "1" ]]; then
+        files+=(-f "$DSP_DEPLOY/compose.test.yaml")
+    fi
+    docker compose --project-directory "$DSP_DEPLOY" "${files[@]}" -p "$DSP_PROJECT" "$@"
 }
 
 # Container ID of a service of this project (empty if not running).
@@ -57,7 +63,7 @@ require_docker() {
 
 secrets_present() {
     [[ -s "$DSP_SECRETS/postgres_password" && -s "$DSP_SECRETS/sonarqube_admin_password" \
-        && -s "$DSP_SECRETS/worker_secret" && -s "$DSP_SECRETS/scanner.env" ]]
+        && -s "$DSP_SECRETS/worker_secret" && -s "$DSP_SECRETS/worker_secret_sha256" ]]
 }
 
 # Version comparison: returns 0 if $1 >= $2 (dotted numeric).

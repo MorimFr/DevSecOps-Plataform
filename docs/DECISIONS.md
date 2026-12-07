@@ -3,7 +3,8 @@
 > Status values: **Approved** (by the owner), **Proposed** (needs approval, listed in the final review §7),
 > **Proposed — contingent** (only applies if a hypothesis fails), **Superseded**. Changing an Approved decision
 > requires a new ADR with a justification.
-> Last revision: 2026-12-07 (Phase 00 final approval: residual-risk decisions RR-1…RR-8).
+> Last revision: 2026-12-07 (Phase 01 gate: ADR-025/026 approved; Phase 02: ADR-027 proposed and implemented,
+> ADR-028 proposed).
 
 | ID | Title | Status |
 |---|---|---|
@@ -31,8 +32,10 @@
 | ADR-022 | **tmpfs for scanner data; SonarQube/PostgreSQL on named volumes; resource targets** | **Approved as revised (P-02)** |
 | ADR-023 | **Analysis classification and coverage model** | **Approved** (definitions by the owner; limitations accepted, P-05) |
 | ADR-024 | **Request-type and CSRF policy (JSON, upload, OAuth callbacks)** | **NEW — Approved** (correction 1.5) |
-| ADR-025 | **Frontend publish network (`public`, non-internal, frontend only)** | **Proposed** (Phase 01 finding; needs owner approval) |
-| ADR-026 | **Frontend runtime image: official nginx run as non-root** | **Proposed** (Phase 01; needs owner approval) |
+| ADR-025 | **Frontend publish network (`public`, non-internal, frontend only)** | **Approved** (Phase 01 gate, 2026-12-07; H-26 pending on native Linux) |
+| ADR-026 | **Frontend runtime image: official nginx run as non-root** | **Approved** (Phase 01 gate, 2026-12-07) |
+| ADR-027 | **Internal authorization by network identity; worker secret verifier** | **Proposed — implemented in Phase 02** (corrections 1.2, 1.3; needs owner approval) |
+| ADR-028 | **Separate browser origin for the native SonarQube UI** | **Proposed** (correction 1.4; decision needed before Phase 03 analyses untrusted repositories) |
 
 ---
 
@@ -385,7 +388,7 @@ coverage** or present incomplete results as complete analyses.
 
 ---
 
-## ADR-025 — Frontend publish network *(Proposed — Phase 01 finding)*
+## ADR-025 — Frontend publish network *(Approved — Phase 01 gate, 2026-12-07)*
 
 **Context:** ARCHITECTURE §3.2 places the frontend only on the internal networks `edge` and `sonar-ui`, and publishes
 `127.0.0.1:3000` from it. Tested in Phase 01 (Docker Desktop, Engine 29.7.2, WSL2 kernel 6.18): **a port published by a container
@@ -402,7 +405,7 @@ approved topology therefore cannot publish the entry point as written.
 | 3 | Same with `gateway_mode_ipv4=routed` | Yes | Yes | No benefit over 2 |
 | 4 | Publish from the backend instead | Yes | Backend already has egress | Rejected: contradicts ADR-012 and puts the browser-facing proxy in the token-holding process |
 
-**Decision (proposed):** add a sixth **network** (not a container) `public`: non-internal bridge, member **frontend
+**Decision:** add a sixth **network** (not a container) `public`: non-internal bridge, member **frontend
 only**, `com.docker.network.bridge.enable_ip_masquerade=false`. `edge`, `sonar-ui`, `core`, `db` stay internal; the
 scanner, SonarQube and PostgreSQL remain without any route out.
 
@@ -415,13 +418,13 @@ scanner, SonarQube and PostgreSQL remain without any route out.
   no secrets and processes only operator requests.
 - No new container, dependency or published port. ST-HARD-01 expects `frontend` on `public`, `edge`, `sonar-ui`.
 
-## ADR-026 — Frontend runtime image: official nginx run as non-root *(Proposed — Phase 01)*
+## ADR-026 — Frontend runtime image: official nginx run as non-root *(Approved — Phase 01 gate, 2026-12-07)*
 
 **Context:** ADR-012 names `nginx-unprivileged`. On 2026-12-07 its newest stable build was nginx 1.30.6, which is
 affected by CVE-2026-123007, -123633, -121810, -123634, -113425, -125283, -118899 and -120967 (fixed in 1.30.7) and
 CVE-2026-132779 (fixed in 1.30.8) [nginx security advisories]. The official `nginx:1.30.8-alpine` image was patched.
 
-**Decision (proposed):** use the official `nginx` image, pinned by digest, and run it **unprivileged**: `user:
+**Decision:** use the official `nginx` image, pinned by digest, and run it **unprivileged**: `user:
 101:101`, listen on 8080, all writable paths under a `/tmp` tmpfs, read-only root filesystem, `cap_drop: ALL`, image
 entrypoint scripts removed. This keeps ADR-012's intent (an unprivileged nginx as single entry point) with a patched
 nginx. Switch back to `nginx-unprivileged` when it ships a patched release, if preferred (one line in
@@ -429,3 +432,92 @@ nginx. Switch back to `nginx-unprivileged` when it ships a patched release, if p
 
 **Consequences:** the non-root setup is maintained by the platform (nginx.conf, entrypoint) instead of the image
 vendor. Verified by ST-HARD-01 (non-root, read-only root, no capabilities).
+
+**Approval (2026-12-07):** the owner approved ADR-025 (public network exclusive to the frontend, loopback publish kept,
+Docker Desktop residual egress documented, H-26 still to verify on native Linux) and ADR-026 (official nginx, UID
+101, unprivileged, pinned by digest).
+
+## ADR-027 — Internal authorization by network identity; worker secret verifier *(Proposed — implemented in Phase 02)*
+
+**Context:** Phase 01 found that the scanner and SonarQube reach `backend:8000` over `core` and could call the browser
+API with forged `Host`, `Origin`, `Sec-Fetch-Site` and `X-DSP-Request` headers (F-03, T-25). The worker secret was
+also delivered in the scanner's environment, readable by a process of the same UID if the worker were dumpable
+(H-23). The owner asked for an isolation mechanism that does not rely only on client-controlled headers
+(corrections 1.2 and 1.3), without a Docker socket, privileged containers or added capabilities.
+
+**Decision:**
+1. **Network identity.** Every internal listener authorizes by the TCP peer address. The address is compared with
+   the addresses Docker's embedded DNS returns for the allowed Compose service name (`dsp_common.netid.PeerIdentity`:
+   10 s cache, rate-limited re-resolution on a miss, fail closed when resolution fails). Headers play no part.
+
+   | Listener | Path | Allowed peer |
+   |---|---|---|
+   | backend `:8000` | `/api/*`, `/internal/sonar-gate` | `frontend` |
+   | backend `:8000` | `/livez` | loopback (container health check) |
+   | backend `:8000` | anything else | nobody (404) |
+   | backend `:3128` (egress gateway) | `CONNECT` only | `scanner` (plus window token, ADR-021) |
+   | scanner `:8080` (worker API) | everything except `/livez` | `backend` **and** the bearer secret |
+   | scanner `:8080` | `/livez` | loopback |
+
+2. **No relay through nginx.** The frontend listens only on its `public` network address (rendered at start from
+   the single default route). SonarQube, on `sonar-ui`, and the backend, on `edge`, cannot connect to nginx, so no
+   container can borrow the frontend's identity. The published port reaches that address.
+3. **Worker secret verifier.** The backend holds the bearer secret (`/run/secrets/worker_secret`). The scanner holds
+   only its SHA-256 (`/run/secrets/worker_secret_sha256`, derived by `make bootstrap`); the environment carries no
+   secret and `scanner.env` is removed. A tool process that reads the verifier cannot authenticate: it would need
+   the pre-image, and the worker API also requires the backend's address. The worker stays non-dumpable (ptrace,
+   `/proc/1/environ` and `/proc/1/mem` denied to same-UID processes) and tools get a scrubbed environment.
+
+**Why identity by address holds:** every container runs with `cap_drop: ALL` (no `NET_RAW`, no `NET_ADMIN`), so none
+can craft packets with another source address or change its own address, and a TCP connection needs the handshake
+to complete at the claimed address **[H-28: supported by ST-NET-11 and ST-HARD-01, not formally proven]**.
+
+**Consequences:** depends on Docker's embedded DNS (already required). A recreated container gets a new address;
+the cache re-resolves on a miss. A compromise of the frontend container itself still gives API access, as before.
+No new component, dependency, capability or port. Tests: ST-NET-11, the worker checks in `make net-check`, the
+`secret-probe` scenario of `deploy/tests/engine_check.py`, and the unit tests `test_peers.py`, `test_netid.py`,
+`test_api.py` (scanner).
+
+## ADR-028 — Separate browser origin for the native SonarQube UI *(Proposed — correction 1.4)*
+
+**Context:** ADR-012 serves SonarQube under `/sonarqube/` on the platform's origin (`http://127.0.0.1:3000`). From
+Phase 03, SonarQube renders data derived from untrusted repositories (issue messages, file names, source). A script
+running in a SonarQube page, for example through a SonarQube XSS, would run with the platform's origin. It could
+then send same-origin `fetch` requests to `/api/*`. Those requests carry the right `Origin` and can set
+`X-DSP-Request`, so the ADR-024 guards accept them. It could also read the platform's `localStorage` and any
+non-`HttpOnly` cookie.
+
+**Mitigations implemented in Phase 02 (same origin kept):**
+- On `/sonarqube/` only:
+  - nginx adds a second CSP whose `connect-src` and `form-action` allow only `/sonarqube/` on the published origin.
+    It is enforced together with SonarQube's own CSP and blocks `fetch`/XHR/beacon/form posts to `/api/*`.
+  - `frame-ancestors 'none'`, `object-src 'none'`.
+  - `Cross-Origin-Opener-Policy: same-origin-allow-popups`, while the SPA sends `same-origin`: a SPA window opened
+    from SonarQube is placed in another browsing context group, so the opener gets no handle on it
+    **[H-27: browser behaviour per the HTML COOP algorithm, not yet tested in a browser]**.
+- The SPA and every backend response send `frame-ancestors 'none'` and `X-Frame-Options: DENY`, so SonarQube cannot
+  frame them.
+- nginx strips `Cookie` and `Authorization` toward SonarQube and hides its `Set-Cookie`. The platform's Phase 04
+  session cookie must be `HttpOnly`.
+- SonarQube is served read-only:
+  - GET and HEAD only.
+  - The login, account, admin, user-token, user and permission paths are not served.
+  - Anonymous browsing only, which is unchanged from ADR-008.
+- `localStorage` holds only `theme` and `language`, and the SPA must accept only enumerated values.
+
+**Residual risk with the same origin:**
+- CSP path matching is ignored after a redirect. A redirect inside `/sonarqube/` that points to `/api/*`, chained
+  with a SonarQube XSS, would pass the `connect-src` check.
+- The mitigations depend on browser CSP and COOP behaviour.
+- `localStorage` stays shared.
+
+**Options:**
+
+| # | Option | Isolation | Cost |
+|---|---|---|---|
+| A | Keep the same origin with the mitigations above | Partial (residual risk above) | None |
+| B | SonarQube on a second loopback port (`127.0.0.1:3001`, today only the H-01 fallback) | Full: a different origin | A second published port. Changes ADR-012/015 wording. One more SSH forward. |
+| C | SonarQube on `sonar.localhost:<port>`, same port, nginx routing by `Host` | Full: a different host, so cookies and storage are separate | `*.localhost` must resolve to loopback in the operator's browser (RFC 6761; Chromium and Firefox do) **[H-29]**. Host allowlist and CSP extended. |
+
+**Recommendation:** C, falling back to B if H-29 fails. Decide before Phase 03 analyses untrusted repositories.
+Until then, Phase 02 uses only synthetic data, and no SonarQube project holds untrusted content.

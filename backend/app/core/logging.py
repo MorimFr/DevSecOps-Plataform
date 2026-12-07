@@ -94,7 +94,13 @@ def configure_logging(level: int = logging.INFO) -> None:
     root.handlers[:] = [handler]
     root.setLevel(level)
     # Uvicorn's own handlers are replaced so that every line is redacted and JSON.
-    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+    for name in ("uvicorn", "uvicorn.error"):
         logger = logging.getLogger(name)
         logger.handlers[:] = []
         logger.propagate = True
+    # No access log in the backend: nginx keeps one without query strings (SECURITY section 7).
+    # Uvicorn logs requests whenever this logger has a handler, including through propagation,
+    # so it must neither own a handler nor propagate (otherwise --no-access-log is bypassed).
+    access = logging.getLogger("uvicorn.access")
+    access.handlers[:] = []
+    access.propagate = False

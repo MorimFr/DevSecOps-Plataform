@@ -2,15 +2,26 @@
 
 Secrets are never read from environment variables here: they come from Compose secret files
 (``/run/secrets/*``), see :func:`read_secret`.
+
+The public port is the single source for every origin-derived value (correction 1.5): the Host
+allowlist, the allowed Origins, the SonarQube CSP (nginx renders the same values from the same
+variable) and the future OAuth redirect URIs.
 """
 
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Final
 
 SECRETS_DIR = Path("/run/secrets")
+DEFAULT_GIT_HOSTS: Final = ("github.com", "dev.azure.com")
+OAUTH_PROVIDERS: Final = ("github", "azure-devops")
+_HOST_RE: Final = re.compile(
+    r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +29,15 @@ class Settings:
     public_port: int
     sonar_url: str
     environment: str
+    test_mode: bool = False
+    scanner_host: str = "scanner"
+    scanner_port: int = 8080
+    gateway_port: int = 3128
+    egress_git_hosts: frozenset[str] = field(default_factory=lambda: frozenset(DEFAULT_GIT_HOSTS))
+    retention_seconds: int = 3600
+    sonar_reverify_seconds: int = 300
+    status_poll_seconds: float = 1.0
+    upload_max_bytes: int = 200 * 1024 * 1024
 
     @property
     def allowed_hosts(self) -> frozenset[str]:
@@ -28,19 +48,60 @@ class Settings:
     def allowed_origins(self) -> frozenset[str]:
         return frozenset(f"http://{host}" for host in self.allowed_hosts)
 
+    @property
+    def public_origin(self) -> str:
+        """Canonical origin; the one registered with identity providers (ADR-015)."""
+        return f"http://127.0.0.1:{self.public_port}"
+
+    def oauth_redirect_uri(self, provider: str) -> str:
+        if provider not in OAUTH_PROVIDERS:
+            raise ValueError("unknown provider")
+        return f"{self.public_origin}/api/providers/{provider}/callback"
+
 
 def _port(raw: str) -> int:
+    if not raw.isdigit():
+        raise ValueError("DSP_PUBLIC_PORT must be numeric")
     port = int(raw)
     if not 1 <= port <= 65535:
         raise ValueError("DSP_PUBLIC_PORT out of range")
     return port
 
 
+def parse_git_hosts(raw: str | None) -> frozenset[str]:
+    """``DSP_EGRESS_GIT_HOSTS``: comma-separated DNS names (no IPs, ports or wildcards)."""
+    if raw is None or not raw.strip():
+        return frozenset(DEFAULT_GIT_HOSTS)
+    hosts = {h.strip().lower().rstrip(".") for h in raw.split(",") if h.strip()}
+    for host in hosts:
+        if len(host) > 253 or not _HOST_RE.match(host):
+            raise ValueError(f"DSP_EGRESS_GIT_HOSTS: invalid host name {host!r}")
+    return frozenset(hosts)
+
+
+def _bounded(name: str, default: int, low: int, high: int, allowed: bool) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    if not allowed:
+        raise ValueError(f"{name} may only be changed in test mode")
+    value = int(raw)
+    if not low <= value <= high:
+        raise ValueError(f"{name} out of range [{low}, {high}]")
+    return value
+
+
 def load_settings() -> Settings:
+    test_mode = os.environ.get("DSP_TEST_MODE", "") == "1"
     return Settings(
         public_port=_port(os.environ.get("DSP_PUBLIC_PORT", "3000")),
         sonar_url=os.environ.get("DSP_SONAR_URL", "http://sonarqube:9000/sonarqube").rstrip("/"),
         environment=os.environ.get("DSP_ENV", "production"),
+        test_mode=test_mode,
+        egress_git_hosts=parse_git_hosts(os.environ.get("DSP_EGRESS_GIT_HOSTS")),
+        # Shortened only by the test overlay, so the expiry path can be exercised end to end.
+        retention_seconds=_bounded("DSP_RETENTION_SECONDS", 3600, 5, 3600, test_mode),
+        sonar_reverify_seconds=_bounded("DSP_SONAR_REVERIFY_SECONDS", 300, 10, 3600, test_mode),
     )
 
 

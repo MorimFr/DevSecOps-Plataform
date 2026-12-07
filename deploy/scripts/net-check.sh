@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Network isolation and internal communication checks (Phase 01):
+# Network isolation and internal communication checks (Phase 01 + Phase 02 corrections):
 #   ST-NET-01  scanner has no direct egress (TCP to public IPs, external DNS)
 #   ST-SQ-05   SonarQube has no egress; reachable only via the frontend proxy and `core`
 #   matrix     allowed and forbidden service-to-service paths (ARCHITECTURE section 3.2)
-#   H-01       SonarQube under /sonarqube behind nginx
-#   ST-WEB-01/08 (partial) Host allowlist and headers at nginx
-#   H-23       worker secret not readable by other processes of the scanner UID
+#   ST-NET-11  scanner and SonarQube cannot use the browser API, whatever headers they forge
+#   worker     worker API: backend identity + bearer verifier; no secret in the scanner (1.2)
+#   H-01       SonarQube under /sonarqube behind nginx; read-only proxy hardening (1.4)
+#   ST-WEB-01/08 (partial) Host allowlist, headers and body limits at nginx
 # A positive control (backend egress) proves that a refused connection is isolation, not a host
 # without internet. Exit 1 if any assertion fails.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -104,12 +105,65 @@ pass_if "scanner -> postgres:5432 forbidden" fail "$(py_tcp "$SCAN" postgres 543
 pass_if "scanner -> frontend:8080 forbidden" fail "$(py_tcp "$SCAN" frontend 8080)"
 pass_if "sonarqube -> postgres:5432" ok "$(bash_tcp "$SONAR" postgres 5432)"
 pass_if "postgres -> backend:8000 forbidden" fail "$(nc_tcp "$PG" backend 8000)"
-scan_to_api="$(py_tcp "$SCAN" backend 8000)"
-if [[ "$scan_to_api" == "ok" ]]; then
-    warn "scanner -> backend:8000 reachable over 'core' (API source restriction planned for Phase 02, see report F-03)"
-fi
+# nginx listens only on its `public` address: SonarQube cannot relay through it (T-25).
+pass_if "sonarqube -> frontend:8080 over sonar-ui refused" fail "$(bash_tcp "$SONAR" frontend 8080)"
+pass_if "backend -> frontend:8080 over edge refused" fail "$(py_tcp "$BACK" frontend 8080)"
 
-info "Backend -> scanner worker authentication"
+# --- ST-NET-11 ------------------------------------------------------------------------------
+info "ST-NET-11: browser API refused to the scanner and SonarQube (forged headers)"
+ORIGIN="http://127.0.0.1:${DSP_PUBLIC_PORT}"
+forged_py() {  # forged_py <container> <method> <path> -> status
+    docker exec "$1" python -c "
+import http.client
+c = http.client.HTTPConnection('backend', 8000, timeout=5)
+h = {'Host': '127.0.0.1:${DSP_PUBLIC_PORT}', 'Origin': '$ORIGIN', 'Sec-Fetch-Site': 'same-origin',
+     'X-DSP-Request': '1', 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.0.1'}
+c.request('$2', '$3', body=b'{}' if '$2' == 'POST' else None, headers=h)
+print(c.getresponse().status)" 2>/dev/null || echo error
+}
+forged_curl() {  # SonarQube image: curl
+    docker exec "$1" curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X "$2" \
+        -H "Host: 127.0.0.1:${DSP_PUBLIC_PORT}" -H "Origin: $ORIGIN" -H 'Sec-Fetch-Site: same-origin' \
+        -H 'X-DSP-Request: 1' -H 'Content-Type: application/json' -H 'X-Forwarded-For: 10.0.0.1' \
+        ${4:+--data "$4"} "http://backend:8000$3" 2>/dev/null || echo error
+}
+for spec in "GET /api/health" "GET /api/status" "GET /api/analyses" "GET /api/config" \
+    "POST /api/analyses" "POST /api/uploads" "GET /internal/sonar-gate"; do
+    read -r m path <<<"$spec"
+    code="$(forged_py "$SCAN" "$m" "$path")"
+    pass_if "scanner $m $path with forged headers -> 403 ($code)" ok "$([[ "$code" == 403 ]] && echo ok || echo fail)"
+    code="$(forged_curl "$SONAR" "$m" "$path" "$([[ "$m" == POST ]] && echo '{}')")"
+    pass_if "sonarqube $m $path with forged headers -> 403 ($code)" ok "$([[ "$code" == 403 ]] && echo ok || echo fail)"
+done
+code="$(forged_py "$SCAN" GET /livez)"
+pass_if "scanner GET /livez (loopback only) -> 403 ($code)" ok "$([[ "$code" == 403 ]] && echo ok || echo fail)"
+code="$(forged_py "$SCAN" GET /docs)"
+pass_if "scanner GET /docs (unknown path) -> 404 ($code)" ok "$([[ "$code" == 404 ]] && echo ok || echo fail)"
+
+# --- egress gateway, outside any window (ST-NET-07/08) ----------------------------------------
+# In-window cases (token, SSRF matrix, rebinding, allowlists) are covered by the gateway unit tests
+# against the real listener; the acquisition window itself by deploy/tests/engine_check.py.
+info "Egress gateway (backend:3128) outside acquisition windows"
+gw_py() {  # gw_py <container> <request-line> -> status code of the gateway reply
+    docker exec "$1" python -c "
+import socket
+s = socket.create_connection(('backend', 3128), timeout=5)
+s.sendall(b'$2\r\nHost: x\r\n\r\n')
+print((s.recv(256).split(b' ') + [b'', b''])[1].decode() or 'closed')" 2>/dev/null || echo error
+}
+code="$(gw_py "$SCAN" "CONNECT github.com:443 HTTP/1.1")"
+pass_if "ST-NET-06: scanner CONNECT with no open window -> 403 ($code)" ok "$([[ "$code" == 403 ]] && echo ok || echo fail)"
+code="$(gw_py "$SCAN" "GET http://example.com/ HTTP/1.1")"
+pass_if "ST-NET-08: absolute-URI GET (generic proxy use) -> 405 ($code)" ok "$([[ "$code" == 405 ]] && echo ok || echo fail)"
+code="$(gw_py "$SCAN" "POST http://example.com/ HTTP/1.1")"
+pass_if "ST-NET-08: POST through the gateway -> 405 ($code)" ok "$([[ "$code" == 405 ]] && echo ok || echo fail)"
+code="$(docker exec "$SONAR" bash -c "exec 3<>/dev/tcp/backend/3128; printf 'CONNECT github.com:443 HTTP/1.1\r\n\r\n' >&3; timeout 5 head -c 12 <&3" 2>/dev/null | cut -d' ' -f2)"
+pass_if "ST-NET-07: SonarQube -> gateway refused (peer) ($code)" ok "$([[ "$code" == 403 ]] && echo ok || echo fail)"
+code="$(docker exec "$FRONT" sh -c "printf 'CONNECT github.com:443 HTTP/1.1\r\n\r\n' | nc -w 5 backend 3128 | head -c 12" 2>/dev/null | cut -d' ' -f2)"
+pass_if "ST-NET-07: frontend -> gateway refused (peer) ($code)" ok "$([[ "$code" == 403 ]] && echo ok || echo fail)"
+
+# --- worker API and secret isolation (correction 1.2) ---------------------------------------
+info "Worker API: backend identity and bearer verifier"
 worker_auth="$(docker exec "$BACK" python -c "
 import http.client, pathlib
 secret = pathlib.Path('/run/secrets/worker_secret').read_text().strip()
@@ -119,20 +173,45 @@ def get(headers):
     return c.getresponse().status
 print(get({}), get({'Authorization': 'Bearer wrong'}), get({'Authorization': 'Bearer ' + secret}))
 " 2>/dev/null || echo error)"
-pass_if "scanner /health: 401 without secret, 401 with a wrong one, 200 with the secret ($worker_auth)" \
+pass_if "backend -> scanner /health: 401 without secret, 401 wrong, 200 with the secret ($worker_auth)" \
     ok "$([[ "$worker_auth" == "401 401 200" ]] && echo ok || echo fail)"
+secret_value="$(cat "$DSP_SECRETS/worker_secret")"
+sonar_worker="$(docker exec "$SONAR" curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+    -H "Authorization: Bearer $secret_value" http://scanner:8080/health 2>/dev/null || echo error)"
+pass_if "sonarqube -> scanner /health even with the right secret -> 403 ($sonar_worker)" ok \
+    "$([[ "$sonar_worker" == 403 ]] && echo ok || echo fail)"
+scan_self="$(docker exec "$SCAN" python -c "
+import http.client, socket
+ip = socket.gethostbyname('scanner')
+c = http.client.HTTPConnection(ip, 8080, timeout=5); c.request('GET', '/health')
+print(c.getresponse().status)" 2>/dev/null || echo error)"
+pass_if "scanner process -> its own worker API over core -> 403 ($scan_self)" ok "$([[ "$scan_self" == 403 ]] && echo ok || echo fail)"
 
-# --- H-23 -----------------------------------------------------------------------------------
-info "H-23: worker secret protection inside the scanner"
+info "Worker secret isolation inside the scanner"
+pass_if "scanner has no /run/secrets/worker_secret" ok "$(docker exec "$SCAN" sh -c 'test -e /run/secrets/worker_secret && echo fail || echo ok')"
+verifier_in="$(docker exec "$SCAN" cat /run/secrets/worker_secret_sha256 2>/dev/null || true)"
+pass_if "scanner holds only the SHA-256 verifier" ok "$([[ "$verifier_in" =~ ^[0-9a-f]{64}$ && "$verifier_in" != "$secret_value" ]] && echo ok || echo fail)"
+# Reads all of stdin (grep -c, not -q): with pipefail an early exit could turn a hit into a pass.
+grep_secret() { [[ "$(grep -cF -- "$secret_value" || true)" == 0 ]] && echo ok || echo fail; }
+pass_if "scanner container metadata (docker inspect) carries no secret" ok "$(docker inspect "$SCAN" | grep_secret)"
+pass_if "scanner exec environment carries no secret" ok "$(docker exec "$SCAN" env | grep_secret)"
+pass_if "scanner filesystem (/run, /tmp, /workspaces, /opt/dsp, /etc) carries no secret" ok \
+    "$([[ -z "$(docker exec "$SCAN" sh -c 'grep -rlF -- "$0" /run /tmp /workspaces /opt/dsp /etc 2>/dev/null | head -n1' "$secret_value")" ]] && echo ok || echo fail)"
 environ_read="$(docker exec "$SCAN" python -c "
 try:
     open('/proc/1/environ','rb').read(); print('readable')
 except PermissionError:
     print('denied')" 2>/dev/null || echo error)"
-pass_if "same-UID process cannot read the worker's /proc/1/environ" ok "$([[ "$environ_read" == "denied" ]] && echo ok || echo fail)"
+pass_if "same-UID process cannot read the worker's /proc/1/environ (non-dumpable)" ok "$([[ "$environ_read" == "denied" ]] && echo ok || echo fail)"
+mem_read="$(docker exec "$SCAN" python -c "
+try:
+    open('/proc/1/mem','rb').read(1); print('readable')
+except OSError:
+    print('denied')" 2>/dev/null || echo error)"
+pass_if "same-UID process cannot read the worker's /proc/1/mem" ok "$([[ "$mem_read" == "denied" ]] && echo ok || echo fail)"
 cmdline_leak="$(docker exec "$SCAN" sh -c 'cat /proc/1/cmdline | tr "\0" " "' 2>/dev/null)"
-pass_if "worker command line carries no secret ($cmdline_leak)" ok "$([[ "$cmdline_leak" != *"$(cut -d= -f2 "$DSP_SECRETS/scanner.env")"* ]] && echo ok || echo fail)"
-pass_if "no secret files mounted in the scanner" ok "$(docker exec "$SCAN" sh -c 'test -e /run/secrets && echo fail || echo ok')"
+pass_if "worker command line carries no secret" ok "$(grep_secret <<<"$cmdline_leak")"
+pass_if "backend container metadata carries no secret" ok "$(docker inspect "$BACK" | grep_secret)"
 
 # --- H-01, ST-WEB-01/08 via the published entry point ------------------------------------------
 info "H-01: SonarQube under /sonarqube behind nginx"
@@ -152,9 +231,26 @@ while read -r a; do
     [[ "$(http_code "$BASE$a")" == "200" ]] || asset_fail=$((asset_fail + 1))
 done <<<"$assets"
 pass_if "every referenced SonarQube asset loads (HTTP 200)" ok "$([[ $asset_fail -eq 0 ]] && echo ok || echo fail)"
-pass_if "SonarQube login page /sonarqube/sessions/new" ok "$([[ "$(http_code "$BASE/sonarqube/sessions/new")" == 200 ]] && echo ok || echo fail)"
 anon="$(http_code "$BASE/sonarqube/api/system/info")"
 pass_if "anonymous /sonarqube/api/system/info refused ($anon)" ok "$([[ "$anon" == 401 || "$anon" == 403 ]] && echo ok || echo fail)"
+
+info "SonarQube proxy hardening (correction 1.4: anonymous, read-only, no credentials)"
+for p in sessions/new api/authentication/login oauth2/callback/github account admin/users api/user_tokens/search; do
+    code="$(http_code "$BASE/sonarqube/$p")"
+    pass_if "/sonarqube/$p not served ($code)" ok "$([[ "$code" == 404 ]] && echo ok || echo fail)"
+done
+code="$(http_code "$BASE/sonarqube/api/projects/create" -X POST -d 'name=x&project=x')"
+pass_if "POST through /sonarqube/ -> 405 ($code)" ok "$([[ "$code" == 405 ]] && echo ok || echo fail)"
+admin_pw="$(cat "$DSP_SECRETS/sonarqube_admin_password")"
+code="$(http_code "$BASE/sonarqube/api/system/info" -u "admin:$admin_pw")"
+pass_if "Authorization header stripped (admin credentials via the proxy -> refused, $code)" ok \
+    "$([[ "$code" == 401 || "$code" == 403 ]] && echo ok || echo fail)"
+sq_hdrs="$(curl -s -D - -o "$DSP_NULL" --max-time 10 "$BASE/sonarqube/" | tr -d '\r')"
+pass_if "no Set-Cookie from /sonarqube/" ok "$(grep -qi '^set-cookie' <<<"$sq_hdrs" && echo fail || echo ok)"
+pass_if "/sonarqube/ CSP connect-src scoped to /sonarqube/ on port ${DSP_PUBLIC_PORT}" ok \
+    "$(grep -qi "^content-security-policy: connect-src http://127.0.0.1:${DSP_PUBLIC_PORT}/sonarqube/ " <<<"$sq_hdrs" && echo ok || echo fail)"
+pass_if "/sonarqube/ COOP same-origin-allow-popups" ok \
+    "$(grep -qi '^cross-origin-opener-policy: same-origin-allow-popups' <<<"$sq_hdrs" && echo ok || echo fail)"
 
 info "ST-WEB-01/08 (partial): nginx Host allowlist and headers"
 pass_if "Host evil.example -> 400" ok "$([[ "$(http_code "$BASE/" -H 'Host: evil.example')" == 400 ]] && echo ok || echo fail)"
@@ -171,6 +267,9 @@ pass_if "API: Cache-Control no-store" ok "$(grep -qi '^cache-control: no-store' 
 pass_if "API: no Access-Control-Allow-* headers" ok "$(grep -qi '^access-control-allow' <<<"$api_hdrs" && echo fail || echo ok)"
 write_code="$(http_code "$BASE/api/health" -X POST -H 'Content-Type: application/json' -H "Origin: http://evil.example" -H 'X-DSP-Request: 1' --data '{}')"
 pass_if "cross-origin JSON write refused at the backend ($write_code)" ok "$([[ "$write_code" == 403 ]] && echo ok || echo fail)"
+big="$(http_code "$BASE/api/analyses" -X POST -H 'Content-Type: application/json' -H "Origin: $BASE" -H 'X-DSP-Request: 1' \
+    --data-binary @- < <(head -c 2097152 /dev/zero))"
+pass_if "JSON body over 1 MiB refused by nginx ($big)" ok "$([[ "$big" == 413 ]] && echo ok || echo fail)"
 
 if (( failures > 0 )); then
     fail "$failures network/communication assertion(s) failed"

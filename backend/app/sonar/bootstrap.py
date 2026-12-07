@@ -1,7 +1,8 @@
 """Idempotent SonarQube bootstrap (IMPLEMENTATION-PLAN Phase 01, task 9; ADR-008).
 
-Run inside the backend container, which is the only component holding the SonarQube admin
-credential::
+Since Phase 02 the backend runs it itself, continuously, through the SonarQube gate
+(``app.sonar.gate``): the published ``/sonarqube/`` path stays closed until a pass succeeds. The
+command below remains for diagnostics only::
 
     python -m app.sonar.bootstrap
 
@@ -140,9 +141,10 @@ def ensure_admin_password(client: SonarClient, new_password: str) -> str:
             "password": new_password,
         },
     )
-    if resp.status not in (200, 204) or not is_admin_login(client, new_password):
-        raise BootstrapError(f"admin password change failed (HTTP {resp.status})")
-    return "changed"
+    if is_admin_login(client, new_password):
+        # Changed now, or by a concurrent run whose response we did not see: both are fine.
+        return "changed"
+    raise BootstrapError(f"admin password change failed (HTTP {resp.status})")
 
 
 def _expect_ok(resp: Response, what: str) -> None:
@@ -236,6 +238,15 @@ def verify_passes(checks: dict[str, object]) -> bool:
         and checks["anonymous_token_generate_http"] in refused
         and checks["anonymous_settings_set_http"] in refused
     )
+
+
+def bootstrap_once(client: SonarClient, admin_password: str) -> dict[str, object]:
+    """One idempotent pass on an UP instance: password, settings, verification."""
+    password_state = ensure_admin_password(client, admin_password)
+    admin = ("admin", admin_password)
+    configure(client, admin)
+    checks = verify(client, admin)
+    return {"admin_password": password_state, "checks": checks, "passed": verify_passes(checks)}
 
 
 def run(client: SonarClient, admin_password: str) -> dict[str, object]:

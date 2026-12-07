@@ -1,9 +1,16 @@
 # Architecture
 
-> Status: **Phase 00 — final revision incorporating owner decisions P-01…P-05 (2026-12-07)**. **Phase 01 (Docker
-> foundation) is implemented** on branch `feat/phase-01-docker-foundation`: containers, networks, storage, hardening
-> and SonarQube bootstrap (§3). Everything from §4 onward is not implemented yet. Phase 01 results:
-> [reviews/PHASE-01-IMPLEMENTATION-REPORT.md](reviews/PHASE-01-IMPLEMENTATION-REPORT.md).
+> Status: **Phase 02 revision (2026-12-07)**. Implemented so far:
+> - **Phase 01** (Docker foundation): containers, networks, storage, hardening (§3).
+> - **Phase 02** (scan engine, on branch `feat/phase-02-scan-engine`):
+>   - worker API, workspaces, sandbox runner, sequential executor, registry and fake adapters;
+>   - backend state machine, classification, SSE, retention and purge;
+>   - egress gateway; upload streaming;
+>   - network identity (ADR-027) and the fail-closed SonarQube gate.
+>
+> Real tools, acquisition (git, ZIP extraction, local directories), providers, reporting and the UI are not
+> implemented yet. Reports: [Phase 01](reviews/PHASE-01-IMPLEMENTATION-REPORT.md),
+> [Phase 02](reviews/PHASE-02-IMPLEMENTATION-REPORT.md).
 > Every control is **designed, not validated**. Statements are marked **[Confirmed]** when backed by official
 > documentation (see §14) or **[Hypothesis H-xx]** when they must be proven during implementation (register in
 > [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md) §"Hypotheses register").
@@ -84,7 +91,7 @@ VM). The UI is always served on `http://127.0.0.1:3000` on the machine running i
 | `core` | yes | backend, scanner, sonarqube | Worker API. Scanner → egress gateway. Scanner → SonarQube (report upload). Backend → SonarQube Web API. |
 | `db` | yes | sonarqube, postgres | JDBC only. |
 | `egress` | **no** | backend | Backend's outbound HTTPS (provider APIs and gateway tunnels). |
-| `public` | **no** (`enable_ip_masquerade=false`) | frontend | Port publishing only (`127.0.0.1:3000`). **ADR-025, Proposed**: Docker cannot publish a port from a container attached only to internal networks (verified in Phase 01). |
+| `public` | **no** (`enable_ip_masquerade=false`) | frontend | Port publishing only (`127.0.0.1:${DSP_PUBLIC_PORT:-3000}`). **ADR-025, Approved**: Docker cannot publish a port from a container attached only to internal networks (verified in Phase 01). nginx listens **only** on this network's address (ADR-027), so SonarQube (`sonar-ui`) and the backend (`edge`) cannot connect to it. |
 
 **[Confirmed]** `internal: true` creates an externally isolated network. **[Confirmed]** Since Docker Engine 26.0.0,
 DNS requests from a container connected only to internal networks are not forwarded to external DNS servers
@@ -136,7 +143,8 @@ backend/app/
 
 ```
 scanner/engine/
-  worker_api/   # submit, intake stream, status, cancel, results, purge, purge-all, health
+  worker_api/   # jobs (create, scan, status, cancel, results, purge, purge-all), uploads, adapters, health
+                #   guard: backend peer + bearer verifier (ADR-027); /livez loopback only
   acquisition/  # hardened git clone via gateway, safe ZIP extraction, local-dir snapshot copy
   inventory/    # language/ecosystem/IaC detection used for applicability and coverage
   executor/     # Executor interface; SequentialExecutor (MVP)
@@ -238,13 +246,17 @@ else:
 1. SPA → `POST /api/analyses` (JSON) with a source selection and the selected scanners. The backend checks the
    **single-slot lock** (`409` if an analysis is active). A retained result from a previous analysis does not block a
    new one.
-2. For ZIP sources: the SPA first calls `POST /api/uploads` (multipart, §ADR-024). The backend streams the bytes
-   **directly** to the scanner worker (`PUT /jobs/{id}/intake`), counting bytes and aborting above 200 MiB. Nothing is
-   written to backend disk.
+2. For ZIP sources: the SPA first calls `POST /api/uploads` (multipart, §ADR-024). The backend streams the file
+   bytes **directly** to the scanner worker (`PUT /uploads/{upload_id}`, chunked, into the scanner tmpfs), counting
+   bytes and aborting above 200 MiB, and returns a single-use `upload_id` (15 min) that `POST /api/analyses`
+   references. Nothing is written to backend disk. *(Phase 02: implemented up to the stored archive; extraction is
+   Phase 03.)*
 3. Backend → scanner `POST /jobs`. For remote git sources the backend opens an **acquisition egress window**
    for exactly the validated `host:443` and passes a one-shot credential in the request body.
-4. Scanner acquires into `/workspaces/{id}/src` through the gateway (`http.proxy`), then reports `acquired`. The backend
-   **closes the window**. The scanner drops the credential.
+4. Scanner acquires into `/workspaces/{id}/src` through the gateway (`http.proxy`), then reports `ACQUIRED`. The backend
+   **closes the window**, which terminates every open tunnel, and starts scanning (`POST /jobs/{id}/scan`) only when the
+   gateway reports no window and zero tunnels (RR-1). The scanner drops the credential. *(Phase 02: implemented with
+   synthetic sources and a test-only CONNECT probe in place of git.)*
 5. Inventory → applicability and coverage plan per adapter.
 6. Adapters run in order: Gitleaks → Semgrep → Trivy → Checkov → SonarScanner (configurable). There is no egress
    during this phase.
@@ -282,7 +294,7 @@ Failed steps are retried with backoff and are also covered by the startup sweep.
 |---|---|
 | Scanner restart | tmpfs is gone. The workspace disappears automatically. |
 | Backend restart | All sessions, tokens and results are lost (by design). The startup sweep calls scanner `/purge-all`, deletes every `dsp-*` SonarQube project and revokes stale platform tokens. |
-| SonarQube/PostgreSQL restart | Configuration persists (volumes). When SonarQube becomes healthy again, the backend's sweep removes any `dsp-*` project and platform token. |
+| SonarQube/PostgreSQL restart | Configuration persists (volumes). `/sonarqube/` is closed (503) until the backend has re-verified the bootstrap for the running instance (fail-closed gate, Phase 02). When SonarQube is verified again, the backend's sweep removes any `dsp-*` project and platform token. |
 | Host reboot | All tmpfs is gone. The sweep runs at startup. |
 
 ## 6. Data model (normalized finding)
@@ -334,6 +346,11 @@ All tools run with `cwd` in a platform-owned directory, never inside the reposit
   inside the trust boundary (loopback via the frontend proxy, or the SSH tunnel). The instance only ever contains the
   current `dsp-*` project.
 - "Public" in SonarQube means *visible to anyone who can reach this instance*. It never means internet-public.
+- *(Phase 02)* The bootstrap is run and re-verified by the backend (on SonarQube start, instance change and every 5 min).
+  nginx serves `/sonarqube/` only while the backend's gate is open (`auth_request` → `/internal/sonar-gate`), so the
+  default admin password is never reachable through the published port, even on a direct `docker compose up`. The
+  proxy is read-only and credential-free (GET/HEAD; login, account and admin paths not served; `Authorization`,
+  `Cookie` and `Set-Cookie` removed). The same-origin residual risk and the proposed separate origin: ADR-028.
 
 ### 8.3 Data handling
 - SonarScanner uploads the analysed **source code** into SonarQube. It is stored in PostgreSQL and indexed in

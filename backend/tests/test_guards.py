@@ -1,13 +1,10 @@
-"""ADR-024 request guards (ST-WEB-01..04 at unit level; full suite in Phase 02)."""
+"""ADR-024 request guards, pure function (ST-WEB-01..04). HTTP-level checks: test_api.py."""
 
 from __future__ import annotations
 
 import pytest
-from fastapi.testclient import TestClient
 
-from app.core.config import Settings
 from app.core.guards import evaluate
-from app.main import create_app
 
 HOSTS = frozenset({"127.0.0.1:3000", "localhost:3000"})
 ORIGINS = frozenset({"http://127.0.0.1:3000", "http://localhost:3000"})
@@ -92,28 +89,3 @@ def test_oauth_callback_exempt_from_origin_but_not_host() -> None:
     path = "/api/providers/github/callback"
     assert check("GET", path, {"host": "127.0.0.1:3000", "sec-fetch-site": "cross-site"}) is None
     assert check("GET", path, {"host": "evil:3000"}) == (400, "host_not_allowed")
-
-
-def _client() -> TestClient:
-    return TestClient(create_app(Settings(3000, "http://sonarqube:9000/sonarqube", "production")))
-
-
-def test_health_endpoint_and_headers() -> None:
-    resp = _client().get("/api/health", headers={"host": "127.0.0.1:3000"})
-    assert resp.status_code == 200
-    assert resp.json() == {"status": "ok", "service": "backend"}
-    assert resp.headers["cache-control"] == "no-store"
-    assert resp.headers["x-content-type-options"] == "nosniff"
-    assert "access-control-allow-origin" not in resp.headers  # ST-WEB-08 (partial)
-
-
-def test_health_rejects_foreign_host_via_middleware() -> None:
-    resp = _client().get("/api/health", headers={"host": "attacker.example"})
-    assert resp.status_code == 400
-    assert resp.headers["cache-control"] == "no-store"
-
-
-def test_openapi_disabled_in_production() -> None:
-    client = _client()
-    assert client.get("/api/openapi.json", headers={"host": "127.0.0.1:3000"}).status_code == 404
-    assert client.get("/api/docs", headers={"host": "127.0.0.1:3000"}).status_code == 404

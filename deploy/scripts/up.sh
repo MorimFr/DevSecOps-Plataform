@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Ordered, idempotent start of the stack:
-#   preflight -> secrets -> build -> postgres, sonarqube, backend, scanner (healthy)
-#   -> SonarQube bootstrap (default admin password replaced) -> frontend (healthy).
-# The frontend, the only published service, starts only after the SonarQube bootstrap, so the
-# default admin password is never reachable through 127.0.0.1 (SECURITY section 4).
+#   preflight -> secrets -> build -> all services (healthy) -> wait for the SonarQube gate.
+# The SonarQube bootstrap (default admin password replaced, anonymous users read-only) is run by
+# the backend itself, at every SonarQube (re)start. nginx serves /sonarqube/ only while the
+# backend reports the bootstrap verified for the running instance (fail closed, correction 1.1),
+# so a plain `docker compose up` never exposes the default admin password either.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 skip_build=0
@@ -18,16 +19,13 @@ if (( skip_build == 0 )); then
     dc build --pull=false
 fi
 
-info "Starting postgres, sonarqube, backend, scanner (waiting until healthy)"
-dc up -d --wait --wait-timeout 420 postgres sonarqube backend scanner
+info "Starting the stack (waiting until healthy)"
+dc up -d --wait --wait-timeout 480
 
-info "Bootstrapping SonarQube"
-dc exec -T backend python -m app.sonar.bootstrap >/dev/null \
-    || die "SonarQube bootstrap failed: see 'docker compose -p dsp logs backend'"
-ok "SonarQube bootstrap verified (default admin password rejected, anonymous users read-only)"
-
-info "Starting frontend"
-dc up -d --wait --wait-timeout 120 frontend
+info "Waiting for the SonarQube gate (backend-verified bootstrap)"
+dc exec -T backend python -m app.healthcheck --wait-sonar 300 >/dev/null \
+    || die "SonarQube gate still closed: see 'docker compose -p dsp logs backend'"
+ok "SonarQube bootstrap verified by the backend; /sonarqube/ open"
 
 elapsed=$(( $(date +%s) - start ))
 ok "stack healthy in ${elapsed}s -> http://127.0.0.1:${DSP_PUBLIC_PORT}"

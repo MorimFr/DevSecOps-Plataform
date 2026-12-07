@@ -1,7 +1,7 @@
 [project]
 name = "dsp-scanner"
 version = "0.1.0"
-description = "DevSecOps Platform scanner worker (Phase 01 skeleton)"
+description = "DevSecOps Platform scanner worker"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "fastapi>=0.120",
@@ -14,6 +14,7 @@ dev = [
     "httpx>=0.28",
     "ruff>=0.14",
     "mypy>=1.18",
+    "coverage>=7.10",
 ]
 
 [tool.ruff]
@@ -24,14 +25,41 @@ target-version = "py313"
 select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "A", "C4", "SIM", "RUF"]
 ignore = ["S101"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["engine", "dsp_common", "tests"]
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106"]
 
 [tool.mypy]
 strict = true
 python_version = "3.13"
-files = ["engine"]
+files = ["engine", "dsp_common"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+pythonpath = ["."]
+# Socket ResourceWarnings come from test clients closed without wait_closed(); every other
+# warning fails the run.
+filterwarnings = [
+    "error",
+    "ignore::ResourceWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["engine", "dsp_common"]
+# Run as subprocesses (exercised by the tests, not measured) or entry points covered by the
+# integration checks.
+omit = [
+    "engine/adapters/fake_tool.py",
+    "engine/egress_probe.py",
+    "engine/__main__.py",
+    "engine/healthcheck.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

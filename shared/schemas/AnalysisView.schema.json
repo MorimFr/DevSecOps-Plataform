@@ -1,0 +1,257 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v1",
+  "$defs": {
+    "AnalysisState": {
+      "enum": [
+        "QUEUED",
+        "ACQUIRING",
+        "SCANNING",
+        "FINALIZING",
+        "COMPLETED",
+        "PARTIAL",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "title": "AnalysisState",
+      "type": "string"
+    },
+    "CoverageEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/CoverageLevel"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "subject": {
+          "maxLength": 64,
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "level"
+      ],
+      "title": "CoverageEntry",
+      "type": "object"
+    },
+    "CoverageLevel": {
+      "enum": [
+        "FULL",
+        "REDUCED",
+        "UNAVAILABLE"
+      ],
+      "title": "CoverageLevel",
+      "type": "string"
+    },
+    "ToolState": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage": {
+          "items": {
+            "$ref": "#/$defs/CoverageEntry"
+          },
+          "title": "Coverage",
+          "type": "array"
+        },
+        "display_name": {
+          "maxLength": 64,
+          "title": "Display Name",
+          "type": "string"
+        },
+        "findings": {
+          "default": 0,
+          "title": "Findings",
+          "type": "integer"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finished At"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Notes",
+          "type": "array"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "status": {
+          "$ref": "#/$defs/ToolStatus"
+        }
+      },
+      "required": [
+        "id",
+        "display_name",
+        "status"
+      ],
+      "title": "ToolState",
+      "type": "object"
+    },
+    "ToolStatus": {
+      "enum": [
+        "NOT_SELECTED",
+        "NOT_APPLICABLE",
+        "PENDING",
+        "RUNNING",
+        "SUCCEEDED",
+        "LIMITED",
+        "FAILED",
+        "TIMED_OUT",
+        "CANCELLED"
+      ],
+      "title": "ToolStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "title": "Created At",
+      "type": "number"
+    },
+    "error_code": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error Code"
+    },
+    "findings": {
+      "default": 0,
+      "title": "Findings",
+      "type": "integer"
+    },
+    "id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "retention_expires_at": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Retention Expires At"
+    },
+    "retention_seconds_left": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Retention Seconds Left"
+    },
+    "state": {
+      "$ref": "#/$defs/AnalysisState"
+    },
+    "terminal_at": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Terminal At"
+    },
+    "timeline": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Timeline",
+      "type": "array"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/ToolState"
+      },
+      "title": "Tools",
+      "type": "array"
+    },
+    "updated_at": {
+      "title": "Updated At",
+      "type": "number"
+    },
+    "version": {
+      "default": 0,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "state",
+    "created_at",
+    "updated_at",
+    "tools"
+  ],
+  "title": "AnalysisView",
+  "type": "object"
+}

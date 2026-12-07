@@ -8,7 +8,14 @@ import logging
 
 import pytest
 
-from app.core.logging import REDACTED, JsonFormatter, RedactingFilter, redact, register_secret
+from app.core.logging import (
+    REDACTED,
+    JsonFormatter,
+    RedactingFilter,
+    configure_logging,
+    redact,
+    register_secret,
+)
 
 
 @pytest.mark.parametrize(
@@ -56,3 +63,16 @@ def test_logger_emits_redacted_json() -> None:
     record = json.loads(stream.getvalue())
     assert "supersecretvalue" not in record["msg"]
     assert record["level"] == "WARNING"
+
+
+def test_no_backend_access_log_after_configuration() -> None:
+    # Uvicorn emits access lines whenever `uvicorn.access` has a handler (own or propagated).
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    try:
+        configure_logging()
+        assert not logging.getLogger("uvicorn.access").hasHandlers()
+        assert logging.getLogger("uvicorn.error").hasHandlers()
+    finally:
+        root.handlers[:], level = saved
+        root.setLevel(level)

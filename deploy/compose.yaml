@@ -1,6 +1,8 @@
-# DevSecOps Platform: exactly five containers (ADR-001). Phase 01 — Docker Foundation.
-# Start with `make up` (or deploy/scripts/up.sh): it runs preflight, generates secrets on first run,
-# bootstraps SonarQube and only then starts the frontend (the only published service).
+# DevSecOps Platform: exactly five containers (ADR-001). Phase 02 — Scan Engine.
+# Start with `make up` (or deploy/scripts/up.sh): preflight, secrets on first run, build, start.
+# A plain `docker compose up` is also safe: /sonarqube/ stays closed (503) until the backend has
+# verified the SonarQube bootstrap for the running instance (fail-closed gate, correction 1.1).
+# Test overlay (synthetic analyses, short retention): deploy/compose.test.yaml.
 # Pins: VERSIONS.md. Topology: ARCHITECTURE section 3. Hardening: SECURITY section 3.
 
 name: dsp
@@ -56,7 +58,8 @@ services:
   backend:
     <<: *hardening
     build:
-      context: ../backend
+      context: ..
+      dockerfile: backend/Dockerfile
       target: runtime
     image: dsp/backend:0.1.0
     user: "10001:10001"
@@ -65,13 +68,17 @@ services:
       DSP_PUBLIC_PORT: ${DSP_PUBLIC_PORT:-3000}
       DSP_SONAR_URL: http://sonarqube:9000/sonarqube
       DSP_ENV: production
+      # Git hosts allowed during acquisition windows (ADR-021). Empty = github.com,dev.azure.com.
+      DSP_EGRESS_GIT_HOSTS: ${DSP_EGRESS_GIT_HOSTS:-}
     secrets:
       - sonarqube_admin_password
       - worker_secret
+    # 8000: API (frontend only, peer guard) and /internal/sonar-gate (nginx auth_request).
+    # 3128: egress gateway, CONNECT only, scanner only, closed outside windows (ADR-021).
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     networks: [edge, core, egress]
-    # No swap access: tokens and results live in memory (ADR-022, H-03).
+    # One Uvicorn worker (ADR-002). No swap access: tokens and results live in memory (ADR-022, H-03).
     mem_limit: 512m
     memswap_limit: 512m
     cpus: 1.0
@@ -87,16 +94,17 @@ services:
   scanner:
     <<: *hardening
     build:
-      context: ../scanner
+      context: ..
+      dockerfile: scanner/Dockerfile
       target: runtime
     image: dsp/scanner:0.1.0
     user: "10001:10001"
     read_only: true
-    # The worker secret reaches the worker only through its environment (H-23 fallback). No
-    # secret file is mounted in the scanner.
-    env_file:
-      - path: ./secrets/scanner.env
-        required: true
+    # The scanner holds only the SHA-256 verifier of the worker secret, never the secret itself
+    # (correction 1.2): reading it from a compromised tool process does not allow calling the
+    # worker API, and the API also requires the backend's network identity (ADR-027).
+    secrets:
+      - worker_secret_sha256
     tmpfs:
       # Untrusted data only in RAM (ADR-022). Counted against mem_limit.
       - /workspaces:rw,noexec,nosuid,nodev,size=1280m,mode=0700,uid=10001,gid=10001
@@ -220,7 +228,7 @@ networks:
     internal: true
   db:
     internal: true
-  # Backend only: provider APIs and the future egress gateway (ADR-021).
+  # Backend only: provider APIs and the egress gateway's upstream side (ADR-021).
   egress:
     driver: bridge
 
@@ -236,3 +244,5 @@ secrets:
     file: ./secrets/sonarqube_admin_password
   worker_secret:
     file: ./secrets/worker_secret
+  worker_secret_sha256:
+    file: ./secrets/worker_secret_sha256

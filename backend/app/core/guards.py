@@ -1,4 +1,4 @@
-"""Request guards per route class (ADR-024). Phase 01 skeleton.
+"""Request guards per route class (ADR-024).
 
 Pure ASGI middleware, so it runs before routing and before any body is read.
 Session-cookie checks are added with the session store (Phase 04).
@@ -8,14 +8,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Awaitable, Callable, MutableMapping
-from typing import Any, Final
+from typing import Final
 
-Scope = MutableMapping[str, Any]
-Message = MutableMapping[str, Any]
-Receive = Callable[[], Awaitable[Message]]
-Send = Callable[[Message], Awaitable[None]]
-ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
+from app.core.asgi import ASGIApp, Message, Receive, Scope, Send
 
 WRITE_METHODS: Final = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 CUSTOM_HEADER: Final = b"x-dsp-request"
@@ -23,11 +18,18 @@ UPLOAD_PATH: Final = "/api/uploads"
 OAUTH_CALLBACK: Final = re.compile(r"^/api/providers/(github|azure-devops)/callback$")
 READ_FETCH_SITES: Final = frozenset({"same-origin", "none"})
 
+# API responses are data, never documents: nothing may render, frame or embed them.
 SECURITY_HEADERS: Final[tuple[tuple[bytes, bytes], ...]] = (
     (b"cache-control", b"no-store"),
     (b"x-content-type-options", b"nosniff"),
     (b"referrer-policy", b"no-referrer"),
+    (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'; sandbox"),
+    (b"x-frame-options", b"DENY"),
+    (b"cross-origin-resource-policy", b"same-origin"),
+    (b"cross-origin-opener-policy", b"same-origin"),
 )
+# Protected by network identity only (core/peers.py); browsers cannot reach them.
+UNGUARDED_PATHS: Final = frozenset({"/livez", "/internal/sonar-gate"})
 
 
 def _media_type(value: str) -> str:
@@ -86,7 +88,7 @@ class RequestGuardMiddleware:
         self.allowed_origins = allowed_origins
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] != "http" or scope["path"] in UNGUARDED_PATHS:
             await self.app(scope, receive, send)
             return
 

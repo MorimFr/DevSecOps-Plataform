@@ -1,0 +1,200 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v1",
+  "$defs": {
+    "FakeScenario": {
+      "description": "Behaviours of the test adapter (Phase 02). Accepted only in test mode.",
+      "enum": [
+        "succeed",
+        "findings",
+        "limited",
+        "fail",
+        "invalid-output",
+        "timeout",
+        "slow",
+        "not-applicable",
+        "orphan",
+        "output-flood",
+        "memory-hog",
+        "egress-attempt",
+        "secret-probe"
+      ],
+      "title": "FakeScenario",
+      "type": "string"
+    },
+    "SourceSpec": {
+      "additionalProperties": false,
+      "description": "Where the workspace snapshot comes from.\n\n``synthetic`` (test mode only) writes generated files; ``upload`` consumes a streamed\nupload (extraction arrives with the ZIP provider in Phase 04). Git and local directories\nare added in Phase 04.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/SyntheticFile"
+          },
+          "maxItems": 2000,
+          "title": "Files",
+          "type": "array"
+        },
+        "kind": {
+          "enum": [
+            "synthetic",
+            "upload"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "upload_id": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upload Id"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "SourceSpec",
+      "type": "object"
+    },
+    "SyntheticFile": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "default": "",
+          "maxLength": 4000000,
+          "title": "Content",
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "repeat": {
+          "default": 1,
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Repeat",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "SyntheticFile",
+      "type": "object"
+    },
+    "ToolSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "scenario": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FakeScenario"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "selected": {
+          "default": true,
+          "title": "Selected",
+          "type": "boolean"
+        },
+        "timeout_seconds": {
+          "anyOf": [
+            {
+              "maximum": 7200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Seconds"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ToolSelection",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "egress_probe_host": {
+      "anyOf": [
+        {
+          "maxLength": 253,
+          "minLength": 3,
+          "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Egress Probe Host"
+    },
+    "egress_probe_linger": {
+      "default": false,
+      "title": "Egress Probe Linger",
+      "type": "boolean"
+    },
+    "global_timeout_seconds": {
+      "anyOf": [
+        {
+          "maximum": 14400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Global Timeout Seconds"
+    },
+    "source": {
+      "$ref": "#/$defs/SourceSpec"
+    },
+    "tools": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/ToolSelection"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tools"
+    }
+  },
+  "required": [
+    "source"
+  ],
+  "title": "CreateAnalysisRequest",
+  "type": "object"
+}

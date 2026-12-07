@@ -10,12 +10,13 @@ check() {  # check <description> <condition-result 0|1>
 }
 t() { "$@" && echo 0 || echo 1; }
 
+P="$DSP_PROJECT"
 declare -A EXPECTED_NETS=(
-    [frontend]="dsp_edge dsp_public dsp_sonar-ui"
-    [backend]="dsp_core dsp_edge dsp_egress"
-    [scanner]="dsp_core"
-    [sonarqube]="dsp_core dsp_db dsp_sonar-ui"
-    [postgres]="dsp_db"
+    [frontend]="${P}_edge ${P}_public ${P}_sonar-ui"
+    [backend]="${P}_core ${P}_edge ${P}_egress"
+    [scanner]="${P}_core"
+    [sonarqube]="${P}_core ${P}_db ${P}_sonar-ui"
+    [postgres]="${P}_db"
 )
 declare -A EXPECTED_RO=([frontend]=true [backend]=true [scanner]=true [sonarqube]=true [postgres]=true)
 
@@ -76,7 +77,7 @@ listeners="$(sort -u <<<"$listeners" | sed '/^$/d')"
 non_loopback="$(grep -vE '^(127\.0\.0\.1|\[::1\]):' <<<"$listeners" || true)"
 check "host listener on port $DSP_PUBLIC_PORT is loopback only (got: ${listeners//$'\n'/; })" \
     "$(t test -n "$listeners" -a -z "$non_loopback")"
-for p in 8000 8080 8081 9000 5432; do
+for p in 8000 3128 8080 8081 9000 5432; do
     [[ "$p" == "$DSP_PUBLIC_PORT" ]] && continue
     hits="$(docker ps --filter "label=com.docker.compose.project=$DSP_PROJECT" --filter "publish=$p" -q)"
     check "internal port $p not published" "$(t test -z "$hits")"

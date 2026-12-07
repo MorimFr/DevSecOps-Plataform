@@ -1,0 +1,13 @@
+# Build context is the repository root: send only what the backend image needs.
+*
+!backend/pyproject.toml
+!backend/requirements.lock
+!backend/requirements-dev.lock
+!backend/app
+!backend/tests
+!shared/dsp_common
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache

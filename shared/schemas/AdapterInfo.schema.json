@@ -1,0 +1,52 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v1",
+  "$defs": {
+    "Category": {
+      "enum": [
+        "SAST",
+        "SCA",
+        "SECRETS",
+        "IAC",
+        "QUALITY"
+      ],
+      "title": "Category",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "categories": {
+      "items": {
+        "$ref": "#/$defs/Category"
+      },
+      "title": "Categories",
+      "type": "array"
+    },
+    "default_timeout_seconds": {
+      "title": "Default Timeout Seconds",
+      "type": "integer"
+    },
+    "display_name": {
+      "title": "Display Name",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^[a-z][a-z0-9-]{1,31}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "display_name",
+    "version",
+    "categories",
+    "default_timeout_seconds"
+  ],
+  "title": "AdapterInfo",
+  "type": "object"
+}

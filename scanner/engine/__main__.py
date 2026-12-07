@@ -1,7 +1,7 @@
-"""Scanner worker entry point: ``python -m engine``.
+"""Scanner worker entry point: ``python -m engine`` (PID 1 in the container).
 
-Order matters: become non-dumpable and take the secret out of the environment before anything
-else runs (H-23 fallback, see ``process_security``).
+Order matters: become non-dumpable and the child subreaper before anything else runs. The
+worker holds no secret, only the verifier (ADR-027, see ``process_security``).
 """
 
 from __future__ import annotations
@@ -11,8 +11,21 @@ import sys
 
 import uvicorn
 
-from engine.process_security import SecretError, set_non_dumpable, take_secret
+from dsp_common.netid import PeerIdentity
+from engine.adapters.fake import default_fakes
+from engine.adapters.registry import AdapterRegistry
+from engine.config import load_config
+from engine.jobs import JobManager
+from engine.process_security import (
+    VerifierError,
+    load_verifier,
+    set_child_subreaper,
+    set_non_dumpable,
+)
+from engine.sandbox.runner import SandboxRunner
+from engine.uploads import UploadStore
 from engine.worker_api.app import create_app
+from engine.workspace import WorkspaceManager
 
 
 def main() -> int:
@@ -23,14 +36,34 @@ def main() -> int:
     )
     log = logging.getLogger("dsp.scanner")
     set_non_dumpable()
+    set_child_subreaper()
+    config = load_config()
     try:
-        secret = take_secret()
-    except SecretError as exc:
-        log.error("%s", exc)
+        verifier = load_verifier(config.verifier_path)
+    except (OSError, VerifierError) as exc:
+        log.error("cannot load the worker verifier: %s", type(exc).__name__)
         return 2
-    app = create_app(secret)
-    del secret
-    log.info("scanner worker started")
+    registry = AdapterRegistry()
+    if config.test_mode:
+        # Phase 02: only the FakeAdapter exists. Real adapters arrive in Phase 03.
+        for adapter in default_fakes(proxy_host=config.backend_service):
+            registry.register(adapter)
+        log.warning("TEST MODE: synthetic sources, scenarios and fake adapters are enabled")
+    runner = SandboxRunner()
+    workspaces = WorkspaceManager(config.workspaces, config.workspace_quota_bytes)
+    uploads = UploadStore(
+        workspaces, config.upload_max_bytes, config.upload_ttl_seconds, config.max_pending_uploads
+    )
+    manager = JobManager(config, registry, runner, workspaces, uploads)
+    app = create_app(
+        manager,
+        uploads,
+        PeerIdentity([config.backend_service]),
+        verifier,
+        registry.describe(),
+        config.max_request_bytes,
+    )
+    log.info("scanner worker started (instance %s)", manager.instance_id)
     uvicorn.run(
         app,
         host="0.0.0.0",  # noqa: S104 - attached only to the internal `core` network
@@ -40,6 +73,7 @@ def main() -> int:
         proxy_headers=False,
         access_log=False,
         log_config=None,
+        timeout_graceful_shutdown=10,
     )
     return 0
 

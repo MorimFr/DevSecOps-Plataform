@@ -1,0 +1,354 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v1",
+  "$defs": {
+    "Category": {
+      "enum": [
+        "SAST",
+        "SCA",
+        "SECRETS",
+        "IAC",
+        "QUALITY"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "CoverageEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/CoverageLevel"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "subject": {
+          "maxLength": 64,
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "level"
+      ],
+      "title": "CoverageEntry",
+      "type": "object"
+    },
+    "CoverageLevel": {
+      "enum": [
+        "FULL",
+        "REDUCED",
+        "UNAVAILABLE"
+      ],
+      "title": "CoverageLevel",
+      "type": "string"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/Category"
+        },
+        "cve": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Cve",
+          "type": "array"
+        },
+        "cwe": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Cwe",
+          "type": "array"
+        },
+        "description": {
+          "default": "",
+          "maxLength": 4096,
+          "title": "Description",
+          "type": "string"
+        },
+        "fingerprint": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 64,
+          "title": "Id",
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/Location"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/FindingSource"
+          },
+          "minItems": 1,
+          "title": "Sources",
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 512,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "fingerprint",
+        "sources",
+        "category",
+        "severity",
+        "title",
+        "location"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "FindingSource": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Tool",
+          "type": "string"
+        },
+        "tool_rule_id": {
+          "maxLength": 256,
+          "title": "Tool Rule Id",
+          "type": "string"
+        },
+        "tool_version": {
+          "maxLength": 64,
+          "title": "Tool Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "tool_rule_id",
+        "tool_version"
+      ],
+      "title": "FindingSource",
+      "type": "object"
+    },
+    "JobPhase": {
+      "description": "Scanner-side job phase. The backend maps it onto ``AnalysisState``.",
+      "enum": [
+        "ACQUIRING",
+        "ACQUIRED",
+        "SCANNING",
+        "DONE",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "title": "JobPhase",
+      "type": "string"
+    },
+    "Location": {
+      "additionalProperties": false,
+      "properties": {
+        "end_line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Line"
+        },
+        "path": {
+          "maxLength": 1024,
+          "title": "Path",
+          "type": "string"
+        },
+        "start_line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Line"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "Location",
+      "type": "object"
+    },
+    "Severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "ToolState": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage": {
+          "items": {
+            "$ref": "#/$defs/CoverageEntry"
+          },
+          "title": "Coverage",
+          "type": "array"
+        },
+        "display_name": {
+          "maxLength": 64,
+          "title": "Display Name",
+          "type": "string"
+        },
+        "findings": {
+          "default": 0,
+          "title": "Findings",
+          "type": "integer"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finished At"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Notes",
+          "type": "array"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "status": {
+          "$ref": "#/$defs/ToolStatus"
+        }
+      },
+      "required": [
+        "id",
+        "display_name",
+        "status"
+      ],
+      "title": "ToolState",
+      "type": "object"
+    },
+    "ToolStatus": {
+      "enum": [
+        "NOT_SELECTED",
+        "NOT_APPLICABLE",
+        "PENDING",
+        "RUNNING",
+        "SUCCEEDED",
+        "LIMITED",
+        "FAILED",
+        "TIMED_OUT",
+        "CANCELLED"
+      ],
+      "title": "ToolStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "title": "Findings",
+      "type": "array"
+    },
+    "job_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Job Id",
+      "type": "string"
+    },
+    "phase": {
+      "$ref": "#/$defs/JobPhase"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/ToolState"
+      },
+      "title": "Tools",
+      "type": "array"
+    },
+    "truncated": {
+      "default": false,
+      "title": "Truncated",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "job_id",
+    "phase",
+    "tools",
+    "findings"
+  ],
+  "title": "JobResults",
+  "type": "object"
+}
