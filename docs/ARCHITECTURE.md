@@ -1,102 +1,110 @@
 # Architecture
 
-> Status: **Draft — Phase 00 (Project Planning)**. Nothing described here is implemented yet.
-> Last validated against official documentation: 2026-12-07.
+> Status: **Phase 00 — final review revision (2026-12-07)**. Nothing described here is implemented yet.
+> Every control is **designed, not validated**. Statements are marked **[Confirmed]** when backed by official
+> documentation (see §14) or **[Hypothesis H-xx]** when they must be proven during implementation (register in
+> [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md) §"Hypotheses register").
 
 ## 1. Purpose and scope
 
-The DevSecOps Platform is a private, self-hosted, Docker-first web application that runs security and
-code-quality analyses **on demand** against a single source tree and consolidates the results of several
-independent tools into one interface. It keeps **no permanent history**: an analysis and everything derived
-from it lives for at most 60 minutes after completion (or until the user discards it).
+The DevSecOps Platform is a private, self-hosted, Docker-first web application. It runs security and code-quality
+analyses **on demand** against one source tree at a time and consolidates the results of several independent tools
+into one interface. It keeps **no permanent history**: an analysis and everything derived from it lives for at most
+60 minutes after it reaches a terminal state, or until the user discards it.
 
-Target environments, in order:
-
-1. Local workstation (Docker Engine or Docker Desktop), UI on `http://127.0.0.1:3000`.
-2. Single Linux VPS.
-3. Microsoft Azure (single Linux VM running Docker Compose — see ADR-015).
+Target environments: local workstation (Windows + Docker Desktop/WSL2, or Linux), Linux VPS, Microsoft Azure (Linux
+VM). The UI is always served on `http://127.0.0.1:3000` on the machine running it. Remote use goes through an SSH tunnel
+(ADR-015).
 
 ## 2. Architectural principles
 
 | Principle | Consequence |
 |---|---|
-| Secure by design | Untrusted input (repositories, archives, URLs, tool output) is handled only in the `scanner` container, never in the component holding user tokens longer than needed. |
-| Ephemeral by default | No application database. State lives in process memory and in ephemeral workspaces that are wiped on discard, expiry, failure and startup. |
-| Least privilege | Non-root containers, `cap_drop: [ALL]`, `no-new-privileges`, read-only root filesystems where feasible, no Docker socket, segmented networks. |
-| Modularity | Scanners and source providers are plug-in adapters behind stable interfaces. The core never references a concrete tool. |
-| Simplicity | Five containers, one Compose file, one analysis at a time, sequential execution. No queue broker, no cache server, no orchestrator. |
-| Offline-first | Rules and vulnerability databases are vendored or refreshed only by an explicit, controlled operation. Telemetry is disabled wherever supported. |
+| Secure by design | Untrusted content (repositories, archives, tool output) is handled only in the `scanner` container. That container has **no direct network path to the internet**. |
+| Ephemeral by default | No application database. Platform state lives in process memory. Source code and raw tool output live in **tmpfs** (RAM). Everything is wiped on discard, expiry, cancellation, failure and restart. |
+| Least privilege | Non-root containers, `cap_drop: [ALL]`, `no-new-privileges`, no swap access for data-bearing containers, no Docker socket, segmented internal networks. |
+| Default-deny egress | Outbound connections leave the stack only through the backend's **egress gateway**, which opens narrow, time-boxed windows (source acquisition, database updates). Telemetry flags are defence in depth, **not** the isolation mechanism. |
+| Honest results | A result is never presented as more complete than it is. Coverage gaps are explicit and drive the `PARTIAL` classification (ADR-023). |
+| Modularity | Scanners and source providers are adapter plug-ins behind stable interfaces. |
+| Simplicity | Five containers, one Compose file, one analysis at a time, sequential execution, no broker/cache/orchestrator. |
 | Reproducibility | Every image, tool, rule pack and dependency is pinned (version + digest/checksum). |
 
 ## 3. Container view
 
 ```
-                          Host (127.0.0.1 only)
-                                  │ :3000
-┌─────────────────────────────────▼──────────────────────────────────┐
+                        Host loopback only
+                               │ 127.0.0.1:3000
+┌──────────────────────────────▼─────────────────────────────────────┐
 │ frontend  (nginx-unprivileged, static React SPA)                   │
 │   /            → SPA assets                                        │
 │   /api/*       → backend:8000                                      │
-│   /sonarqube/* → sonarqube:9000  (sonar.web.context=/sonarqube)    │
-└───────────┬──────────────────────────────────────┬─────────────────┘
-            │ net: edge                            │ net: sonar-ui
-┌───────────▼────────────────────┐                 │
-│ backend (Python, FastAPI)      │                 │
-│ • REST + SSE API               │                 │
-│ • provider auth (GitHub, ADO)  │◄── egress ──► GitHub / Entra / ADO APIs
-│ • in-memory sessions & tokens  │                 │
-│ • analysis lifecycle, TTL      │                 │
-│ • dedup, reporting, exports    │                 │
-└───────────┬────────────────────┘                 │
-            │ net: core (internal)                 │
-┌───────────▼────────────────────┐    ┌────────────▼──────────────────┐
-│ scanner (custom image)         │    │ sonarqube (Community Build)   │
-│ • scan engine (worker API)     │───►│ • web + compute engine + ES   │
-│ • source acquisition           │core│ • no egress                   │
-│ • adapters: sonar-scanner,     │    └────────────┬──────────────────┘
-│   semgrep, trivy, gitleaks,    │                 │ net: db (internal)
-│   checkov                      │    ┌────────────▼──────────────────┐
-│ • safe extract / clone         │    │ postgres (SonarQube only)     │
-└───────────┬────────────────────┘    └───────────────────────────────┘
-            │ egress (git clone, DB/rules refresh — controlled)
-            ▼
+│   /sonarqube/* → sonarqube:9000  (H-01: sonar.web.context)         │
+└──────────┬───────────────────────────────────────┬─────────────────┘
+           │ net: edge (internal)                  │ net: sonar-ui (internal)
+┌──────────▼──────────────────────────┐            │
+│ backend (Python, FastAPI, 1 worker) │──egress──► GitHub / Entra ID / Azure DevOps APIs
+│ • REST + SSE API, CSRF/Host guards  │──egress──► Git hosts / Trivy DB registries
+│ • provider OAuth, in-memory tokens  │            (only through the egress gateway windows)
+│ • analysis lifecycle, retention     │            │
+│ • dedup, masking, reports           │            │
+│ • EGRESS GATEWAY (CONNECT proxy,    │            │
+│   default deny, time-boxed windows) │            │
+└──────────┬──────────────────────────┘            │
+           │ net: core (internal)                  │
+┌──────────▼──────────────────────────┐   ┌────────▼─────────────────────┐
+│ scanner (custom image)              │──►│ sonarqube (Community Build)  │
+│ • worker API (core only)            │   │ • no egress                  │
+│ • acquisition: clone / unzip / copy │   └────────┬─────────────────────┘
+│ • adapters: gitleaks, semgrep,      │            │ net: db (internal)
+│   trivy, checkov, sonar-scanner     │   ┌────────▼─────────────────────┐
+│ • tmpfs /workspaces (RAM)           │   │ postgres (SonarQube only)    │
+│ • NO direct internet, NO ext. DNS   │   └──────────────────────────────┘
+└─────────────────────────────────────┘
 ```
 
-### 3.1 Containers
+### 3.1 Responsibilities
 
-| Container | Image basis | Responsibility | Persistent state |
-|---|---|---|---|
-| `frontend` | `nginxinc/nginx-unprivileged` (pinned digest) serving a Vite build | Serves the SPA; single published port; reverse-proxies the API and SonarQube UI; sets security headers (CSP, frame-ancestors, referrer policy). | None |
-| `backend` | Python (slim, pinned) + FastAPI + Uvicorn (**1 worker**) | Public API for the SPA; provider OAuth flows; in-memory session/token store; analysis lifecycle and retention timers; result normalisation/deduplication; report rendering (HTML/PDF/JSON); SonarQube administration via Web API. | None (memory only) |
-| `scanner` | Custom image (pinned base) with the scan-engine worker and every analysis tool | Internal worker API; source acquisition (clone, ZIP extraction, local-directory copy); runs tool adapters sequentially with per-tool timeouts and resource limits; emits progress; returns normalized findings. | Ephemeral `workspaces` volume (wiped) |
-| `sonarqube` | `sonarqube:<26.x>-community` (pinned digest) | SonarQube Community Build: receives SonarScanner reports, computes issues/hotspots/metrics, serves its native UI. | `sonarqube_data`, `sonarqube_extensions`, `sonarqube_logs` volumes |
-| `postgres` | `postgres:<17.x>` (pinned digest) | Database exclusively for SonarQube. | `postgres_data` volume |
-
-> The backend has **no database of its own** (approved constraint). PostgreSQL is dedicated to SonarQube and the
-> backend never connects to it.
+| Container | Responsibility | Must never |
+|---|---|---|
+| `frontend` | Serve the SPA. The only published port (`127.0.0.1:3000`). Reverse-proxy `/api` and `/sonarqube`. Security headers. Host allowlist. Upload size cap. | Hold secrets. Reach the internet. |
+| `backend` | Public API for the SPA. Provider OAuth flows and the in-memory session/token store. Analysis lifecycle (state machine, single-slot lock, retention, purge, startup sweep). SonarQube administration via its Web API. Normalization post-processing, dedup, masking, report rendering. **Egress gateway** (ADR-021). | Parse or extract untrusted archives/repositories. Run analysis tools. Persist anything to disk. |
+| `scanner` | Worker API (core network only, shared-secret authenticated). Source acquisition into tmpfs. Running tool adapters sequentially with limits. Parsing tool output into normalized findings. Workspace wipe. | Have a direct route to the internet. Hold long-lived user tokens. Execute repository code. |
+| `sonarqube` | SonarQube Community Build: receive scanner reports, compute issues/hotspots/measures, serve the native UI (read-only for anonymous users, public `dsp-*` projects only). | Reach the internet. Be published on a host port. |
+| `postgres` | SonarQube's database only. | Be reachable by anything except `sonarqube`. |
 
 ### 3.2 Networks
 
 | Network | `internal` | Members | Purpose |
 |---|---|---|---|
-| `edge` | yes | frontend, backend | SPA → API proxy. |
+| `edge` | yes | frontend, backend | SPA → API. |
 | `sonar-ui` | yes | frontend, sonarqube | `/sonarqube` reverse proxy. |
-| `core` | yes | backend, scanner, sonarqube | Backend ↔ scanner worker API; backend → SonarQube Web API; scanner → SonarQube report upload. |
-| `db` | yes | sonarqube, postgres | SonarQube JDBC only. |
-| `egress` | no | backend, scanner | Outbound internet: provider APIs (backend); git clone and controlled DB/rules refresh (scanner). |
+| `core` | yes | backend, scanner, sonarqube | Worker API. Scanner → egress gateway. Scanner → SonarQube (report upload). Backend → SonarQube Web API. |
+| `db` | yes | sonarqube, postgres | JDBC only. |
+| `egress` | **no** | backend | Backend's outbound HTTPS (provider APIs and gateway tunnels). |
 
-`sonarqube` and `postgres` have **no outbound internet access**. Only `frontend` publishes a port, bound to
-`127.0.0.1:3000`. Internal `internal: true` networks block egress at the Docker level; application-level SSRF
-controls (see [SECURITY.md](SECURITY.md)) cover what the `egress` network still allows.
+**[Confirmed]** `internal: true` creates an externally isolated network. **[Confirmed]** Since Docker Engine 26.0.0,
+DNS requests from a container connected only to internal networks are not forwarded to external DNS servers
+(CVE-2024-29018). The scanner is attached **only** to `core`, so it has neither an IP route nor external DNS
+resolution. **Requirement:** Docker Engine ≥ 26.0 (or a Docker Desktop release bundling it).
+**[Hypothesis H-04]** The same behaviour holds on Docker Desktop/WSL2.
 
-### 3.3 Volumes
+### 3.3 Storage
 
-| Volume | Mounted in | Lifecycle |
-|---|---|---|
-| `workspaces` | scanner (rw), backend (rw, `intake/` only) | Per-analysis directories `/{analysis_id}/`; deleted on discard, expiry, failure and at startup (full sweep). |
-| `tool_cache` | scanner | Trivy DB, Semgrep rules (if not baked into the image). Contains no user data. |
-| `sonarqube_*`, `postgres_data` | sonarqube / postgres | Long-lived platform state (admin config). Analysis data inside them is deleted via the SonarQube Web API — see §8. |
-| Local-directory sources | scanner (**read-only** bind mounts) | Operator-configured allowlist, e.g. `/mnt/sources/<alias>`. |
+| Storage | Type | Mounted in | Contents | Lifecycle |
+|---|---|---|---|---|
+| `/workspaces` | **tmpfs** (default 1.5 GiB, configurable) | scanner | Per-analysis `src/`, intake archive, raw tool outputs, scanner work dirs | Deleted on discard/expiry/cancel/failure. Gone on any scanner restart. |
+| `/tmp` | tmpfs (small) | frontend, backend, scanner | Runtime temp | Container lifetime |
+| `tool_cache` | named volume (disk) | scanner | Trivy vulnerability DB and Java DB. **No user data.** | Until the next controlled update |
+| SonarQube data, PostgreSQL data | **tmpfs (target)** or named volumes (fallback) | sonarqube, postgres | SonarQube state, incl. the **source code of the current analysis project** | See ADR-022 and §8.3 |
+| Local-directory sources | read-only bind mounts | scanner | Operator-allowlisted host directories | Host-owned |
+
+There is **no shared volume between backend and scanner**. tmpfs cannot be shared between containers **[Confirmed]**,
+and sharing is not needed: ZIP uploads are streamed by the backend straight into the scanner's worker API (§5.2).
+
+**[Confirmed]** tmpfs usage counts against the container's memory limit. **[Confirmed]** tmpfs data may be written to
+swap. When `--memory-swap` equals `--memory`, the container has no access to swap. Every data-bearing container
+(scanner, backend, and sonarqube/postgres when on tmpfs) sets `memswap_limit == mem_limit`. **[Hypothesis H-03]**
+This prevents tmpfs pages from being swapped on Linux and on Docker Desktop/WSL2.
 
 ## 4. Component view
 
@@ -104,273 +112,374 @@ controls (see [SECURITY.md](SECURITY.md)) cover what the `egress` network still 
 
 ```
 backend/app/
-  api/            # FastAPI routers: analyses, providers, sources, reports, settings, health
-  core/           # config, logging (redaction), security middleware (host/origin checks), errors
-  sessions/       # in-memory session store (opaque cookie → provider credentials), TTL
-  providers/      # SourceProvider adapters: github, azure_devops, git_url, local_dir, zip_upload
-  analyses/       # lifecycle state machine, single-slot lock, retention scheduler, scanner client
-  findings/       # normalized model, fingerprinting, deduplication, severity mapping, masking
-  reporting/      # JSON schema, Jinja2 HTML templates, PDF rendering (network-disabled fetcher)
-  sonar/          # SonarQube Web API client: bootstrap, token, project create/delete, issues/hotspots
+  api/          # routers: analyses, uploads, providers (+ OAuth callbacks), reports, settings, health
+  core/         # config, redacting logger, request guards (Host, Origin, Sec-Fetch-Site, custom header, content type)
+  sessions/     # in-memory session store (opaque cookie → provider credentials), TTL
+  providers/    # SourceProvider adapters: github, azure_devops, git_url, local_dir, zip_upload
+  analyses/     # state machine, classification, single-slot lock, retention scheduler, scanner client, startup sweep
+  egress/       # egress gateway: CONNECT proxy, window policy, SSRF/IP checks, accounting
+  findings/     # normalized model, fingerprints, dedup, severity mapping, masking
+  coverage/     # coverage report assembly from adapter coverage declarations (ADR-023)
+  reporting/    # JSON schema, Jinja2 HTML, PDF (deny-all URL fetcher)
+  sonar/        # SonarQube Web API client: bootstrap, project/token lifecycle, issues/hotspots/measures
 ```
 
 ### 4.2 Scanner modules
 
 ```
 scanner/engine/
-  worker_api/     # internal HTTP API (core network only): submit, status, cancel, results, purge
-  acquisition/    # git clone (hardened), safe ZIP extraction, local-dir snapshot copy
-  executor/       # Executor interface; SequentialExecutor (MVP); ParallelExecutor (future)
-  adapters/       # ScannerAdapter implementations: sonarqube, semgrep, trivy, gitleaks, checkov
-  sandbox/        # subprocess runner: argv-only, process groups, rlimits, timeouts, env scrubbing
-  normalize/      # per-tool parsers → normalized Finding objects
+  worker_api/   # submit, intake stream, status, cancel, results, purge, purge-all, health
+  acquisition/  # hardened git clone via gateway, safe ZIP extraction, local-dir snapshot copy
+  inventory/    # language/ecosystem/IaC detection used for applicability and coverage
+  executor/     # Executor interface; SequentialExecutor (MVP)
+  adapters/     # gitleaks, semgrep, trivy, checkov, sonarqube
+  sandbox/      # subprocess runner: argv-only, process groups, rlimits, timeouts, env allowlist
+  normalize/    # per-tool parsers → normalized Finding
 ```
 
 ### 4.3 Scanner adapter contract
 
-Every tool is integrated through one interface. Adding a tool = adding one adapter module + registering it;
-the executor, API, reporting and UI are tool-agnostic (they render whatever adapters declare).
-
 ```python
 class ScannerAdapter(Protocol):
-    id: str                     # "semgrep"
-    display_name: str           # "Semgrep CE"
-    version: str                # pinned tool version, reported in every result
-    categories: set[Category]   # {SAST, SCA, SECRETS, IAC, QUALITY}
+    id: str; display_name: str; version: str
+    categories: set[Category]                      # SAST, SCA, SECRETS, IAC, QUALITY
 
-    def is_applicable(self, ctx: WorkspaceContext) -> Applicability: ...
-    def build_command(self, ctx: WorkspaceContext) -> Command: ...   # argv list, env, cwd, limits
-    async def run(self, ctx: WorkspaceContext, progress: ProgressSink,
-                  cancel: CancelToken) -> RawResult: ...
-    def parse(self, raw: RawResult) -> list[Finding]: ...
-    def cleanup(self, ctx: WorkspaceContext) -> None: ...            # e.g. delete Sonar project
+    def applicability(self, inv: Inventory) -> Applicability          # APPLICABLE | NOT_APPLICABLE (+reason)
+    def coverage_plan(self, inv: Inventory) -> list[CoverageEntry]     # per language/ecosystem: FULL | REDUCED | UNAVAILABLE (+reason)
+    def build_command(self, ctx: WorkspaceContext) -> Command          # argv, env allowlist, platform cwd, limits
+    async def run(self, ctx, progress, cancel) -> RawResult
+    def parse(self, raw: RawResult) -> ParsedResult                    # findings + validity + runtime coverage notes
+    def cleanup(self, ctx) -> None
 ```
 
-`Executor.run(plan)` receives an ordered list of adapters. The MVP `SequentialExecutor` runs them one at a time;
-a future `ParallelExecutor` can run independent adapters concurrently without changing adapters, because each
-adapter writes only under its own `ctx.output_dir/<adapter_id>/` and reports progress through its own sink.
+An adapter is **applicable** when the inventory contains content inside its declared domain (see
+[COVERAGE-MATRIX.md](COVERAGE-MATRIX.md)), **including content it cannot fully analyse**. Example: a C#-only
+repository makes the SonarQube adapter applicable, with coverage `UNAVAILABLE` for C#. Its outcome is then `LIMITED`,
+so the analysis cannot be `COMPLETED`.
+
+`Executor.run(plan)` receives the ordered adapters. The MVP `SequentialExecutor` runs one at a time. Adapters write only
+under `out/<adapter_id>/`, so a future parallel executor needs no adapter changes.
 
 ### 4.4 Source provider contract
 
 ```python
 class SourceProvider(Protocol):
-    id: str                                  # "github", "azure_devops", "git_url", "local_dir", "zip_upload"
-    requires_auth: bool
-    async def list_scopes(...) -> ...        # orgs / projects / repos / branches (backend, read-only APIs)
-    def acquisition_spec(self, selection) -> AcquisitionSpec   # what the scanner must fetch, plus an ephemeral credential
+    id: str; requires_auth: bool
+    async def browse(self, session, path) -> Listing          # orgs/projects/repos/branches (backend, read-only APIs)
+    def acquisition_spec(self, session, selection) -> AcquisitionSpec
 ```
 
-All providers output an `AcquisitionSpec` (git URL + ref + optional one-shot credential, or ZIP intake path, or
-local alias + relative path). The scanner turns it into a **workspace snapshot**. From that point on, every source
-type is identical to the scan engine ("all sources feed the same engine").
+`AcquisitionSpec` is one of the following:
+
+- `git(url, ref, depth, credential?)`
+- `zip(upload_stream)`
+- `local(alias, relative_path)`
+
+The scanner turns it into the workspace snapshot `src/`. From then on all sources are identical to the engine.
 
 ## 5. Analysis lifecycle
 
-### 5.1 State machine
+### 5.1 States (canonical — ADR-023)
+
+**Analysis states:**
+
+| Kind | State | Meaning |
+|---|---|---|
+| Active | `QUEUED` | Accepted and waiting for the scanner. |
+| Active | `ACQUIRING` | Fetching the source into the workspace. The egress window is open only when the source requires it. |
+| Active | `SCANNING` | Adapters running. Egress closed. |
+| Active | `FINALIZING` | Collecting SonarQube results, dedup, masking, classification. |
+| Terminal | `COMPLETED` | **All selected and applicable scanners finished `SUCCEEDED`** (full coverage, valid results). |
+| Terminal | `PARTIAL` | **At least one applicable scanner produced valid results** (`SUCCEEDED` or `LIMITED`), **and** at least one applicable scanner is `FAILED`, `TIMED_OUT` or `LIMITED`. |
+| Terminal | `FAILED` | Acquisition failed, **or** no applicable scanner produced valid results, **or** no selected scanner was applicable, **or** results could not be finalized. |
+| Terminal | `CANCELLED` | Stopped by the user (any results gathered so far stay viewable, labelled `CANCELLED`). |
+
+**Scanner (tool) statuses:**
+
+| Status | Meaning | Affects classification |
+|---|---|---|
+| `NOT_SELECTED` | User deselected it. | No |
+| `NOT_APPLICABLE` | No content in the tool's domain (e.g. no IaC for Checkov). | No |
+| `PENDING` / `RUNNING` | Transient. | — |
+| `SUCCEEDED` | Ran, produced valid (parseable) results, and full coverage for all content in its domain. | — |
+| `LIMITED` | Ran and produced valid results, **but** coverage is reduced or unavailable for some content in its domain (e.g. Java excluded from SonarQube, `package.json` without a lockfile for Trivy). | → `PARTIAL` |
+| `FAILED` | Crashed, invalid/missing output, or a dependency (e.g. SonarQube) was unavailable. | → `PARTIAL`/`FAILED` |
+| `TIMED_OUT` | Per-tool or global timeout reached. | → `PARTIAL`/`FAILED` |
+| `CANCELLED` | Not run or stopped because the user cancelled. | → `CANCELLED` |
+
+**Findings never affect status.** A tool that reports vulnerabilities is `SUCCEEDED` (or `LIMITED`). Adapters normalize
+"findings found" exit codes so that only operational failures map to `FAILED` (ADR-023).
+
+Classification (implemented once, in `analyses/classification.py`):
 
 ```
-            submit
- (none) ───────────► QUEUED ──► ACQUIRING ──► SCANNING ──► FINALIZING ──► COMPLETED
-                        │           │             │             │           PARTIAL (≥1 tool failed/skipped/timed out)
-                        │           │             │             │           FAILED  (acquisition failed or all tools failed)
-                        └───────────┴─────cancel──┴─────────────┴─────────► CANCELLED
- terminal state ──(60 min TTL or Discard)──► PURGING ──► (gone)
+if user_cancelled:                          CANCELLED
+elif acquisition_failed or finalize_failed: FAILED
+else:
+    A  = [t for t in tools if t.status not in (NOT_SELECTED, NOT_APPLICABLE)]
+    ok = [t for t in A if t.status in (SUCCEEDED, LIMITED)]
+    if not A or not ok:                     FAILED
+    elif all(t.status == SUCCEEDED for t in A): COMPLETED
+    else:                                   PARTIAL
 ```
 
-Each tool has its own sub-status: `pending | running | succeeded | failed | timed_out | skipped(not applicable) | cancelled`,
-with timing, tool version, exit code class and a **sanitized** error summary.
+**Retention state** is tracked separately from classification: `RETAINED` (countdown running) → `PURGING` → removed.
 
 ### 5.2 Sequence (happy path)
 
-1. SPA → `POST /api/analyses` with a source selection. The backend checks the **single-slot lock** (409 if busy).
-2. Backend builds the `AcquisitionSpec`. For private providers it attaches a short-lived credential.
-3. Backend → scanner `POST /jobs` (core network). The credential is used for acquisition and then discarded;
-   it is never written to disk, argv, environment of tool processes or logs.
-4. Scanner acquires the source into `/workspaces/{id}/src` (read-only for the tools afterwards).
-5. Scanner runs the adapters in order: Gitleaks → Semgrep → Trivy → Checkov → SonarScanner. This order runs the
-   cheapest tools first and SonarQube (slowest, needs the server) last. The order is configurable.
-6. Progress events: scanner → backend (polling the worker status endpoint every ~1 s) → SPA (Server-Sent Events).
-7. Scanner returns normalized findings per tool. The backend fetches SonarQube issues/hotspots through the Web API
-   after the Compute Engine task finishes, then deduplicates, masks and stores the result **in memory**.
-8. Terminal state reached → retention timer starts (60 min). The UI shows a countdown and a **Discard Analysis** button.
-9. Expiry or discard → purge: backend memory, scanner workspace, SonarQube project (`api/projects/delete`),
-   in-flight exports.
+1. SPA → `POST /api/analyses` (JSON) with a source selection and the selected scanners. The backend checks the
+   **single-slot lock** (`409` if an analysis is active). A retained result from a previous analysis does not block a
+   new one.
+2. For ZIP sources: the SPA first calls `POST /api/uploads` (multipart, §ADR-024). The backend streams the bytes
+   **directly** to the scanner worker (`PUT /jobs/{id}/intake`), counting bytes and aborting above 200 MiB. Nothing is
+   written to backend disk.
+3. Backend → scanner `POST /jobs`. For remote git sources the backend opens an **acquisition egress window**
+   for exactly the validated `host:443` and passes a one-shot credential in the request body.
+4. Scanner acquires into `/workspaces/{id}/src` through the gateway (`http.proxy`), then reports `acquired`. The backend
+   **closes the window**. The scanner drops the credential.
+5. Inventory → applicability and coverage plan per adapter.
+6. Adapters run in order: Gitleaks → Semgrep → Trivy → Checkov → SonarScanner (configurable). There is no egress
+   during this phase.
+7. Progress: scanner status polled by the backend (~1 s) → SPA via Server-Sent Events.
+8. FINALIZING: the backend waits for the SonarQube Compute Engine task, fetches issues/hotspots/measures, merges, dedups,
+   masks, assembles the coverage report and classifies.
+9. Terminal state → retention countdown (60 min). The UI shows the countdown and **Discard Analysis**.
+10. Expiry/discard → purge (§5.5).
 
 ### 5.3 Cancellation
 
-- Backend → scanner `POST /jobs/{id}/cancel`. The scanner sends SIGTERM to the running tool's **process group**,
-  then SIGKILL after a grace period. If a SonarQube CE task is pending, it is cancelled through the Web API.
-- Remaining tools are marked `cancelled`. The analysis moves to `CANCELLED` and is purged on the normal retention path
-  (or immediately if the user discards it).
+The backend calls scanner `POST /jobs/{id}/cancel`. The scanner sends SIGTERM to the running tool's process group, then
+SIGKILL after 5 s. Pending SonarQube CE tasks are cancelled via the Web API ([H-09]). Any open egress window is closed.
+Remaining tools become `CANCELLED`. The analysis ends `CANCELLED`, and its workspace is wiped **immediately**: only the
+already-normalized partial results are kept for the retention window. Discard removes them at once.
 
 ### 5.4 Failure isolation
 
-- A tool failure (non-zero exit not meaning "findings found", timeout, OOM, parse error) marks **that tool** failed and
-  the pipeline continues.
-- The final status is `PARTIAL` whenever at least one applicable tool did not succeed. Reports carry an explicit banner
-  and a per-tool coverage table.
-- Acquisition failure → `FAILED` (nothing to scan).
+A tool failure marks only that tool. The pipeline continues. If SonarQube is unreachable, the SonarQube adapter fails,
+while the other tools keep running. Acquisition failure ends the analysis `FAILED` and wipes the workspace immediately.
 
-### 5.5 Restart and recovery
+### 5.5 Purge, restart and recovery
 
-All analysis state is in memory, so a restart of the backend or scanner loses the in-flight analysis by design. On
-startup:
+Purge is idempotent and ordered:
 
-- the **scanner** wipes `/workspaces/*`;
-- the **backend** deletes every SonarQube project whose key carries the platform prefix (`dsp-`), revokes and
-  re-issues its own SonarQube analysis token, and empties `intake/`.
+1. Set `PURGING` and block exports.
+2. Revoke the analysis token.
+3. Delete the SonarQube project.
+4. Call the scanner's `/jobs/{id}/purge`, which deletes the workspace.
+5. Drop the results from memory.
 
-This reconciliation sweep is what guarantees "cleanup after failure recovery".
+Failed steps are retried with backoff and are also covered by the startup sweep.
+
+| Event | Effect |
+|---|---|
+| Scanner restart | tmpfs is gone. The workspace disappears automatically. |
+| Backend restart | All sessions, tokens and results are lost (by design). The startup sweep calls scanner `/purge-all`, deletes every `dsp-*` SonarQube project and revokes stale platform tokens. |
+| SonarQube/PostgreSQL restart | On tmpfs storage (ADR-022), all SonarQube state is gone and the bootstrap re-runs. On disk storage, the startup sweep removes `dsp-*`. |
+| Host reboot | All tmpfs is gone. The sweep runs at startup. |
 
 ## 6. Data model (normalized finding)
 
-Design inspired by SARIF 2.1.0, simplified:
-
 | Field | Notes |
 |---|---|
-| `id` | Platform UUID. |
-| `fingerprint` | SHA-256 over (category, normalized rule identity, normalized path, line bucket, masked snippet hash). Used for deduplication. |
-| `tool` / `tool_rule_id` / `tool_version` | Origin. Deduplicated findings keep **all** origins (`sources[]`). |
-| `category` | `SAST`, `SCA`, `SECRETS`, `IAC`, `QUALITY`. |
-| `severity` | Platform scale `critical/high/medium/low/info`, mapped per adapter (mapping table versioned in code). |
-| `title`, `description`, `remediation`, `references[]` | Tool-supplied text, **treated as untrusted** (escaped in every renderer). |
-| `location` | `path` (workspace-relative, POSIX), `start_line`, `end_line`, optional `snippet` (masked). |
-| `cwe[]`, `cve[]`, `owasp[]` | When available; used for cross-tool correlation. |
-| `package` | For SCA: ecosystem, name, installed version, fixed version. |
-| `suppressed_in_source` | True if the tool reported an inline suppression (`nosemgrep`, `#checkov:skip`, `gitleaks:allow`, `NOSONAR`). |
+| `id`, `fingerprint` | Fingerprint = SHA-256(category, normalized rule identity, normalized path, line bucket, masked snippet hash). |
+| `sources[]` | Every originating `{tool, tool_rule_id, tool_version}` (deduplicated findings keep all origins). |
+| `category`, `severity` | `SAST/SCA/SECRETS/IAC/QUALITY`; `critical/high/medium/low/info` via versioned per-tool mapping tables. |
+| `title`, `description`, `remediation`, `references[]` | Untrusted text, always escaped. Only `https:` links are rendered. |
+| `location` | Workspace-relative POSIX path, lines, optional **masked** snippet. |
+| `cwe[]`, `cve[]`, `package` | Used for correlation and SCA display. |
+| `suppressed_in_source` | Inline suppression detected (`nosemgrep`, `#checkov:skip`, `gitleaks:allow`, `NOSONAR`). |
 
-Deduplication runs in two passes. The **exact** pass collapses identical fingerprints. The **correlated** pass
-merges same-file, same-line findings that share a CWE/CVE or a secret rule type, and records them as one finding
-with several sources. The UI offers both views: consolidated (deduplicated) and per tool (raw, as each tool
-reported).
+Dedup is two-pass: exact fingerprint, then correlation on the same file and line with a shared CWE/CVE/secret type.
+The consolidated view shows deduplicated findings. The per-tool view shows the raw normalized list per tool.
 
-## 7. Integration details per tool
+## 7. Tool integration
 
-| Tool | Invocation (indicative) | Output parsed | Notes |
-|---|---|---|---|
-| Gitleaks | `gitleaks dir` (snapshot) or `gitleaks git` (history, when enabled) with `--config <platform>`, `--redact`, `--no-banner`, JSON report | JSON | Always pass an explicit config so a repository `.gitleaks.toml` cannot weaken detection. |
-| Semgrep CE | `semgrep scan --config /opt/rules/... --metrics off --json --disable-version-check` | JSON | Rules vendored from a pinned commit of `semgrep/semgrep-rules` (Semgrep Rules License v1.0, internal use). Optional `--disable-nosem` policy. |
-| Trivy | `trivy fs --scanners vuln[,license] --skip-db-update --skip-java-db-update --offline-scan --disable-telemetry --skip-version-check --format json` | JSON | Secret and misconfiguration scanners disabled by default (covered by Gitleaks/Checkov) to save time and reduce duplicates. The DB is refreshed only by an explicit maintenance operation. |
-| Checkov | `checkov -d <src> --output json --download-external-modules false --framework ...` (no API key) | JSON | Run with `cwd` outside the repository; explicit `--config-file` so a repository `.checkov.yaml` is ignored. Must not reach the Prisma/Bridgecrew API (verify outbound calls in Phase 03). |
-| SonarScanner CLI | `sonar-scanner -Dsonar.host.url=http://sonarqube:9000/sonarqube -Dsonar.projectKey=dsp-<id> -Dproject.settings=<platform file> -Dsonar.working.directory=<ws>/.scannerwork -Dsonar.java.binaries=<empty dir>` with the token passed via the `SONAR_TOKEN` environment variable | Web API (`api/issues/search`, `api/hotspots/search`, `api/measures`) | No build is ever executed. Compiled-language analysis therefore runs with reduced precision (see risks). |
+| Tool | Invocation (indicative — exact flags verified in Phase 03) | Notes |
+|---|---|---|
+| Gitleaks | `gitleaks dir <src>` (or `git` mode with ≤ 500 commits when history scan is enabled), explicit `--config`, `--redact`, JSON report, findings exit code neutralized | Never loads a repository `.gitleaks.toml` (ADR-018). |
+| Semgrep CE | `semgrep scan --config /opt/rules/<pinned> --metrics off --json` | Rules vendored at image build (Semgrep Rules License: internal use). Intra-file analysis in CE. |
+| Trivy | `trivy fs --scanners vuln --skip-db-update --skip-java-db-update --offline-scan --disable-telemetry --skip-version-check --format json` | License scanner off by default (Q-06), opt-in per analysis. Secret/misconfig scanners off (covered by Gitleaks/Checkov). DB refreshed only through a maintenance egress window. |
+| Checkov | `checkov -d <src> --output json --framework <IaC list> --soft-fail`. External module download disabled explicitly. No API key. | **helm and kustomize binaries are not installed**: those frameworks are reported `UNAVAILABLE` (they render templates and fetch remote dependencies by default). |
+| SonarScanner CLI | `sonar-scanner` with CLI overrides: `sonar.host.url`, `sonar.projectKey=dsp-<id>`, `project.settings=<platform file>`, `sonar.working.directory`, `sonar.exclusions` (platform list **plus `**/*.java`** — ADR-023), token via `SONAR_TOKEN` env (project analysis token) | **No `sonar.java.binaries` workaround.** Java, C#, VB.NET are reported as coverage gaps (COVERAGE-MATRIX.md). |
 
-All tools run with `cwd` set to a platform-owned directory (never inside the repository). This prevents implicit
-loading of repository-controlled configuration (`trivy.yaml`, `.trivyignore`, `.checkov.yaml`,
-`sonar-project.properties`, `.gitleaks.toml`). See THREAT-MODEL T-07.
+All tools run with `cwd` in a platform-owned directory, never inside the repository (ADR-018), and only during the
+`SCANNING` phase, which has no egress.
 
 ## 8. SonarQube Community Build specifics
 
-| Topic | Design |
-|---|---|
-| **One branch per project** | Branch analysis is a commercial-edition feature. Each analysis creates an **ephemeral project** `dsp-<analysisId>` that is deleted afterwards. The selected branch is analysed as that project's main branch. |
-| **Authentication** | `sonar.forceAuthentication` stays **true** by default. The backend owns the admin credential (Compose secret) and creates a short-lived analysis token at startup (memory only). Native UI access is decided in ADR-008. |
-| **Context path** | `sonar.web.context=/sonarqube` so the UI is reachable through the frontend proxy at `127.0.0.1:3000/sonarqube`. |
-| **Telemetry / marketplace** | `SONAR_TELEMETRY_ENABLE=false`; update center disabled; the container has no egress. |
-| **Kernel prerequisites** | Embedded Elasticsearch requires host `vm.max_map_count ≥ 524288`, `fs.file-max ≥ 131072`, ≥131072 open file descriptors and ≥8192 threads. On Docker Desktop (WSL2) this is set inside the WSL VM. |
-| **Database** | PostgreSQL 15–18 is supported from Community Build 26.8. The plan uses PostgreSQL 17 (final pin in Phase 01). |
-| **Data removal** | `api/projects/delete` removes the project logically. Physical erasure is not guaranteed (see SECURITY.md §9). |
-| **Language coverage** | Since 26.11, Community Build no longer ships the Ruby, Rust and Scala analyzers or the advanced reliability rules for Java/Python. C/C++ is not part of Community Build. Semgrep partially compensates. Community-maintained plugins are **not** installed (unmaintained third-party code). |
+### 8.1 Projects and tokens
+- One **ephemeral project** `dsp-<analysisId>` per analysis (branch analysis is not in Community Build; the selected
+  branch is analysed as the project's main branch).
+- Project created via Web API with visibility **public** (required for the anonymous read-only access of Q-01, §8.2).
+- A **project analysis token** (scoped to that project) is generated per analysis by the backend and revoked at purge
+  **[Confirmed: token type exists]**. Exact endpoints are **[H-09]**.
+- The SonarQube admin credential is a Compose secret, used only by the backend.
 
-## 9. Provider authentication
+### 8.2 Native UI access (Q-01, approved; ADR-008)
+- `sonar.forceAuthentication=false`. Anonymous users can browse **public** projects **[Confirmed]**.
+- Since Community Build 26.10 the "Anyone" group no longer exists. Anonymous users **cannot run analyses**, because
+  Execute Analysis can no longer be granted to them **[Confirmed]**. Administration requires an authenticated admin.
+- With forced authentication disabled, a documented list of Web API endpoints is reachable anonymously (e.g.
+  `api/users/search`, `api/plugins/installed`, `api/qualityprofiles/backup`, `api/system/status`) **[Confirmed]**.
+  These expose instance metadata, not other data. They are acceptable because SonarQube is reachable only from
+  inside the trust boundary (loopback via the frontend proxy, or the SSH tunnel). The instance only ever contains the
+  current `dsp-*` project.
+- "Public" in SonarQube means *visible to anyone who can reach this instance*. It never means internet-public.
 
-Details and justification are in [DECISIONS.md](DECISIONS.md) (ADR-009, ADR-010). Summary:
+### 8.3 Data handling
+- SonarScanner uploads the analysed **source code** into SonarQube. It is stored in PostgreSQL and indexed in
+  Elasticsearch until the project is deleted. The SonarQube UI shows it **unmasked**.
+- ADR-022 target: PostgreSQL data and the SonarQube data directory on **tmpfs**, re-bootstrapped at every start, so
+  that no SonarQube data ever reaches disk (subject to [H-02], [H-03]). Fallback: named volumes, with documented
+  remanence (SECURITY §9).
 
-| Provider | Mechanism | Read-only guarantee | Token storage |
-|---|---|---|---|
-| GitHub | **GitHub App** (registered by the operator) user-to-server token via web flow with `state` + PKCE. Fallback: fine-grained PAT pasted by the user. | App permissions limited to `Contents: read` + `Metadata: read`. The effective token is the intersection of app and user permissions. | Backend memory, bound to an opaque session cookie. Expires (8 h by default) or on logout/restart. |
-| Azure DevOps | **Microsoft Entra ID** app registration, authorization code + PKCE (MSAL), delegated Azure DevOps scope for code read (`vso.code`, resource-prefixed). Fallback: PAT with *Code (Read)*. | Delegated scope is read-only. | Backend memory. |
-| Git URL | Anonymous HTTPS (public repositories) in the MVP. Optional one-shot credential entered per analysis. | N/A | Never stored beyond the job. |
-| Local directory | Operator-configured read-only bind mounts. | Read-only mount. | N/A |
-| ZIP upload | Multipart upload to the backend, streamed to `intake/`, extracted only by the scanner. | N/A | N/A |
+### 8.4 Other constraints
+- Kernel: host `vm.max_map_count ≥ 524288`, `fs.file-max ≥ 131072`, ≥ 131072 file descriptors, ≥ 8192 threads
+  **[Confirmed]**. WSL2 persistence method: **[H-07]**.
+- PostgreSQL 15–18 supported from Community Build 26.8 **[Confirmed]**. Plan: PostgreSQL 17.
+- `sonar.web.context` is not described in the Community Build docs consulted. Sub-path proxying is **[H-01]**, with a
+  contingency in DECISIONS ADR-012.
+- Telemetry off (`SONAR_TELEMETRY_ENABLE=false`) **and** no egress network.
 
-The OAuth **client secrets** (GitHub App, Entra app) are deployment secrets provided by the operator via Compose
-secrets. They are not user tokens and they are never sent to the browser.
+## 9. Egress model (ADR-021)
 
-## 10. Frontend architecture
-
-- React + Vite + TypeScript, Tailwind CSS, shadcn/ui (Radix primitives), TanStack Query for server state,
-  React Router, `react-i18next` (`en` default, `pt-BR` alternative), Zod for API schema validation.
-- Theme: dark by default, light optional, via CSS variables (shadcn tokens). Preferences (`theme`, `language`) are
-  stored in `localStorage` only. **No tokens or results in browser storage.**
-- Live progress via `EventSource` (SSE) on `/api/analyses/{id}/events`.
-- Views: Source selection wizard → Analysis progress (per-tool status, cancel) → Results (consolidated, per tool,
-  filters, finding detail) → Export (PDF/HTML/JSON) → Discard. Settings: language, theme.
-- Strict CSP: `default-src 'self'`, no inline scripts, `frame-ancestors 'none'`. Untrusted strings are rendered as
-  text; `dangerouslySetInnerHTML` is forbidden.
-
-## 11. Resource budget (initial targets, validated in Phase 08)
-
-| Container | CPU limit | Memory limit | Notes |
-|---|---|---|---|
-| frontend | 0.25 | 64 MiB | Static files. |
-| backend | 1.0 | 512 MiB | PDF rendering peaks. |
-| scanner | 2.0 | 3 GiB | Semgrep/Checkov/SonarScanner peaks; `pids_limit`, per-tool timeouts. |
-| sonarqube | 2.0 | 3 GiB | Web + CE + Elasticsearch JVMs; heap tunable. |
-| postgres | 0.5 | 512 MiB | |
-
-Recommended host: **4 vCPU / 8 GiB RAM minimum, 16 GiB comfortable**, 20 GiB free disk. SonarQube dominates the
-footprint. This is the main tension with the "lightweight" goal (see risk R-03).
-
-## 12. Deployment views
-
-| Environment | Topology | Access control |
+| Phase | Scanner egress | Backend gateway policy |
 |---|---|---|
-| Local | Docker Compose on the workstation; port `127.0.0.1:3000` only. | Loopback binding + Host/Origin validation. |
-| VPS | Same Compose file + override; the platform still binds to loopback. | **Mandatory** access layer in front (ADR-015): SSH tunnel, WireGuard, or a TLS reverse proxy with an identity-aware gate. |
-| Azure | Linux VM (Docker Engine) with the same Compose file. NSG denies inbound except the access layer. | As VPS, optionally Entra-based (e.g. an OIDC-protecting reverse proxy). |
+| Idle | none | closed |
+| `ACQUIRING` (git sources) | via gateway only | CONNECT allowed **only** to the validated `host:443` of this analysis, to its pinned public IP, for ≤ 10 min or until the scanner reports acquisition done |
+| `ACQUIRING` (ZIP, local) | none | closed |
+| `SCANNING`, `FINALIZING` | none | closed |
+| Maintenance "Update vulnerability databases" (only when no analysis is active) | via gateway only | CONNECT allowed only to the Trivy registries (`mirror.gcr.io`, `ghcr.io`, `pkg-containers.githubusercontent.com`, `googlecode.l.googleusercontent.com` **[Confirmed as Trivy's documented hosts]**) for ≤ 15 min |
+| Always | scanner → `sonarqube:9000` on `core` | n/a (internal) |
 
-Managed container services (Azure Container Apps, App Service) are not targeted. SonarQube's Elasticsearch needs
-host-level `sysctl` settings that these services generally do not expose. Re-evaluate only if needed.
+The gateway resolves DNS itself, rejects non-public addresses (SSRF classes in SECURITY §5.5) and connects to the IP it
+validated. That pins the IP and defeats DNS rebinding. It never decrypts TLS (CONNECT tunnel). It logs only the
+host, port, decision and byte counts. Git uses `http.proxy` **[H-05]**. Trivy's DB download uses `HTTPS_PROXY`
+**[H-06]** (fallback: refresh the DB at image build time).
 
-## 13. Technology and license validation
+The backend itself keeps direct egress for the provider APIs (GitHub, Microsoft Entra ID, Azure DevOps), using fixed base
+URLs only.
 
-Validated against official sources on 2026-12-07. The exact versions are pinned in Phase 01.
+## 10. Provider authentication (summary — details in ADR-009/010)
 
-| Component | License | Compatible with private/proprietary use? | Notes / risks |
+| Provider | Mechanism | Least privilege | Notes |
 |---|---|---|---|
-| React, Vite, Tailwind CSS, shadcn/ui, Radix, TanStack Query, react-i18next | MIT | Yes | — |
-| TypeScript | Apache-2.0 | Yes | — |
-| Python | PSF | Yes | — |
-| FastAPI, Pydantic, Uvicorn, HTTPX | MIT / BSD | Yes | Single Uvicorn worker required (in-memory state). |
-| MSAL for Python | MIT | Yes | Entra auth code + PKCE. |
-| Jinja2 | BSD-3 | Yes | Autoescape on. |
-| WeasyPrint | BSD-3 | Yes | Needs Pango/system libs (image size). The URL fetcher must be disabled. |
-| nginx (unprivileged image) | BSD-2 | Yes | — |
+| GitHub | GitHub App, web flow + `state` + PKCE S256 **[Confirmed: supported, strongly recommended]** | Repository permissions `Contents: read`, `Metadata: read` **[Confirmed: Contents needed for clone/branches; Metadata for listing installation repos]**. The token is the intersection of app and user permissions **[Confirmed]** | Access token 8 h, refresh token 6 months, rotation on refresh **[Confirmed]**. The app must be installed on the target account/org. The callback is registered exactly as `http://127.0.0.1:3000/api/providers/github/callback` **[H-13]**. Fallback: fine-grained PAT, `Contents: read` (orgs may require approval or block such PATs **[Confirmed]**). |
+| Azure DevOps | Microsoft Entra ID, Web platform, auth code + PKCE (MSAL) | App registration grants only delegated **`vso.profile`** (list organizations/accounts, profile, projects) + **`vso.code`** (repositories, refs, read code) **[Confirmed via REST scope sections]**. Token requested with `499b84ac-1321-427f-aa17-267ca6975798/.default`, so it carries only the configured permissions **[H-12]** | Redirect `http://127.0.0.1:3000/api/providers/azure-devops/callback` must be added through the **app manifest** (the portal text box rejects http loopback IPs) **[Confirmed]**. MSA-backed users are not supported natively **[Confirmed]**. Entra OAuth works for Azure DevOps Services only **[Confirmed]**. Git clone with an Entra bearer token is **[H-11]**. Fallback: PAT `Code (Read)`. |
+| Git URL | HTTPS, public or private. Optional temporary credential (Q-03) | Credential used only for the clone | Never placed in the URL. |
+| Local directory | Operator-allowlisted read-only bind mounts | Read-only | Path containment checks. |
+| ZIP upload | Multipart upload streamed to the scanner | — | Limits per Q-05. |
+
+The SSH tunnel model (ADR-015) keeps the browser origin `http://127.0.0.1:3000` in remote deployments too, so the same
+OAuth redirect URIs work locally and remotely.
+
+## 11. Frontend architecture
+
+React + Vite + TypeScript (strict), Tailwind CSS, shadcn/ui, TanStack Query, React Router, react-i18next (`en`
+default, `pt-BR`), Zod. Dark theme by default. `localStorage` holds only `theme` and `language`. Progress over SSE.
+Strict CSP. No `dangerouslySetInnerHTML`. No third-party scripts, fonts or CDNs. The results view always shows the
+classification, the per-tool status and the coverage report before the findings.
+
+## 12. Resource budget (estimates — measured in Phase 01, enforced in Phase 08)
+
+| Container | CPU | `mem_limit` = `memswap_limit` | Notes |
+|---|---|---|---|
+| frontend | 0.25 | 64 MiB | |
+| backend | 1.0 | 768 MiB | PDF rendering, results in memory, gateway buffers |
+| scanner | 2.0 | 4 GiB | Includes the 1.5 GiB `/workspaces` tmpfs |
+| sonarqube | 2.0 | 3.5 GiB | Web + CE + ES JVMs, plus its data dir on tmpfs (ADR-022) |
+| postgres | 0.5 | 1 GiB | Includes PGDATA on tmpfs (ADR-022) |
+| **Sum of limits** | | **≈ 9.3 GiB** | Typical usage is well below the limits. Idle target ≤ 4 GiB |
+
+Sizing guidance: Docker should have **≥ 10 GiB of memory available**. Windows: set the WSL2 `memory` in `.wslconfig`
+(default: 50 % of host RAM), so a **16 GiB host** is the practical minimum. Linux: 12 GiB minimum, 16 GiB recommended.
+Free disk: 15 GiB (images, Trivy DB). Repositories whose snapshot exceeds the workspace tmpfs (~1 GiB of source) fail
+acquisition with an explicit reason. There is no disk-backed fallback in the MVP (ADR-022).
+
+## 13. Deployment feasibility
+
+| Target | Feasible | Notes / hypotheses |
+|---|---|---|
+| Windows 11 + Docker Desktop (WSL2 backend) | Yes, with conditions | Docker Desktop licence terms apply (ADR-016). Set `vm.max_map_count` in the Docker Desktop VM and persist it [H-07]. WSL `memory` ≥ 10 GiB. WSL swap defaults to 25 % of RAM **[Confirmed]**; containers are denied swap via `memswap_limit` [H-03], and optionally WSL `swap=0`. Local-directory bind mounts from Windows paths work but are slow, and non-root readability must be checked [H-18]. Internal-network DNS behaviour [H-04]. |
+| Windows 11 + Docker Engine inside a WSL2 distro | Yes | No Docker Desktop licence needed. Same kernel/memory notes. |
+| Linux workstation | Yes | Reference platform. |
+| Linux VPS | Yes | Same Compose file. Access only through the SSH tunnel (ADR-015). Host FDE and swap guidance (SECURITY §9). |
+| Azure | Yes, on a **Linux VM** | Same as VPS. NSG: inbound SSH only (or Azure Bastion). Managed container services are not targeted: SonarQube needs host `sysctl`. Do not assign a managed identity to the VM unless needed (SSRF blast radius). |
+| arm64 hosts | Best effort | [H-20]. |
+
+## 14. Technology and licence validation
+
+Validated on 2026-12-07 against official sources. Exact versions are pinned in Phase 01.
+
+| Component | Licence | Private/proprietary use | Notes |
+|---|---|---|---|
+| React, Vite, Tailwind CSS, shadcn/ui, Radix, TanStack Query, react-i18next, Zod | MIT | Yes | |
+| TypeScript | Apache-2.0 | Yes | |
+| Python / FastAPI, Pydantic, Uvicorn, HTTPX / MSAL / Jinja2 / WeasyPrint | PSF / MIT-BSD / MIT / BSD-3 / BSD-3 | Yes | Single Uvicorn worker. WeasyPrint with a deny-all fetcher. |
+| nginx | BSD-2 | Yes | |
 | PostgreSQL | PostgreSQL License | Yes | 15–18 supported by SonarQube CB ≥ 26.8. |
-| SonarQube Community Build | LGPL-3.0 | Yes (used unmodified, as a separate service) | Single branch per project; reduced language set since 26.11; high RAM; ES kernel prerequisites. |
-| SonarScanner CLI | LGPL-3.0 | Yes | Bundled JRE; scanner may download analyzers from the server. |
-| Semgrep CE engine | LGPL-2.1 | Yes (invoked as a CLI) | Intra-file analysis only (cross-file is commercial). |
-| Semgrep-maintained rules | Semgrep Rules License v1.0 | **Internal business use only.** OK for this private platform. **Not** OK if the platform were ever offered as a product/SaaS to third parties. | Re-assess if the commercial model changes. |
-| Trivy | Apache-2.0 | Yes | **March 2026 supply-chain compromise** (v0.69.4–0.69.6 and the `latest` Docker tags were malicious; GHSA-69fq-xp46-6x23 / CVE-2026-33634). Pin by checksum/digest, verify signatures, never use `latest`. Vulnerability DB aggregates sources with their own terms (internal use OK). |
-| Gitleaks | MIT | Yes | Upstream declared **feature-complete, security patches only** (2026). The successor *Betterleaks* is by the same author. The adapter design allows a swap later (ADR-019). |
-| Checkov | Apache-2.0 | Yes | Must run without API key; verify it makes no outbound calls. |
-| Docker Engine / Compose | Apache-2.0 | Yes | — |
-| Docker Desktop | Proprietary subscription | Free only for organisations with < 250 employees **and** < USD 10M revenue (and personal/education use). | Otherwise use Docker Engine on Linux/WSL2 or a free alternative. Must not become a mandatory paid service. |
+| SonarQube Community Build, SonarScanner CLI | LGPL-3.0 | Yes (unmodified, separate service) | Single branch per project. 26.10 removed the "Anyone" group. 26.11 removed the Ruby/Rust/Scala analyzers and the advanced Java/Python reliability rules. No C/C++/Obj-C/Swift. Java needs compiled classes. C#/VB.NET need SonarScanner for .NET (build). |
+| Semgrep CE engine | LGPL-2.1 | Yes | Intra-file in CE (cross-file is a commercial feature). |
+| Semgrep-maintained rules | Semgrep Rules License v1.0 | **Internal business use only** | Not compatible with offering the platform as a product/SaaS to third parties. |
+| Trivy | Apache-2.0 | Yes | March 2026 compromise: 0.69.4–0.69.6 and `latest` tags were malicious (GHSA-69fq-xp46-6x23). Pin, verify, never `latest`. |
+| Gitleaks | MIT | Yes | Upstream feature-complete, security fixes only. Successor: Betterleaks (ADR-019). |
+| Checkov | Apache-2.0 | Yes | No API key. Helm/Kustomize need external binaries (not installed). |
+| Docker Engine / Compose | Apache-2.0 | Yes | Engine ≥ 26.0 required (internal-network DNS fix). |
+| Docker Desktop | Proprietary subscription | Free only below 250 employees **and** USD 10M revenue (or personal/education) | Never mandatory (ADR-016). |
 
-### 13.1 References (official)
+### 14.1 Official references
 
-- SonarQube Community Build — Linux pre-installation (kernel limits): https://docs.sonarsource.com/sonarqube-community-build/server-installation/pre-installation/linux
-- SonarQube Community Build — database requirements: https://docs.sonarsource.com/sonarqube-community-build/setup-and-upgrade/installation-requirements/database-requirements
-- SonarQube Community Build — telemetry: https://docs.sonarsource.com/sonarqube-community-build/instance-administration/system-functions/telemetry
-- SonarQube Community Build — system properties: https://docs.sonarsource.com/sonarqube-community-build/server-installation/system-properties/system-properties
-- SonarQube Community Build — languages overview: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/overview
-- SonarQube Community Build — user accounts / forced authentication: https://docs.sonarsource.com/sonarqube-community-build/instance-administration/security/user-accounts
-- SonarQube Community Build 26.11 release announcement: https://community.sonarsource.com/t/sonarqube-community-build-26-11-0-134175-released/190946
-- Sonar — changes regarding Rust, Ruby, Scala in Community Build: https://community.sonarsource.com/t/changes-in-community-build-regarding-rust-ruby-scala-and-advanced-bugs-in-java-python/189759
-- Sonar downloads / edition comparison: https://www.sonarsource.com/downloads/
-- Semgrep licensing: https://semgrep.dev/docs/licensing — Rules License: https://semgrep.dev/legal/rules-license
-- Semgrep metrics: https://semgrep.dev/docs/metrics/
-- Trivy telemetry: https://trivy.dev/docs/dev/guide/advanced/telemetry/ — air-gap: https://trivy.dev/v0.57/docs/advanced/air-gap
-- Trivy compromise advisory: https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23 ; Aqua: https://www.aquasec.com/blog/trivy-supply-chain-attack/ ; Docker: https://www.docker.com/blog/trivy-supply-chain-compromise-what-docker-hub-users-should-know/
-- Gitleaks repository (maintenance status): https://github.com/gitleaks/gitleaks
-- Checkov CLI reference: https://www.checkov.io/2.Basics/CLI%20Command%20Reference.html
-- GitHub — user access tokens for GitHub Apps: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app
-- GitHub — authorizing OAuth apps (PKCE, device flow): https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps
-- Azure DevOps — Entra OAuth: https://learn.microsoft.com/azure/devops/integrate/get-started/authentication/entra-oauth
-- Azure DevOps — legacy OAuth deprecation: https://learn.microsoft.com/azure/devops/integrate/get-started/authentication/azure-devops-oauth and https://devblogs.microsoft.com/devops/no-new-azure-devops-oauth-apps/
-- Azure DevOps — application access policies: https://learn.microsoft.com/azure/devops/organizations/accounts/change-application-access-policies
-- Microsoft Entra — redirect URI restrictions: https://learn.microsoft.com/entra/identity-platform/reply-url
-- Docker Desktop license: https://docs.docker.com/subscription/desktop-license/
+SonarQube Community Build:
+- Linux pre-installation (kernel limits): https://docs.sonarsource.com/sonarqube-community-build/server-installation/pre-installation/linux
+- Database requirements: https://docs.sonarsource.com/sonarqube-community-build/setup-and-upgrade/installation-requirements/database-requirements
+- Languages overview: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/overview
+- Java: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/java
+- Kotlin: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/kotlin
+- C#: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/csharp
+- VB.NET: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/vb-dotnet
+- Go: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/go
+- Python: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/python
+- JavaScript/TypeScript/CSS: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/javascript-typescript-css
+- PHP: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/php-analysis
+- User accounts (forced authentication, anonymous endpoints, Anyone removal): https://docs.sonarsource.com/sonarqube-community-build/instance-administration/security/user-accounts
+- Project permissions (public/private): https://docs.sonarsource.com/sonarqube-community-build/project-administration/setting-project-permissions
+- User permissions and templates: https://docs.sonarsource.com/sonarqube-community-build/instance-administration/user-management/user-permissions
+- Tokens: https://docs.sonarsource.com/sonarqube-community-build/user-guide/managing-tokens
+- Web API: https://docs.sonarsource.com/sonarqube-community-build/extension-guide/web-api
+- Release notes (26.10/26.11): https://docs.sonarsource.com/sonarqube-community-build/server-update-and-maintenance/release-notes
+- Telemetry: https://docs.sonarsource.com/sonarqube-community-build/instance-administration/system-functions/telemetry
 
-Items still marked **to verify in Phase 01/03** are listed in [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md) §
-"Open verification items".
+Microsoft:
+- Entra OAuth for Azure DevOps: https://learn.microsoft.com/azure/devops/integrate/get-started/authentication/entra-oauth
+- Scopes: https://learn.microsoft.com/azure/devops/integrate/get-started/authentication/oauth
+- Legacy Azure DevOps OAuth (deprecation): https://learn.microsoft.com/azure/devops/integrate/get-started/authentication/azure-devops-oauth
+- Redirect URI restrictions: https://learn.microsoft.com/entra/identity-platform/reply-url
+- REST scopes: Accounts https://learn.microsoft.com/rest/api/azure/devops/account/accounts/list · Profiles https://learn.microsoft.com/rest/api/azure/devops/profile/profiles/get · Projects https://learn.microsoft.com/rest/api/azure/devops/core/projects/list · Repositories https://learn.microsoft.com/rest/api/azure/devops/git/repositories/list · Refs https://learn.microsoft.com/rest/api/azure/devops/git/refs/list
+- Application access policies: https://learn.microsoft.com/azure/devops/organizations/accounts/change-application-access-policies
+- WSL configuration: https://learn.microsoft.com/windows/wsl/wsl-config
+
+GitHub:
+- User access tokens for GitHub Apps (PKCE, expiry): https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app
+- Callback URL: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/about-the-user-authorization-callback-url
+- Refreshing tokens: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens
+- Choosing permissions (Contents for clone): https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app
+- Installations API: https://docs.github.com/en/rest/apps/installations
+- Permissions required for GitHub Apps: https://docs.github.com/en/rest/overview/permissions-required-for-github-apps
+- Fine-grained PATs: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
+- Org PAT policy: https://docs.github.com/en/organizations/managing-programmatic-access-to-your-organization/setting-a-personal-access-token-policy-for-your-organization
+
+Docker / Linux:
+- Compose networks (`internal`): https://docs.docker.com/reference/compose-file/networks/
+- Engine 26.0 release notes (internal-network DNS, CVE-2024-29018): https://docs.docker.com/engine/release-notes/26.0/
+- tmpfs mounts: https://docs.docker.com/engine/storage/tmpfs/
+- Resource constraints (memory/swap): https://docs.docker.com/engine/containers/resource_constraints/
+- cgroup v2: https://docs.kernel.org/admin-guide/cgroup-v2.html
+- Docker Desktop licence: https://docs.docker.com/subscription/desktop-license/
+
+Tools:
+- Trivy DB configuration: https://trivy.dev/latest/docs/configuration/db/ · Air-gap/hosts: https://trivy.dev/latest/docs/advanced/air-gap/ · Language coverage: https://trivy.dev/latest/docs/coverage/language/ · Java: https://trivy.dev/latest/docs/coverage/language/java/ · Telemetry: https://trivy.dev/docs/dev/guide/advanced/telemetry/
+- Trivy compromise: https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23 · https://www.aquasec.com/blog/trivy-supply-chain-attack/
+- Semgrep supported languages: https://semgrep.dev/docs/supported-languages · Licensing: https://semgrep.dev/docs/licensing · Rules License: https://semgrep.dev/legal/rules-license · Metrics: https://semgrep.dev/docs/metrics/
+- Checkov CLI: https://www.checkov.io/2.Basics/CLI%20Command%20Reference.html · Helm: https://www.checkov.io/7.Scan%20Examples/Helm.html · Kustomize: https://www.checkov.io/7.Scan%20Examples/Kustomize.html
+- Gitleaks: https://github.com/gitleaks/gitleaks
+- Git config (`http.proxy`, `core.hooksPath`, `protocol.*`): https://git-scm.com/docs/git-config

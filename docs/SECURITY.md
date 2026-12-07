@@ -1,252 +1,234 @@
 # Security
 
-> Status: **Draft — Phase 00**. This document defines the security controls the implementation must meet.
-> Threat analysis is in [THREAT-MODEL.md](THREAT-MODEL.md). Requirement IDs refer to [REQUIREMENTS.md](REQUIREMENTS.md).
+> Status: **Phase 00 — final review revision (2026-12-07)**. Every control below is **designed, not implemented
+> and not validated**. A control counts as validated only when it is implemented and its tests (IDs in
+> [TESTING-STRATEGY.md](TESTING-STRATEGY.md)) pass (NFR-SEC-13). Threats are in [THREAT-MODEL.md](THREAT-MODEL.md).
 
-## 1. Security posture summary
+## 1. Goals
 
-The platform processes **untrusted source code** and **user credentials for private repositories**, on the user's own
-machine or server. The two primary goals are:
-
-1. A hostile repository, archive or URL must not compromise the host, the other containers, the user's tokens or
-   other data.
-2. Credentials and the analysed code/results must not leak (logs, disk, network, reports) or outlive their purpose.
+1. Hostile repositories, archives or URLs must not compromise the host, other containers, user tokens or other data.
+2. Credentials, analysed code and results must not leak (logs, disk, network, reports) or outlive their purpose.
+3. The platform must never overstate what it verified (coverage honesty, ADR-023).
 
 ## 2. Trust boundaries
 
 | Boundary | Trusted side | Untrusted side |
 |---|---|---|
-| Browser ↔ frontend | Platform origin `127.0.0.1:3000` | Other websites in the same browser (CSRF, DNS rebinding) |
-| Backend ↔ provider APIs | Backend | Provider responses (names, branch names, metadata) |
-| Scanner ↔ source content | Scanner engine | Repository/archive contents, git server responses |
-| Scanner ↔ tools | Engine | Tool output (contains attacker-influenced strings) |
-| Results ↔ renderers | Renderer | Finding text, file paths, snippets |
-| Host ↔ containers | Host | All containers (non-root, no socket) |
+| Browser ↔ frontend | Platform origin `127.0.0.1:3000` | Other sites in the same browser (CSRF, DNS rebinding) |
+| Operator ↔ remote host | SSH key holder | Internet (only SSH exposed) |
+| Backend ↔ provider APIs | Backend | Provider responses |
+| Scanner ↔ content | Engine | Repository/archive bytes, git server responses |
+| Scanner ↔ network | Backend egress gateway | Everything outside `core` |
+| Engine ↔ tools | Engine | Tool output |
+| Results ↔ renderers | Renderer | Finding text, paths, snippets |
+| Host ↔ containers | Host | All containers |
+
+**Platform trust boundary** (for Q-01): the host loopback interface, plus SSH tunnels opened by the operator. SonarQube's
+anonymous read access exists only inside it.
 
 ## 3. Container and runtime hardening
 
-Applies to **all** containers unless noted (NFR-SEC-06, NFR-SEC-07):
-
-- `user:` non-root UID/GID. Images are built so they need no root at runtime.
-- `cap_drop: [ALL]`. No `cap_add` (none of the services need one; verified in Phase 01).
-- `security_opt: ["no-new-privileges:true"]`. Default seccomp and AppArmor profiles kept (never `unconfined`).
-- `read_only: true` with `tmpfs` for `/tmp` and runtime dirs where feasible (frontend, backend, scanner). SonarQube
-  and PostgreSQL use explicit writable volumes. Read-only feasibility is validated in Phase 01.
-- `privileged` is never used. **No Docker socket** mount. No host network or host PID namespace.
-- Resource limits: `cpus`, `mem_limit`, `pids_limit` per service. Per-tool limits inside the scanner (§5.4).
-- Only `frontend` publishes a port, bound to `127.0.0.1:3000`. Never `0.0.0.0`.
-- Internal networks (`internal: true`) for `core`, `db`, `edge`, `sonar-ui`. Only `backend` and `scanner` join `egress`.
-- Health checks on every service. `restart: unless-stopped`.
-- Images are built from pinned digests, scanned with Trivy (dogfooding) before release, with no compilers or shells
-  beyond what is required. Multi-stage builds.
+- Non-root UID/GID in every container. `cap_drop: [ALL]` and no `cap_add`. `no-new-privileges:true`. Default
+  seccomp/AppArmor. Never `privileged`. **No Docker socket**. No host network/PID namespaces.
+- `read_only: true` root filesystems for frontend, backend and scanner. SonarQube/PostgreSQL feasibility is H-08.
+- `mem_limit`, **`memswap_limit == mem_limit`** (no swap access, protects tmpfs data), `cpus`, `pids_limit` on every
+  service.
+- Only `frontend` publishes a port: `127.0.0.1:3000`.
+- Networks per ARCHITECTURE §3.2. **The scanner is attached only to the internal `core` network.** Only the backend has
+  egress.
+- Health checks and `restart: unless-stopped`.
+- Multi-stage builds from pinned digests. No shells/compilers beyond need. Our images are scanned with Trivy and
+  Hadolint before release.
+- Docker Engine ≥ 26.0 (internal networks do not forward external DNS, CVE-2024-29018).
 
 ## 4. Secrets and credentials
 
-### 4.1 Classes of secrets
+| Secret | Storage | Lifetime |
+|---|---|---|
+| GitHub/Entra access + refresh tokens, user PATs | Backend memory, keyed by an opaque session ID | Logout, expiry, idle timeout (8 h), restart |
+| Temporary clone credential (OAuth token, Git URL credential, PAT) | Job request body → scanner memory → `GIT_ASKPASS` pipe | Acquisition only |
+| SonarQube project analysis token | Backend memory → env var of the SonarScanner process only | One analysis (revoked at purge) |
+| Egress-window token | Backend memory → scanner job memory | One window |
+| SonarQube admin password, PostgreSQL password, GitHub App client secret, Entra client secret, worker shared secret | Compose secrets (`deploy/secrets/`, git-ignored, generated by CSPRNG, file mode `0400`) | Deployment, rotatable |
 
-| Secret | Origin | Storage | Lifetime |
-|---|---|---|---|
-| GitHub / Entra user access & refresh tokens | OAuth flow | Backend memory only, keyed by opaque session ID | Until logout, expiry, session idle timeout (default 8 h) or restart |
-| User-supplied PATs (fallback) | Pasted by the user | Backend memory only | Same as above |
-| One-shot clone credential | Backend → scanner job request | Scanner memory, `GIT_ASKPASS` pipe | Duration of the clone |
-| SonarQube analysis token | Generated by the backend at startup via Web API | Backend memory → passed per job to the scanner via an env var of the SonarScanner process only | Revoked and re-created at every startup |
-| SonarQube admin password, PostgreSQL password, GitHub App client secret/private key, Entra client secret, scanner worker shared secret | Operator | **Compose secrets** (files under `deploy/secrets/`, git-ignored, `0400`) | Deployment lifetime, rotatable |
+**Rules:**
+- User tokens never go to disk, logs, URLs, browser storage, reports or argv.
+- Session cookie: ≥ 256-bit random, `HttpOnly`, `SameSite=Lax`, `Path=/`. No `Secure` flag (plain http on loopback;
+  remote traffic is encrypted by the SSH tunnel).
+- OAuth: `state` + PKCE (S256), single use, server-side, 10-minute expiry, exact redirect URI, session rotation
+  after success.
+- Read-only scopes only (ADR-009/010). The provider client allowlists read endpoints.
+- Python cannot guarantee memory scrubbing. Tokens are dereferenced on logout (RR-4).
+- SonarQube's default admin password is replaced during bootstrap before the UI becomes reachable.
 
-### 4.2 Rules
+## 5. Untrusted input
 
-- **Never** write user tokens to disk, environment files, logs, URLs, browser storage, report files or child-process
-  argv (argv is visible in `/proc`).
-- The session cookie is opaque (≥ 256-bit random), `HttpOnly`, `SameSite=Lax` (required so the OAuth callback
-  top-level navigation carries it), `Path=/`, and `Secure` when served over HTTPS (remote).
-- OAuth: `state` (CSRF) and PKCE verifier stored server-side, bound to the pre-auth session, single use, 10-minute
-  expiry. Exact redirect URI match.
-- Read-only scopes only (ADR-009, ADR-010). The backend rejects tokens whose granted scopes/permissions exceed read
-  where the provider reports them.
-- Tokens are zeroed or dereferenced on logout. (Python cannot guarantee memory scrubbing; this is a documented
-  limitation.)
-- Swap: recommend host swap encryption or no swap on servers (documented in the runbook).
-- A bootstrap script generates deployment secrets with a CSPRNG. Default credentials (e.g. SonarQube `admin/admin`)
-  are replaced before the stack is usable. The SonarQube default admin password is changed during bootstrap.
+### 5.1 ZIP (Zip Slip, Zip Bomb) — limits per Q-05
+**Upload (backend):**
+- Multipart route per ADR-024. nginx `client_max_body_size 200m`.
+- The backend streams the bytes to the scanner worker (`PUT /jobs/{id}/intake`), counting them and aborting at
+  200 MiB. Nothing is stored in the backend.
 
-## 5. Untrusted input handling
+**Extraction (scanner, custom extractor, never `extractall`):**
+- Reject entries with absolute paths, drive letters, `..`, backslashes, NUL bytes, overlong names, symlinks, hardlinks,
+  devices/FIFOs or encryption.
+- Every resolved path must stay inside the destination root.
+- Limits:
+  - Total extracted bytes ≤ 1 GiB, counted on bytes written (headers are not trusted).
+  - Entries ≤ 100,000.
+  - Compression ratio ≤ 100:1, per entry and for the whole archive.
+  - Directory depth ≤ 64.
+  - Extraction timeout 120 s.
+- Nested archives are not extracted.
+- The intake archive is deleted right after extraction. Everything lives in the tmpfs workspace.
 
-### 5.1 ZIP uploads (Zip Slip, Zip Bomb)
+### 5.2 Git clone
+- HTTPS only: `protocol.allow=never`, `protocol.https.allow=always`. No ssh/git/file/ext transports.
+- Hardened git config (`GIT_CONFIG_GLOBAL=/etc/dsp/gitconfig`, `GIT_CONFIG_NOSYSTEM=1`):
+  - `core.hooksPath=/dev/null`, `core.symlinks=false`, `core.fsmonitor=false`.
+  - `submodule.recurse=false`, `fetch.recurseSubmodules=false`.
+  - `http.followRedirects=false`, `transfer.fsckObjects=true`.
+  - Empty `credential.helper`, empty `init.templateDir`.
+  - `http.proxy=http://backend:3128`.
+- Environment: `GIT_TERMINAL_PROMPT=0`, `GIT_LFS_SKIP_SMUDGE=1`, `GIT_ASKPASS` set to the platform helper.
+- Default: `--depth 1 --single-branch --branch <validated ref>`. History scan: `--depth 500` (Q-02).
+- Size monitored. Aborted when the snapshot would exceed the workspace (`WORKSPACE_CAPACITY_EXCEEDED`).
+- No submodules, no LFS content. Git version pinned and patched promptly.
 
-Upload (backend):
-- Streaming multipart, hard cap on the compressed size (default 200 MiB), rejected early via `Content-Length` and
-  enforced while streaming.
-- Saved as `intake/<random>.zip` with no user-controlled filename. The original filename is kept only as display
-  metadata, sanitized.
-- Magic-byte check. The backend never parses the archive.
+### 5.3 Local directories
+- Operator allowlist of host paths, mounted **read-only** at `/mnt/sources/<alias>`.
+- The user picks an alias and a relative path. Reject absolute paths and `..`. Require `realpath` containment.
+- Snapshot copy into tmpfs **without following symlinks**, with the same size and count limits as ZIP.
 
-Extraction (scanner, custom safe extractor, never `extractall`):
-- Reject entries with absolute paths, drive letters, `..` components, backslashes, NUL bytes, or names exceeding
-  length limits.
-- Resolve every target path and require it to stay under the destination root (`os.path.commonpath`).
-- Reject symlinks, hardlinks, device files and FIFOs (check external attributes / mode bits).
-- Enforce the total extracted bytes (default 1 GiB) **by counting bytes actually written**, never trusting header
-  sizes. Enforce the max entry count (default 100,000), a max compression ratio per entry and in total (default
-  100:1), and a max directory depth (default 64).
-- Nested archives are **not** extracted.
-- Extraction runs under the scanner's memory/PID/time limits with a dedicated timeout (default 120 s).
-- Encrypted ZIP entries are rejected.
+### 5.4 Tool execution
+- argv lists, `shell=False`. Validated refs (`git check-ref-format` semantics, no leading `-`, ≤ 255 chars).
+- `--` before positional paths. Platform-generated project keys.
+- Process groups, scrubbed environment allowlist, rlimits (`AS`, `CPU`, `NOFILE`, `FSIZE`).
+- Default timeouts:
+  - Per tool: Gitleaks 5 min, Semgrep 15 min, Trivy 10 min, Checkov 10 min, SonarScanner 20 min, SonarQube CE wait
+    15 min.
+  - Global: 60 min.
+- `cwd` outside the repository (ADR-018). The source tree is read-only for the tools.
+- **No execution of repository code**: no builds, package installs, lifecycle scripts, hooks, Helm/Kustomize
+  rendering, CDK synthesis or Terraform module downloads.
 
-### 5.2 Git clone (repositories as hostile input)
-
-- Allowed transport: **HTTPS only** (`protocol.allow=never`, `protocol.https.allow=always`). No `ssh://`, `git://`,
-  `file://`, `ext::`.
-- Hardened config via `GIT_CONFIG_GLOBAL=/etc/dsp/gitconfig` and `GIT_CONFIG_NOSYSTEM=1`:
-  `core.hooksPath=/dev/null`, `core.symlinks=false`, `core.fsmonitor=false`, `submodule.recurse=false`,
-  `fetch.recurseSubmodules=false`, `protocol.file.allow=never`, `http.followRedirects=false` (or `initial` after
-  validation), `transfer.fsckObjects=true`, `credential.helper=` (empty), `init.templateDir=` (empty).
-- Environment: `GIT_TERMINAL_PROMPT=0`, `GIT_LFS_SKIP_SMUDGE=1` (LFS not fetched), `GIT_ASKPASS` = platform helper.
-- `git clone --no-checkout --depth 1 --single-branch --branch <validated ref>` followed by checkout. Full or partial
-  history only when the user enables the history scan (cap configurable).
-- Size cap: repository directory size monitored during the clone. Abort above the limit (default 1 GiB).
-- **No submodules** in v1.0 (documented limitation).
-- Pin and track `git` for security releases (malicious-repository CVEs, e.g. CVE-2024-32002 class).
-
-### 5.3 Local directories (Path Traversal)
-
-- The operator configures an allowlist of host directories, each mounted **read-only** into the scanner at
-  `/mnt/sources/<alias>`.
-- The user selects `alias` + a relative path. Validation: reject absolute paths and `..`. Resolve with `realpath`
-  and require it to stay under the alias root. Re-check after resolution (TOCTOU) by opening with `O_NOFOLLOW` per
-  component where practical.
-- Snapshot copy into the workspace **without following symlinks** (symlinks are skipped and reported). Size and
-  file-count limits as for ZIP.
-- The UI never accepts arbitrary host paths.
-
-### 5.4 Tool execution (Command Injection, resource abuse)
-
-- Commands are built as **argv lists**, `shell=False`, never string concatenation.
-- User-influenced values (branch names, paths, project keys) are validated:
-  - Branch/ref: `git check-ref-format --branch` semantics, must not start with `-`, max 255 chars, character
-    allowlist.
-  - Positional paths always come after `--` where the tool supports it.
-  - Project keys are generated by the platform only (`dsp-<uuid>`).
-- Tool processes run in their own **process group** with a scrubbed environment (allowlist of variables). Limits:
-  `RLIMIT_AS`/`RLIMIT_CPU`/`RLIMIT_NOFILE`/`RLIMIT_FSIZE`, a wall-clock timeout per tool (defaults: Gitleaks 5 min,
-  Semgrep 15 min, Trivy 10 min, Checkov 10 min, SonarScanner 20 min, CE wait 15 min) and a global analysis timeout
-  (60 min).
-- Tool working directory: platform-owned (ADR-018). The source tree is made **read-only** to tools after acquisition.
-- **No execution of repository code**: no build, no `npm install`/`pip install`/`mvn`/`gradle`, no lifecycle scripts,
-  no hooks. Tools that could fetch and run code (e.g. Checkov external modules) have those features disabled.
-
-### 5.5 Outbound requests (SSRF)
-
-Applies to Git URLs and any user-influenced outbound request:
-- Scheme `https` only. Default port 443 (other ports configurable/denied). No userinfo (`user:pass@`) in URLs.
-- Resolve DNS and **reject** loopback, private (RFC 1918), link-local (incl. `169.254.169.254` cloud metadata),
-  CGNAT (100.64/10), multicast, reserved, unique-local IPv6 (fc00::/7), IPv4-mapped IPv6 forms of all of these, and
-  the Docker service names/subnets.
-- **Pin** the validated IP for the actual connection (`http.curloptResolve=host:443:ip` for git) to defeat DNS
-  rebinding between check and use. Disable redirects or re-validate each hop.
-- Optional operator allowlist of Git hosts (e.g. only `github.com`, `dev.azure.com`) as a stricter mode.
-- Provider API calls (GitHub, ADO, Entra) go only to fixed, well-known base URLs. User-supplied org/project/repo
-  names are URL-path-encoded and validated against provider naming rules.
-- The WeasyPrint URL fetcher denies all requests (ADR-011).
+### 5.5 Outbound requests (SSRF) — enforced by the egress gateway (ADR-021)
+- Only CONNECT to port 443. The host must match the single host allowed by the open window.
+- The gateway resolves DNS itself and rejects these address classes:
+  - loopback;
+  - RFC 1918 private ranges;
+  - link-local, including `169.254.169.254`;
+  - CGNAT `100.64/10`;
+  - multicast and reserved ranges;
+  - `fc00::/7`;
+  - IPv4-mapped/embedded IPv6 forms of the above;
+  - Docker networks.
+- It connects to the IP it validated (pinning). Redirects are disabled on the git side.
+- Git URL validation in the backend: `https` scheme, no userinfo, host allowed by policy (an optional operator
+  allowlist mode, e.g. only `github.com`, `dev.azure.com`).
+- Provider API calls from the backend use fixed base URLs only. User-supplied names are path-encoded and validated.
+- The WeasyPrint URL fetcher denies everything.
 
 ## 6. Web application security
 
-- **DNS rebinding / Host validation:** reject requests whose `Host` is not in the allowlist (`127.0.0.1:3000`,
-  `localhost:3000`, plus the configured remote hostname), both at nginx and in FastAPI (`TrustedHostMiddleware`).
-- **CSRF:** all state-changing endpoints require a JSON content type **and** a custom header (`X-DSP-Request: 1`)
-  and an `Origin`/`Sec-Fetch-Site` check (same-origin only). No CORS (`Access-Control-Allow-Origin` is never set).
-  `SameSite=Lax` cookies.
-- **XSS:** React escaping only. `dangerouslySetInnerHTML` is forbidden (lint rule). CSP
-  `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`.
-  Finding fields are always rendered as text. Markdown from tools is not rendered as HTML (or is rendered through a
-  sanitizing renderer with a strict allowlist).
-- **Headers:** `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
-  `Permissions-Policy` (all disabled), `Cross-Origin-Opener-Policy: same-origin`, HSTS when served over HTTPS.
-- **Caching:** API responses and exports use `Cache-Control: no-store`.
-- **Uploads:** size limits at nginx (`client_max_body_size`) and in the backend.
-- **Rate limiting:** basic per-IP limits on auth and analysis creation (in-memory token bucket).
-- **Errors:** generic messages to the client. Details go only to the (redacted) logs. No stack traces in responses.
-- **OpenAPI docs** (`/docs`) disabled outside development.
+- **Host allowlist:** `127.0.0.1:3000`, `localhost:3000` (nginx and FastAPI). This defends against DNS rebinding.
+- **CSRF and request types:** ADR-024 (JSON writes, the upload exception, the OAuth callback treatment, side-effect-free
+  GETs). No CORS.
+- **XSS:** React text rendering only. `dangerouslySetInnerHTML` is lint-forbidden.
+- **CSP:** `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self';
+  frame-ancestors 'none'; base-uri 'none'; form-action 'self'`. Only `https:` reference links are rendered.
+- **Headers:** `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`,
+  `Cross-Origin-Opener-Policy: same-origin`.
+- **Caching:** `Cache-Control: no-store` on API responses and exports.
+- **Rate limits:** in-memory, on auth initiation, analysis creation and uploads.
+- **Errors:** generic messages to the client; details only in redacted logs.
+- **OpenAPI UI** disabled outside development.
 
-## 7. Logging and observability
+## 7. Logging
 
-- Structured JSON logs to stdout. No log files in containers.
-- **Central redaction filter** applied before emission: `Authorization` headers, cookies, tokens matching provider
-  formats (`ghp_`, `github_pat_`, `gho_`, `ghu_`, `ghs_`, JWT shapes, ADO PAT shapes), URL userinfo, query parameters
-  `code`, `state`, `access_token`, `refresh_token`, `client_secret`, and any value registered as a known secret at
-  runtime (the session's tokens are registered for exact-match redaction).
-- Uvicorn/nginx access logs strip query strings on `/api/providers/*/callback`.
-- Request and response bodies are never logged. Tool stdout/stderr is captured but logged only as a size-limited,
-  redacted excerpt on failure.
-- Log levels configurable. DEBUG must still respect redaction.
-- Tests inject **canary secrets** through every path and assert they never appear in logs (TESTING-STRATEGY §5).
+- Structured JSON to stdout. No log files written by the platform inside containers.
+- **Central redaction** before emission:
+  - `Authorization` and cookie values;
+  - provider token formats;
+  - URL userinfo;
+  - query parameters `code`, `state`, `access_token`, `refresh_token`, `client_secret`;
+  - exact-match redaction of every secret registered at runtime.
+- OAuth callback query strings are stripped from nginx and Uvicorn access logs.
+- Never logged:
+  - request or response bodies;
+  - finding content, snippets or source file contents;
+  - user-supplied filenames (hashed instead).
+- Tool stderr is logged only as a short, redacted excerpt on failure.
+- The egress gateway logs host, port, decision and bytes only.
+- **Docker log storage:** container stdout is stored by the Docker logging driver on the host or VM disk (the default
+  `json-file` driver; behaviour to confirm, H-22). The plan uses the `local` driver with rotation (`max-size 10m`,
+  `max-file 3`).
+- SonarQube's own logs may contain project keys and file paths. Its log directory goes on tmpfs and its stdout is
+  rotated. A privacy-strict profile sets `logging.driver: none` for `scanner` and `sonarqube`.
 
-## 8. Secret masking in results
+## 8. Secret masking
 
-- Gitleaks runs with `--redact`. Trivy masks secrets by default (its secret scanner is disabled by default anyway).
-- A platform **masker** processes every snippet/message/title before storage: secret-category findings have their
-  matched value replaced with `****` keeping at most the first 4 characters (configurable to 0), plus generic
-  high-entropy/known-prefix detection on all snippets.
-- Exports are generated from the masked in-memory model only. Raw tool outputs are never exported.
-- **Limitation:** the native SonarQube UI displays source code **unmasked**, including any secret present in scanned
-  files, for as long as the analysis project exists (≤ 60 min). Documented in the UI near the SonarQube link.
+- Gitleaks runs with `--redact`.
+- A platform masker processes every snippet, message and title before storage. Secret findings keep at most the first
+  4 characters (configurable down to 0). Generic known-prefix and high-entropy detection runs on all snippets.
+- Exports are generated only from the masked model.
+- **Limitation:** SonarQube's native UI shows source code unmasked while the project exists (≤ 60 min) (RR-2). The
+  platform UI shows this warning next to the SonarQube link.
 
-## 9. Data lifecycle and erasure
+## 9. Data lifecycle: logical deletion vs physical erasure
 
-| Data | Location | Deleted when | Physical erasure guarantee |
+**Definitions:**
+- *Logical deletion:* the data is no longer reachable through any application interface or API.
+- *Physical erasure:* the bytes no longer exist on any storage medium.
+
+| Data | Location | Logical deletion | Physical erasure |
 |---|---|---|---|
-| Source snapshot, raw tool outputs | `workspaces` volume | Discard, expiry, failure, startup sweep | File deletion only. Blocks may persist on disk until overwritten (SSD wear levelling). |
-| Normalized results | Backend memory | Discard, expiry, restart | Process memory freed (not scrubbed). |
-| Exports | Streamed, never stored server-side | — | Copies downloaded by the user are the user's responsibility. |
-| SonarQube project data (issues, measures, **source files**) | PostgreSQL + Elasticsearch indices | Project deletion via Web API | **Not guaranteed**: PostgreSQL MVCC leaves dead tuples until VACUUM, and even then data may remain in free pages and WAL segments until reused. Elasticsearch marks documents deleted until segment merges. |
-| Provider tokens | Backend memory | Logout, expiry, restart | Not scrubbed (Python limitation). |
+| Source snapshot, intake ZIP, raw tool output | Scanner **tmpfs** | Discard, expiry, cancel, failure (immediate), startup sweep | **Yes**, once the tmpfs pages are freed. Exceptions: pages swapped before deletion (prevented by `memswap_limit`, H-03); host hibernation or crash dumps (RR-7). |
+| Normalized results, sessions, tokens | Backend memory | Discard, expiry, logout, restart | Memory freed but not scrubbed (RR-4). No swap (`memswap_limit`). |
+| Exports | Streamed, never stored | n/a | Copies downloaded by the user are the user's responsibility. |
+| SonarQube project data (issues, measures, **source files**) — **target: tmpfs** (ADR-022) | PostgreSQL + Elasticsearch on tmpfs | Project deletion at purge | Rows/segments may persist in tmpfs pages until PostgreSQL VACUUM or ES merges reuse them. **All of it is erased when the sonarqube/postgres containers restart.** Never on disk (subject to H-02/H-03). |
+| SonarQube project data — **fallback: disk volumes** | PostgreSQL + ES on named volumes | Project deletion at purge | **Not guaranteed.** PostgreSQL MVCC keeps dead tuples until VACUUM, and freed space and **WAL segments** retain data until overwritten. **Elasticsearch** marks documents deleted until segment merges. Filesystem/SSD remanence beyond that. |
+| Container logs | Docker logging driver storage on host/VM disk | Rotation | Rotated files are deleted, not erased. Our logs contain no code or secrets by design. SonarQube logs may contain file paths. |
+| Swap | Host/VM swap | n/a | Data-bearing containers have no swap access (H-03). Other host processes and **WSL2's VM swap** (default 25 % of RAM) are outside container control. Recommend `swap=0` in `.wslconfig` or encrypted swap on Linux. |
+| Trivy DB (`tool_cache`) | Disk | n/a | No user data. |
 
-**Mitigations and options:**
-- Rely on PostgreSQL autovacuum (default on). Optionally trigger `VACUUM` of SonarQube tables periodically through a
-  maintenance command (never `VACUUM FULL` during a scan).
-- **Full reset** procedure (`make reset`): stop the stack, remove the `sonarqube_*` and `postgres_data` volumes,
-  re-bootstrap. This gives the strongest erasure available at the application level (minutes of downtime).
-- Recommend **full-disk encryption** on hosts (BitLocker / LUKS / Azure disk encryption) so leftover blocks are
-  protected at rest.
-- Recommend disabling or encrypting swap on servers.
+**Additional measures:**
+- A full-reset command (`make reset`) removes every platform volume and re-bootstraps.
+- Recommend **full-disk encryption** on every host (BitLocker on Windows, LUKS on Linux, Azure disk encryption).
+- Recommend disabling hibernation on hosts where privacy matters.
 
 ## 10. Supply chain
 
-- Pinned digests and checksums (ADR-014). Signature verification where available (Trivy publishes cosign
-  signatures).
-- **Trivy versions 0.69.4–0.69.6 and any image pulled between 2026-03-19 and 2026-03-23 are forbidden**
-  (GHSA-69fq-xp46-6x23). Install from verified release artifacts, never from `latest`.
-- Python: `--require-hashes`. npm: lockfile, `npm ci`, `ignore-scripts` where possible, `npm audit` reviewed per
-  update.
-- Our own images are scanned with Trivy and Hadolint before release, and an SBOM is generated (CycloneDX via Trivy)
-  as a release artifact.
-- No `curl | sh` installers in Dockerfiles.
+- Pinned digests and checksums, plus signature verification where offered (ADR-014).
+- **Trivy 0.69.4–0.69.6 forbidden** (GHSA-69fq-xp46-6x23). Install from verified releases, never `latest`.
+- `--require-hashes` for Python. Lockfile and `npm ci` for npm.
+- SBOM (CycloneDX) of our own images at release. No `curl | sh` installers.
 
-## 11. Telemetry
+## 11. Telemetry and outbound calls
 
-| Tool | Setting | Residual |
+Telemetry is disabled per tool **and** made impossible by network isolation (ADR-021). Flags are defence in depth, not
+the control.
+
+| Tool | Flags | Network reality during scans |
 |---|---|---|
-| SonarQube | `SONAR_TELEMETRY_ENABLE=false`, update center off | None (no egress network) |
-| SonarScanner | Talks only to the internal SonarQube | — |
-| Semgrep | `--metrics off` / `SEMGREP_SEND_METRICS=off`, local rules only | Version check disabled (`--disable-version-check`) |
-| Trivy | `--disable-telemetry`, `--skip-version-check`, offline DB flags | Reports conflict on whether the version-check endpoint is still contacted. Verify with an egress capture in Phase 03. |
-| Checkov | No API key. Verify outbound calls (guidelines/mapping fetch) in Phase 03 and block them | To verify |
-| Gitleaks | No telemetry | — |
-| Frontend/backend | No analytics, no third-party scripts/fonts/CDNs | — |
+| SonarQube | `SONAR_TELEMETRY_ENABLE=false`, update centre off | No egress network |
+| Semgrep | `--metrics off`, local rules, version check disabled | No egress (scanner isolated) |
+| Trivy | `--disable-telemetry`, `--skip-version-check`, offline DB flags | No egress. DB updates only in maintenance windows to the documented registries. |
+| Checkov | No API key, external modules off, no helm/kustomize | No egress |
+| Gitleaks | — | No egress |
+| Frontend/backend | No analytics, no third-party assets | Backend: provider APIs only |
 
-Phase 08 includes an **egress audit**: run a full analysis with network capture on the `egress` network and document
-every outbound destination.
+Tools must not hang when egress is blocked: H-21 checks for short failure and timeouts.
 
-## 12. Remote deployment requirements
+## 12. Remote deployment (SSH tunnel, ADR-015)
 
-Any deployment reachable from beyond the host's loopback **must** (NFR-SEC-11):
-- keep the platform bound to `127.0.0.1` and expose it only through the access layer (ADR-015);
-- use HTTPS end to end at the access layer, with OAuth redirect URIs registered as `https://<host>/api/providers/*/callback`;
-- add the public hostname to the Host allowlist;
-- enable host firewalling (NSG/ufw) that denies everything but SSH/VPN/the access proxy.
+- The host exposes **only SSH** (key-only authentication, no root login). Azure: NSG allows SSH only, and no managed
+  identity on the VM unless required.
+- The platform still binds to `127.0.0.1:3000`. Users run `ssh -N -L 3000:127.0.0.1:3000 user@host`.
+- `compose.remote.yaml` refuses to start unless the SSH-tunnel mode is acknowledged and no non-loopback port is
+  published.
+- Host hardening: automatic security updates, FDE, swap guidance, firewall (ufw/nftables) default-deny inbound.
 
-Without an access layer the platform has **no authentication**, and anyone reaching it could scan local
-directories, use the connected provider sessions and read results.
+## 13. Disclosure
 
-## 13. Vulnerability disclosure (internal)
-
-This is a private project. Security issues are reported to the owner directly and tracked privately. Never in
-public issue trackers.
+Private project. Security issues go to the owner directly and are tracked privately.

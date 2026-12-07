@@ -1,79 +1,76 @@
 # Roadmap
 
-> Status: **Phase 00 in review**. Each phase ends with a **gate** that needs explicit human approval before the
-> next phase starts. Detailed tasks, tests and acceptance criteria per phase are in
-> [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
+> Status: **Phase 00 — final review complete, awaiting the GO decision** (see
+> [reviews/PHASE-00-FINAL-REVIEW.md](reviews/PHASE-00-FINAL-REVIEW.md)). Each phase ends with a gate that requires
+> explicit human approval. Detailed per-phase content: [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
 
 ## 1. Phases
 
-| Phase | Name | Goal | Depends on | Key outputs |
-|---|---|---|---|---|
-| 00 | Project Planning | Approved architecture, requirements, security model and plan | — | The docs in `docs/`, README, CLAUDE.md |
-| 01 | Docker Foundation | A hardened five-container stack that starts healthy, with SonarQube bootstrapped and nothing else | 00 | Compose files, Dockerfiles, bootstrap/secrets scripts, health checks, hardening assertions |
-| 02 | Scan Engine | Scanner worker API, executor, workspace lifecycle, analysis state machine, retention, cancellation, with a fake adapter | 01 | Engine + backend lifecycle, fully tested without real tools |
-| 03 | Scanner Integration | The five tool adapters, normalization, dedup, masking, offline rules/DB | 02 | Adapters with golden-file tests, telemetry and egress verified |
-| 04 | Source Providers | GitHub, Azure DevOps, Git URL, local directory, ZIP | 02 (03 for end-to-end) | Providers, OAuth flows, safe acquisition |
-| 05 | Reporting Engine | Consolidated/per-tool APIs, JSON/HTML/PDF exports | 03 | Report schema, templates, exports |
-| 06 | Frontend & UX | Full UI: wizard, progress, results, exports, settings, i18n, themes | 04, 05 | SPA + design system |
-| 07 | Security & Privacy | Hardening pass, threat-model verification, remote access layer, data erasure procedures | 06 | Security test suites green, runbooks |
-| 08 | Validation & Testing | E2E, performance, egress audit, accessibility, arm64/WSL2 checks | 07 | Test reports, fixes |
-| 09 | Release v1.0.0 | Versioned, documented, reproducible release | 08 | Tagged release, SBOM, operator guide, pt-BR user guide |
-
-## 2. Critical path
+| Phase | Name | Goal | Depends on |
+|---|---|---|---|
+| 00 | Project Planning | Approved architecture, requirements, security model, plan | — |
+| 01 | Docker Foundation | Hardened five-container stack with network isolation and tmpfs storage. SonarQube bootstrapped. Infrastructure hypotheses proven. | 00 |
+| 02 | Scan Engine | Worker API, executor, workspaces, lifecycle, classification, retention, cancellation, **egress gateway** (fake adapter) | 01 |
+| 03 | Scanner Integration | Five adapters, coverage model, normalization, dedup, masking, offline DBs | 02 |
+| 04 | Source Providers | GitHub, Azure DevOps, Git URL, local directory, ZIP | 02 (03 for E2E) |
+| 05 | Reporting Engine | Result APIs, JSON/HTML/PDF with coverage and limitations | 03 |
+| 06 | Frontend & UX | Complete UI, i18n, themes | 04, 05 |
+| 07 | Security & Privacy | Full verification of controls, remote SSH-tunnel deployment, erasure procedures | 06 |
+| 08 | Validation & Testing | E2E, performance, egress audit, platform matrix (Windows/WSL2, Linux, VPS, Azure) | 07 |
+| 09 | Release v1.0.0 | Reproducible release, pt-BR user guide | 08 |
 
 ```
 00 ─► 01 ─► 02 ─┬─► 03 ─┬─► 05 ─┐
                 └─► 04 ─┴───────┴─► 06 ─► 07 ─► 08 ─► 09
 ```
 
-Phases 03 and 04 can overlap once the engine contracts (02) are frozen. Security work is **continuous**: each phase
-implements and tests its own controls. Phase 07 is a consolidation and verification pass, not the first time
-security is considered.
+Security is continuous: each phase implements and tests its own controls. Phase 07 is consolidation and verification.
 
-## 3. Milestones
+## 2. Milestones
 
-| Milestone | Definition |
+| Milestone | Definition (measurable) |
 |---|---|
-| M1 — Stack up (end of 01) | `docker compose up` → all five services healthy on a clean machine, SonarQube reachable at `127.0.0.1:3000/sonarqube`, hardening assertions pass. |
-| M2 — Headless analysis (end of 03) | A ZIP placed in intake can be analysed by all five tools through the API, with normalized, deduplicated results and retention working. |
-| M3 — All sources (end of 04) | All five providers feed the engine. Tokens are verified to stay in memory only. |
-| M4 — Usable product (end of 06) | The complete user journey works in the UI, both languages and both themes. |
-| M5 — Release candidate (end of 08) | All quality gates green, egress audit documented. |
-| M6 — v1.0.0 (end of 09) | Release tagged after owner approval. |
+| M1 (end of 01) | `make up` → 5 healthy services ≤ 4 min. ST-HARD-01/02 and ST-NET-01 pass. Infrastructure hypotheses H-01…H-04, H-07, H-08 resolved. |
+| M2 (end of 03) | A ZIP analysed by all five tools via the API, with correct classification and coverage for all fixtures (FT-CLS-02). |
+| M3 (end of 04) | All five sources work. ST-SEC-01 passes for every credential type. |
+| M4 (end of 06) | E2E journeys 1–5 pass in both languages and themes. |
+| M5 (end of 08) | All release gates green. Egress capture audit documented. |
+| M6 (end of 09) | v1.0.0 tagged after owner approval. |
 
-## 4. Risk register
+## 3. Risk register
 
-Rating: Probability (P) / Impact (I) on a scale of L/M/H.
+P = probability, I = impact (L/M/H). Status reflects the final Phase 00 review.
 
-| ID | Risk | P | I | Mitigation | Owner phase |
+| ID | Risk | P | I | Mitigation | Phase |
 |---|---|---|---|---|---|
-| R-01 | **SonarQube Community Build analyses only one branch per project** | H | M | Ephemeral project per analysis (ADR-007). | 03 |
-| R-02 | **Community Build language coverage shrank** (26.11 removed Ruby/Rust/Scala analyzers and advanced Java/Python reliability rules; no C/C++) | H | M | Semgrep covers part of the gap. Documented coverage matrix in the UI/report. No unmaintained community plugins. | 03 |
-| R-03 | **SonarQube footprint** (~2–3 GiB RAM, ES kernel settings) conflicts with "lightweight" | H | M | Tuned heaps, documented host minimums, Sonar adapter optional per analysis. A future "Sonar off" profile is a possibility (would need an ADR). | 01 |
-| R-04 | `vm.max_map_count` cannot be set (some hosts, managed container services) | M | H | Target a Linux VM. WSL2 instructions. The ES `mmap`-disable workaround is only for dev, documented as not recommended. | 01 |
-| R-05 | **Compiled languages without a build** (Java/Kotlin/C#) give degraded Sonar results (`sonar.java.binaries` workaround) | H | M | Accept and display a "no-build analysis" notice. Never build (security requirement). | 03 |
-| R-06 | **Azure DevOps legacy OAuth retired in 2026**, Entra-only path | H | M | Entra ID from day one (ADR-010). | 04 |
-| R-07 | Entra apps don't support **MSA-backed ADO orgs**. Tenant admin consent / Conditional Access may block | M | M | PAT fallback. Documentation for tenant admins. | 04 |
-| R-08 | Entra **http redirect for 127.0.0.1** may need a manifest edit. A `localhost` vs `127.0.0.1` origin mismatch breaks cookies | M | M | Use `127.0.0.1` consistently. Document the manifest step. Fallback: serve the UI canonically on `localhost:3000` (still bound to 127.0.0.1). | 04 |
-| R-09 | GitHub App needs **installation per org** (org owner approval) | M | M | Fine-grained PAT fallback. Clear setup guide. | 04 |
-| R-10 | **Trivy supply-chain incident (Mar 2026)**. Future incidents in any tool | M | H | Checksums/digests/signatures, blocked-version list, controlled updates (ADR-014). | 01, 03 |
-| R-11 | **Gitleaks in maintenance-only mode** | M | L | Keep for v1.0. Evaluate Betterleaks later (ADR-019). | 03 |
-| R-12 | **Semgrep Rules License** restricts use to internal business purposes | L | H (if the business model changes) | Platform stays private/internal. Re-assess before any external offering. | 00, 09 |
-| R-13 | Semgrep CE is intra-file only. Fewer findings than commercial tools | H | L | Documented. Accepted. | 03 |
-| R-14 | **Physical data erasure not guaranteed** (PostgreSQL MVCC/WAL, ES segments, disk) | H | M | Logical deletion + autovacuum + full-reset procedure + FDE recommendation. Documented (SECURITY §9). | 07 |
-| R-15 | SonarQube native UI shows **unmasked secrets** | H | M | Retention ≤ 60 min, UI warning, ADR-008 options. | 03, 06 |
-| R-16 | **In-memory state lost on restart** (in-flight analysis lost) | M | L | Accepted by design. Startup sweep. Clear UI message. | 02 |
-| R-17 | Tool **telemetry/outbound calls** not fully controllable (Trivy version check reports conflict, Checkov platform calls) | M | M | Flags + no egress for Sonar + egress audit + block lists where possible. | 03, 08 |
-| R-18 | **Docker Desktop licensing** for larger organizations | M | M | Docker Engine (Linux/WSL2) supported as a first-class option (ADR-016). | 01 |
-| R-19 | Trivy DB staleness in offline-first mode | M | M | DB age shown in the UI and reports, with a warning after 7 days. Documented update command. | 03 |
-| R-20 | Scanner egress enables exfiltration if the scanner is compromised | L | H | ADR-018 controls, isolation. Egress proxy as post-1.0 hardening (would need an ADR because it adds a container). | 07 |
-| R-21 | DNS rebinding/CSRF against an unauthenticated local service | M | H | Host/Origin checks, custom header (SECURITY §6). | 02, 07 |
-| R-22 | Large repositories exceed time/memory budgets | M | M | Limits, timeouts, PARTIAL results, documented sizing. | 08 |
-| R-23 | WeasyPrint system dependencies inflate the backend image | M | L | Browser print fallback (ADR-011). | 05 |
-| R-24 | arm64 hosts (e.g. Apple Silicon) lack an image or binary for some tool | M | L | amd64 is primary. arm64 best-effort, verified in 08. | 01, 08 |
+| R-01 | SonarQube CB: one branch per project | H | M | Ephemeral project per analysis (ADR-007) | 03 |
+| R-02 | CB language coverage reduced (26.11 removals; no C/C++/Swift) | H | M | COVERAGE-MATRIX, Semgrep as SAST sentinel, explicit gaps | 03 |
+| R-03 | Memory footprint (limits ≈ 9.3 GiB; Docker needs ≥ 10 GiB) vs "lightweight" | H | M | Measured budgets, tmpfs sizing, Sonar heap tuning. Hosts with 16 GiB recommended. | 01 |
+| R-04 | `vm.max_map_count` on WSL2/Docker Desktop (persistence unverified) | M | H | Preflight check and documented method (H-07) | 01 |
+| R-05 | **Compiled languages unavailable in SonarQube** (Java, C#, VB.NET; Kotlin reduced) | H | M | Explicit UNAVAILABLE/REDUCED, `PARTIAL`, Semgrep coverage. No builds. | 03 |
+| R-06 | Legacy Azure DevOps OAuth retired in 2026 | H | M | Entra ID only (ADR-010) | 04 |
+| R-07 | Entra: no MSA support. Tenant consent/CA. Third-party policy unclear (H-14) | M | M | PAT fallback, admin guide | 04 |
+| R-08 | Entra http loopback redirect needs a manifest edit | H | L | Documented step | 04 |
+| R-09 | Entra bearer token for git clone unverified (H-11) | M | M | PAT fallback for the clone | 04 |
+| R-10 | GitHub App install per org; fine-grained PAT approval/blocking | M | M | Setup guide, fallback | 04 |
+| R-11 | Supply-chain incidents (Trivy 2026) | M | H | ADR-014 | 01, 03 |
+| R-12 | Gitleaks maintenance-only | M | L | ADR-019 | 03 |
+| R-13 | Semgrep Rules License (internal use only) | L | H | Platform stays internal | 09 |
+| R-14 | SonarQube storage on tmpfs not viable (H-02) → disk remanence | M | M | Fallback volumes + documented remanence + reset + FDE | 01 |
+| R-15 | Unmasked secrets in the SonarQube UI | H | M | Warning, 60-minute retention | 03, 06 |
+| R-16 | Restart loses in-flight analysis | M | L | Accepted. Startup sweep. | 02 |
+| R-17 | `sonar.web.context` sub-path unverified (H-01) | M | M | Contingency port 127.0.0.1:3001 (needs approval) | 01 |
+| R-18 | Docker Desktop licensing | M | M | Docker Engine in WSL2 supported | 01 |
+| R-19 | Trivy DB staleness | M | M | DB age in UI and reports, maintenance window | 03 |
+| R-20 | Egress gateway bugs create an egress path | M | H | Default deny, invariant tests, ≥ 90 % coverage, ST-NET suite | 02 |
+| R-21 | Tools hang when egress is blocked (H-21) | M | L | Flags + timeouts | 03 |
+| R-22 | Repositories > ~1 GiB unsupported (tmpfs) | M | M | Explicit failure reason. Disk mode needs a future ADR. | 03 |
+| R-23 | Trivy proxy support unverified (H-06) | M | L | Fallback: DB refreshed at image build | 03 |
+| R-24 | WeasyPrint system libraries | M | L | Browser print fallback | 05 |
+| R-25 | arm64 availability | M | L | Best effort | 08 |
+| R-26 | Windows bind mounts of local directories: performance/permissions (H-18) | M | L | Documentation, limits | 04 |
 
-## 5. Change control
+## 4. Change control
 
-- Changes to an **Approved** decision need a new ADR with justification and owner approval.
-- Scope changes go to REQUIREMENTS.md with a new ID. Requirement IDs are never reused.
-- The roadmap is updated at each gate with the actual outcome.
+Changes to Approved decisions need a new ADR and owner approval. New requirements get new IDs (never reused). The
+roadmap is updated at each gate.

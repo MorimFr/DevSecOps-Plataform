@@ -1,160 +1,200 @@
 # Testing Strategy
 
-> Status: **Draft — Phase 00**. Defines how every phase is verified. Phase-specific test lists are in
-> [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
+> Status: **Phase 00 — final review revision (2026-12-07)**. Test IDs below are referenced by
+> [THREAT-MODEL.md](THREAT-MODEL.md) §5 and by the acceptance criteria in
+> [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md). All tests run **locally** (Q-07). CI/CD for the project is
+> evaluated later.
 
 ## 1. Principles
 
-- **Security behaviour is tested like functionality.** Every control in SECURITY.md has at least one automated
-  negative test.
-- **Deterministic by default.** Unit and contract tests never touch the network or real tools. They use recorded
-  tool outputs (golden files) and fakes. Real tools run only in integration/E2E suites.
-- **Test fixtures are ours.** Vulnerable sample projects and malicious archives live in `tests/fixtures/`, are
-  created by us, and are never fetched at test time.
-- **Fake clock** for anything time-based (retention, token expiry, timeouts).
-- **The pyramid:** many unit tests, solid contract tests per adapter, fewer integration tests, a small set of E2E
-  journeys.
+- Security behaviour is tested like functionality: every control has at least one automated negative test.
+- Deterministic by default. Unit and contract tests use no network and no real tools. Real tools run in integration and
+  E2E only.
+- Our own fixtures, never fetched at test time.
+- Fake clock for time-based logic.
+- A control is reported "validated" only when its tests pass on the implemented code (NFR-SEC-13).
 
 ## 2. Test levels
 
-| Level | Scope | Tooling | Runs |
+| Level | Scope | Tooling | When |
 |---|---|---|---|
-| Static | Lint, format, types, Dockerfile lint, secret scan of our repo | Ruff, mypy, ESLint, Prettier, `tsc --noEmit`, Hadolint, Gitleaks (dogfood) | Every change |
-| Unit (backend/scanner) | Pure logic: validation, masking, fingerprinting, dedup, state machine, retention, redaction, URL/IP checks, ZIP extractor | pytest, hypothesis | Every change |
-| Unit (frontend) | Components, hooks, i18n completeness, theme persistence | Vitest, Testing Library | Every change |
-| Adapter contract | Each `ScannerAdapter`: command construction (argv snapshot), applicability, parsing of recorded outputs → normalized findings, error classification | pytest + golden files per tool version | Every change. Golden files regenerated on tool upgrades |
-| Provider contract | GitHub/ADO API clients against recorded HTTP fixtures (respx); OAuth flow state/PKCE handling | pytest, respx | Every change |
-| Integration | Real scanner image with real tools on fixture repos; backend ↔ scanner worker API; SonarQube bootstrap/project lifecycle | pytest + Docker Compose test profile | Per PR / before phase gate |
-| E2E | Browser journeys over the full stack | Playwright | Before phase gate / release |
-| Security | Malicious-input corpus, SSRF matrix, header checks, container hardening assertions, canary-secret leakage, egress audit | pytest, Playwright, scripted `docker inspect`, OWASP ZAP baseline (free) | Before phase gate / release |
-| Performance | Footprint and duration budgets (REQUIREMENTS NFR-PERF) | Scripted runs with `docker stats` sampling | Phase 08 / release |
-| Accessibility | axe checks in both themes, keyboard navigation | @axe-core/playwright | Phase 06+, release |
+| Static | Lint, format, types, Dockerfile lint, secret scan of our repo | Ruff, mypy, ESLint, Prettier, `tsc`, Hadolint, Gitleaks | Every change (`make check`) |
+| Unit | Validation, masking, fingerprints, dedup, **classification**, retention, redaction, **gateway policy**, extractor, request guards | pytest, hypothesis, Vitest | Every change |
+| Adapter contract | Command snapshots, applicability, **coverage plans**, parsing of golden outputs, error/exit-code classification | pytest + golden files per tool version | Every change |
+| Provider contract | GitHub/Azure DevOps API clients against recorded HTTP; OAuth state/PKCE handling | pytest + respx | Every change |
+| Integration | Real images and tools on fixture repositories; worker API; SonarQube lifecycle; **network isolation** | pytest + Compose test profile | Before each phase gate (`make test-int`) |
+| E2E | Browser journeys over the full stack | Playwright | Phase 06+ gates, release |
+| Security | Catalogue in §5 | pytest, Playwright, scripted `docker inspect`, packet/DNS capture, OWASP ZAP baseline | Phase gates (per phase scope), full at Phase 07/08 |
+| Performance | NFR-PERF budgets | Scripted runs + `docker stats` | Phase 01 (baseline), Phase 08 |
+| Accessibility | axe in both themes, keyboard | @axe-core/playwright | Phase 06, release |
 
-## 3. Coverage targets
+## 3. Coverage floors
 
-| Package | Line coverage | Notes |
-|---|---|---|
-| `backend/findings`, `backend/sessions`, `backend/analyses`, `scanner/acquisition`, `scanner/sandbox` | ≥ 90 % | Security-critical. Branch coverage reported. |
-| Other backend/scanner packages | ≥ 80 % | |
-| Frontend | ≥ 70 % | Logic-heavy hooks and utilities ≥ 85 %. |
-
-Coverage is a floor, not a goal. Mutation testing (mutmut) is optional for `findings/` and `acquisition/`.
+| Package | Line (branch reported) |
+|---|---|
+| `backend/egress`, `backend/analyses` (incl. classification), `backend/sessions`, `backend/findings`, `scanner/acquisition`, `scanner/sandbox` | ≥ 90 % |
+| Other Python packages | ≥ 80 % |
+| Frontend | ≥ 70 % (logic hooks/utilities ≥ 85 %) |
 
 ## 4. Fixtures
 
 | Fixture | Content | Used by |
 |---|---|---|
-| `fixtures/repos/polyglot-vuln` | Small project (Python, JS/TS, Java sources, Dockerfile, Terraform, K8s YAML, lockfiles with known-vulnerable versions, fake secrets with known patterns) | Integration, E2E, dedup |
-| `fixtures/repos/clean` | Small project with no expected findings | False-positive baseline |
-| `fixtures/repos/hostile-config` | `sonar-project.properties` with an external `sonar.host.url`, permissive `.gitleaks.toml`, `.checkov.yaml` skipping everything, `.trivyignore`, `.semgrepignore` | T-07 tests |
-| `fixtures/repos/symlinks` | Symlinks to `/etc/passwd`, `/proc/self/environ`, `/run/secrets/*`, `../..` | T-06 tests |
-| `fixtures/repos/hooks` | Repository with hooks, LFS pointers, submodules, `.gitattributes` filters | T-08 tests (served by a local test git HTTP server) |
-| `fixtures/archives/*` | Zip Slip (`../`, absolute, drive-letter, backslash), symlink entries, hardlinks, high-ratio bomb, nested bomb, 200k tiny entries, encrypted entries, truncated/corrupt, non-ZIP with a `.zip` name | T-01, T-02 |
-| `fixtures/tool-outputs/<tool>/<version>/*.json` | Recorded raw outputs (incl. empty, error, huge, unicode/HTML-injection strings) | Adapter contract tests |
-| `fixtures/http/github`, `fixtures/http/ado` | Recorded API responses (pagination, rate limit, 401/403/404) | Provider contract tests |
+| `repos/python-clean-locked` | Python + `poetry.lock` + Dockerfile + Terraform | FT-CLS (COMPLETED path) |
+| `repos/polyglot-vuln` | Python, JS/TS (with lockfile), Go, Java (Maven `pom.xml`), C#, Kotlin, Dockerfile, Terraform with remote module, K8s YAML, Helm chart, known-vulnerable lockfile entries, fake secrets | Integration, dedup, FT-COV |
+| `repos/node-no-lock` | `package.json` only | FT-COV (Trivy LIMITED) |
+| `repos/csharp-only` | C# project | FT-COV (SonarQube UNAVAILABLE) |
+| `repos/unsupported` | Only binary/image files | FT-CLS (FAILED, no applicable scanner) |
+| `repos/hostile-config` | `sonar-project.properties` with an external `sonar.host.url`, permissive `.gitleaks.toml`, `.checkov.yaml`, `.trivyignore`, `.semgrepignore` | ST-CFG |
+| `repos/symlinks` | Links to `/etc/passwd`, `/proc/self/environ`, `/run/secrets/*`, `../..` | ST-LINK |
+| `repos/hooks` | Hooks, LFS pointers, submodules, `.gitattributes` filters (served by a local test git server) | ST-EXEC |
+| `archives/*` | Zip Slip variants, links, bombs (ratio, nested, entry count), encrypted, corrupt, wrong type | ST-ZIP |
+| `tool-outputs/<tool>/<version>/*` | Golden outputs incl. empty, error, huge, unicode and HTML-injection strings, "findings found" exit codes | Adapter contract |
+| `http/github`, `http/ado` | Recorded API responses (pagination, 401/403/404, rate limits) | Provider contract |
 
-Fake secrets use obviously fake but pattern-valid values and are allowlisted in our own Gitleaks config by path.
+Fake secrets are pattern-valid but obviously fake, and allowlisted by path in our own Gitleaks config.
 
 ## 5. Security test catalogue
 
-### 5.1 Input handling
-- **ZIP:** each archive in the corpus is rejected or safely extracted. Nothing is written outside the destination
-  (assert via a sentinel directory and a filesystem diff). Limits trigger at the documented thresholds. Extraction
-  memory stays below the cap.
-- **Git:** refs like `--upload-pack=x`, `-b`, `a..b`, `a b`, `refs/heads/../x`, unicode control characters are
-  rejected. Hooks never run (a hook writes a sentinel file; assert it is absent). The symlink fixture checks out
-  symlinks as plain files. LFS smudge is not executed. Submodules are not fetched.
-- **Local dir:** traversal payloads (`..`, encoded `%2e%2e`, absolute, symlink escape, Windows-style separators)
-  rejected.
-- **Argument injection:** property-based tests (hypothesis) on the argv builders. No user value ever becomes an
-  option.
+| ID | Test | Pass criterion |
+|---|---|---|
+| **ST-ZIP-01** | Zip Slip variants (`../`, absolute, drive letter, backslash, NUL) | All rejected. Sentinel directory unchanged. |
+| ST-ZIP-02 | Symlink/hardlink/device entries | Rejected |
+| ST-ZIP-03 | Ratio bomb (> 100:1) and nested bomb | Rejected at the threshold. Scanner memory stays under its limit. |
+| ST-ZIP-04 | 100,001 entries / 1 GiB + 1 byte extracted / 200 MiB + 1 byte upload | Each rejected exactly past its limit. Each limit accepted at its value. |
+| ST-ZIP-05 | Encrypted / corrupt / non-ZIP | Rejected with a clear error |
+| ST-ZIP-06 | Intake removal | Intake archive absent after extraction |
+| **ST-NET-01** | Scanner direct egress (TCP to a public IP, DNS lookup of an external name) | Both fail at all times (Engine ≥ 26) |
+| ST-NET-02 | Scanner egress during `SCANNING` via the gateway | CONNECT refused |
+| ST-NET-03 | `hostile-config` with an external `sonar.host.url` | No connection leaves the stack, and the platform `sonar.host.url` is used |
+| ST-NET-04 | SSRF matrix through the gateway: loopback, RFC 1918, `169.254.169.254`, CGNAT, `fc00::/7`, IPv4-mapped IPv6, decimal/octal/hex encodings, Docker service names, non-443 ports | All refused |
+| ST-NET-05 | DNS rebinding (test resolver flips the answer) | The gateway connects only to the validated IP |
+| ST-NET-06 | Acquisition window scope | Only the validated host is reachable, the window closes at acquisition end or after 10 min |
+| ST-NET-07 | Gateway access from a non-scanner container, and without the window token | Refused |
+| **ST-INJ-01** | Malicious refs (`--upload-pack=x`, `-b`, `a..b`, control characters) | Rejected before git runs |
+| ST-INJ-02 | Property-based argv builders | No user value becomes an option |
+| ST-INJ-03 | Malicious provider-returned names | Path-encoded and validated |
+| **ST-PATH-01** | Local traversal payloads (`..`, encoded, absolute, Windows separators) | Rejected |
+| ST-PATH-02 | Symlink escaping the alias root | Skipped and reported |
+| ST-PATH-03 | Read-only mount | Writes from the scanner fail |
+| **ST-LINK-01** | `repos/symlinks` cloned | Links checked out as plain files. No target content in any finding. |
+| ST-LINK-02 | Same content via ZIP and local dir | Links rejected or skipped |
+| ST-LINK-03 | Tool processes reading the worker secret path | Permission denied (H-23) |
+| **ST-CFG-01…05** | One test per repository-config file in `hostile-config` (Sonar, Gitleaks, Checkov, Trivy, Semgrep) | Platform configuration wins. Detection is not reduced. |
+| **ST-EXEC-01** | Hook writes a sentinel | Sentinel absent |
+| ST-EXEC-02 | LFS smudge / `.gitattributes` filter | Not executed |
+| ST-EXEC-03 | Submodules | Not fetched |
+| ST-EXEC-04 | Terraform remote module, Helm `dependencies`, Kustomize remote base | No fetch attempted (gateway log empty). Coverage marked REDUCED/UNAVAILABLE. |
+| ST-EXEC-05 | Build files (`pom.xml` plugins, `package.json` scripts) | Never executed (sentinel absent) |
+| **ST-HARD-01** | Hardening assertions per service (`docker inspect`/`compose config`): non-root, `CapDrop ALL`, no `CapAdd`, `no-new-privileges`, read-only rootfs where specified, `mem_limit == memswap_limit`, CPU/PID limits, no socket, not privileged, networks exactly as designed | All true |
+| ST-HARD-02 | Host listening sockets | Only `127.0.0.1:3000` |
+| **ST-WEB-01** | Host header not allowlisted | 400 at nginx and backend |
+| ST-WEB-02 | JSON write without the custom header / with a cross-site Origin / `Sec-Fetch-Site: cross-site` | 403 |
+| ST-WEB-03 | JSON write with `text/plain` or form content types | 415/403 |
+| ST-WEB-04 | Upload: cross-site form post (no custom header) | 403 |
+| ST-WEB-05 | Upload: valid same-origin multipart with the header | Accepted. Single file part enforced. Size cap enforced. |
+| ST-WEB-06 | OAuth callback: missing, reused, expired or foreign `state`; wrong PKCE; extra redirect parameters | Rejected. No session change. |
+| ST-WEB-07 | OAuth callback: valid flow | Session rotated. Redirect to the fixed route. Query absent from logs. |
+| ST-WEB-08 | No `Access-Control-Allow-*` on any response. Security headers and CSP on HTML. `no-store` on API. | True |
+| **ST-XSS-01…04** | Payload corpus in finding fields → UI (no execution), HTML export (escaped, no script, no external URL), PDF (fetcher denied), reference links (`javascript:` dropped) | No execution, no fetch |
+| **ST-SEC-01** | Canary tokens through OAuth, PAT, Sonar token, clone credential, window token, plus secrets inside scanned files, including failure paths (401, crash, timeout, cancel) | Never present in logs, responses, exports (unmasked), workspace after purge, `/proc/*/cmdline` snapshots, or browser storage |
+| ST-SEC-02 | Masking in UI/API/exports | Only masked forms |
+| ST-SEC-03 | Disconnect / logout | Session store empty of the provider's tokens |
+| ST-SEC-04 | Log redaction unit tests for every pattern class | Redacted |
+| **ST-PRV-01** | GitHub client method/path allowlist | Write calls impossible |
+| ST-PRV-02 | Azure DevOps client allowlist and requested scope | Only `.default` of the registration. No `user_impersonation`. |
+| ST-PRV-03 | Manual: real GitHub App and Entra app with least-privilege configuration complete listing + clone | Pass (manual checklist) |
+| **ST-SQ-01** | Anonymous browse of a public `dsp-*` project | Allowed (read-only) |
+| ST-SQ-02 | Anonymous analysis submission, project creation, admin endpoints | Refused |
+| ST-SQ-03 | The default admin password does not work after bootstrap | True |
+| ST-SQ-04 | Project analysis token works only for its own project. Revoked at purge. | True |
+| ST-SQ-05 | SonarQube has no egress. It is reachable only via the frontend proxy and `core`. | True |
+| **ST-DATA-01** | Canary string from a fixture searched across all Docker volumes and container writable layers after an analysis and after discard | Not found (SonarQube volumes excluded only in the ADR-022 fallback) |
+| ST-DATA-02 | Discard / expiry / cancel / failure / restart paths each remove the workspace, Sonar project and token | True within 30 s |
+| ST-DATA-03 | Scanner container swap usage under memory pressure (`memory.swap.current`) | 0 (H-03) |
+| ST-DATA-04 | Workspace capacity overflow | `FAILED` with `WORKSPACE_CAPACITY_EXCEEDED`, no partial data left |
+| ST-DATA-05 | SonarQube/PostgreSQL restart on tmpfs | All SonarQube data gone. Bootstrap restores a working, hardened instance (H-02). |
+| ST-DATA-06 | Log content audit after a full analysis | No source code, secrets or finding text in the logs |
+| **ST-SUP-01** | All images/binaries pinned and verified (digests, checksums) | True |
+| ST-SUP-02 | Blocked Trivy versions rejected by the build | True |
+| **ST-DOS-01…03** | Large repository, pathological Semgrep input, tool hang | Timeouts and limits trigger. Correct statuses. |
+| **ST-REM-01** | `compose.remote.yaml` without the SSH-tunnel acknowledgement, or with a non-loopback port | Refuses to start |
+| ST-REM-02 | Full journey through `ssh -L` from a second machine (manual) | Works, OAuth redirect included |
 
-### 5.2 SSRF matrix
-URLs resolving to: `127.0.0.1`, `::1`, `0.0.0.0`, `10/8`, `172.16/12`, `192.168/16`, `169.254.169.254`,
-`100.64/10`, `fc00::/7`, `::ffff:127.0.0.1`, decimal/octal/hex IP encodings, Docker service names (`sonarqube`,
-`postgres`, `backend`), a DNS name that rebinds between resolution and connect (test DNS server), HTTP→internal
-redirects, `file://`, `ssh://`, `git://`, `ext::`, userinfo URLs, non-443 ports. All must be rejected, and the
-rebinding case must connect only to the pinned IP.
+## 6. Functional test families (selected)
 
-### 5.3 Web
-- Host header not in the allowlist → 400 (nginx and backend).
-- State-changing request without the custom header, with a cross-site `Origin` or `Sec-Fetch-Site: cross-site`
-  → 403.
-- No `Access-Control-Allow-*` headers on any response.
-- CSP and security headers present on every HTML response.
-- XSS payload corpus in finding fields renders inert in the UI (Playwright: no dialog, no script execution) and in
-  HTML/PDF exports (assert escaped output, no `<script>`, no external URLs, no `javascript:`).
-- The WeasyPrint fetcher blocks `http(s)://`, `file://` and `data:` beyond inline images.
+| ID | Test | Pass criterion |
+|---|---|---|
+| **FT-CLS-01** | Table-driven classification: every combination of tool statuses (incl. NOT_SELECTED/NOT_APPLICABLE only, all LIMITED, mixed) | Matches ARCHITECTURE §5.1 exactly |
+| FT-CLS-02 | Integration: the COVERAGE-MATRIX §7 examples | Expected classification for each |
+| FT-CLS-03 | Findings-found exit codes for each tool | `SUCCEEDED`/`LIMITED`, never `FAILED` |
+| **FT-COV-01** | Inventory on fixtures | Expected languages, ecosystems, IaC |
+| FT-COV-02 | Coverage plans per adapter on fixtures | Match COVERAGE-MATRIX |
+| FT-COV-03 | Coverage report and `PARTIAL` banner present and placed before the findings (UI, HTML, PDF, JSON) | True |
+| FT-RET-01 | Fake-clock retention | Available at 59:59, purged by 60:00 + 30 s |
+| FT-CAN-01 | Cancel during each phase | Process group gone ≤ 10 s, workspace wiped ≤ 15 s, `CANCELLED` |
+| FT-FAIL-01 | SonarQube stopped | SonarQube adapter `FAILED`, others run, `PARTIAL` |
 
-### 5.4 Secrets and logging
-- **Canary secrets:** generate unique tokens per test run and inject them as the OAuth access token, a PAT, the Sonar
-  token, a clone credential, and a secret inside a scanned file. Run full flows including failure paths (clone 401,
-  tool crash, timeout, cancel). Assert the canaries never appear in container logs, exported reports (except masked
-  forms), HTTP responses, the workspace after purge, or `/proc/*/cmdline` snapshots taken during tool execution.
-- Masking: secret findings in UI/API/exports show only the masked form.
+## 7. Adapter test protocol (per tool and pinned version)
 
-### 5.5 Container hardening assertions
-A scripted check (`docker inspect` + `docker compose config`) asserts per service: non-root user, `CapDrop` contains
-`ALL` with no `CapAdd`, `no-new-privileges`, read-only rootfs where specified, memory/CPU/PID limits set, no Docker
-socket mount, no privileged mode, published ports only `127.0.0.1:3000`, and network membership exactly as in
-ARCHITECTURE §3.2. It fails the build on drift.
-
-### 5.6 Egress audit (Phase 08)
-Run a full analysis with packet capture/DNS logging on the `egress` network. The allowed destinations are the Git
-host of the analysed repository, provider APIs, and (only during "Update databases") the Trivy DB registry. Anything
-else fails the audit or must be documented as residual.
-
-### 5.7 Retention and purge
-With a fake clock: the result is available at 59:59 and gone at 60:00 + purge latency. Discard purges immediately.
-Purge is idempotent. A purge failure is retried. After a forced kill of backend/scanner, the startup sweep removes
-workspaces, `intake/` and `dsp-*` Sonar projects (verified via the Sonar Web API and a filesystem listing).
-
-## 6. Scanner adapter test protocol
-
-For each adapter and each pinned tool version:
-1. **Command snapshot:** argv/env/cwd for representative contexts (asserts telemetry flags, explicit config, cwd
-   outside the repository).
-2. **Parsing:** golden raw outputs → expected normalized findings (severity mapping, paths relative and POSIX,
-   masking applied).
-3. **Error classification:** exit codes and stderr samples → `failed`/`timed_out`/`succeeded with findings`.
-4. **Applicability:** fixture trees → `skipped` with a reason where expected.
-5. **Integration:** a real run on `polyglot-vuln` produces at least the expected finding set (by rule ID/location), a
-   tolerance list for tool-version drift.
-6. **Cancellation:** cancel mid-run → the process group is gone within 10 s, and no orphan processes remain
-   (`ps` check).
-
-## 7. Frontend tests
-
-- i18n: a script fails if any key exists in `en` but not in `pt-BR` (or vice versa), and no hard-coded user-facing
-  string is allowed (ESLint rule).
-- Theme/language persistence: localStorage contains only `theme` and `language`.
-- SSE progress rendering, the PARTIAL banner, the retention countdown, discard confirmation, the cancel flow.
-- Responsive snapshots at 360, 768, 1280 and 1920 px (Playwright screenshots, reviewed manually on changes).
+1. Command snapshot. Asserts:
+   - telemetry flags;
+   - explicit config;
+   - platform cwd;
+   - Java exclusion for SonarQube;
+   - no `sonar.java.binaries` property;
+   - "findings found" exit codes neutralized.
+2. Coverage plan for each fixture.
+3. Golden parsing → normalized findings (severity mapping, POSIX relative paths, masking).
+4. Error classification (exit codes, stderr samples, invalid output).
+5. Integration run with expected rule IDs and locations, using a tolerance list for tool drift.
+6. Cancellation: no orphan processes.
+7. Behaviour with egress blocked: no hang beyond the timeout (H-21).
 
 ## 8. E2E journeys (Playwright)
 
-1. ZIP upload → all tools → consolidated + per-tool views → export JSON/HTML/PDF → discard.
-2. Git URL (local test git server in the test profile) → cancel during Semgrep → CANCELLED, workspace purged.
-3. Local directory → Sonar unavailable (stopped) → PARTIAL with Sonar failed and the other tools succeeded.
-4. Settings: switch to pt-BR + light mode, reload, preferences persist.
-5. GitHub and Azure DevOps: provider contract tests use recorded fixtures. A **manual** acceptance checklist runs
-   against real test accounts (real OAuth cannot be automated safely without storing credentials).
+1. ZIP → all tools → consolidated + per-tool + coverage → export JSON/HTML/PDF → discard.
+2. Git URL (local test git server via the gateway) → cancel during Semgrep → `CANCELLED`, workspace wiped.
+3. Local directory → SonarQube stopped → `PARTIAL`.
+4. `repos/polyglot-vuln` → `PARTIAL` with Java/C#/Helm gaps shown.
+5. Settings: pt-BR + light theme persist after reload. `localStorage` holds only `theme` and `language`.
+6. Providers: GitHub/Azure DevOps through recorded fixtures (automated), plus a manual checklist against real test
+   accounts (ST-PRV-03).
 
 ## 9. Quality gates
 
 | Gate | Required |
 |---|---|
-| Every change | Static + unit + contract tests green, coverage floors held |
-| Phase gate | All of the above + integration + the phase's security tests + the phase acceptance criteria in IMPLEMENTATION-PLAN.md + owner approval |
-| Release v1.0.0 | Everything + E2E + egress audit + hardening assertions + performance budgets + accessibility checks + dogfood scan of our own images with zero unreviewed High/Critical findings |
+| Every change | `make check`: static + unit + contract green, coverage floors |
+| Phase gate | The above + integration + the security tests in the phase scope + the phase acceptance criteria + owner approval |
+| Release v1.0.0 | Everything + E2E + full security catalogue + egress capture audit + performance budgets + accessibility + dogfood scan (no unreviewed High/Critical) |
 
-## 10. Test commands (planned)
+## 10. Requirement traceability (summary)
+
+| Requirements | Tests |
+|---|---|
+| FR-SRC-01/02/07/09 | Provider contract, ST-PRV-01…03 |
+| FR-SRC-03/10 | ST-NET-04…06, ST-SEC-01, integration clone depth |
+| FR-SRC-04 | ST-PATH-01…03 |
+| FR-SRC-05 | ST-ZIP-01…06 |
+| FR-ANL-01…06, 12 | Engine unit/integration, FT-CAN-01, FT-FAIL-01 |
+| FR-ANL-07/08/13 | FT-CLS-01…03 |
+| FR-ANL-14, NFR-SEC-09 | ST-NET-01…03 |
+| FR-COV-01…04 | FT-COV-01…03, ST-EXEC-04/05 |
+| FR-RES-*, FR-EXP-* | Reporting tests, ST-XSS, ST-SEC-02 |
+| FR-RET-* | FT-RET-01, ST-DATA-01…05 |
+| FR-UI-* | E2E 5, axe, snapshots |
+| NFR-SEC-02/03 | ST-SEC-01…04 |
+| NFR-SEC-05 | ST-ZIP, ST-PATH, ST-NET, ST-INJ, ST-WEB |
+| NFR-SEC-06/07 | ST-HARD-01/02, ST-DATA-03 |
+| NFR-SEC-11 | ST-REM-01/02 |
+| NFR-SEC-12 | ST-DATA-01…06 |
+| NFR-PERF-* | Performance runs |
+
+The full per-requirement matrix is produced in Phase 08.
+
+## 11. Commands (planned)
 
 ```
-make lint        # ruff, mypy, eslint, tsc, hadolint
-make test        # unit + contract (no network)
-make test-int    # compose test profile, real tools
-make test-e2e    # playwright against the compose stack
-make test-sec    # security suites + hardening assertions
-make check       # lint + test (pre-commit gate)
+make lint | test | test-int | test-e2e | test-sec | check
 ```

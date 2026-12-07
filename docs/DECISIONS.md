@@ -1,236 +1,333 @@
 # Architecture Decision Records
 
-> Format: lightweight ADR. Status values: **Approved** (given by the project owner), **Proposed** (needs
-> approval at the Phase 00 gate), **Superseded**. Changing an *Approved* decision requires a new ADR with a
-> justification.
+> Status values: **Approved** (by the owner), **Proposed** (needs approval, listed in the final review §7),
+> **Proposed — contingent** (only applies if a hypothesis fails), **Superseded**. Changing an Approved decision
+> requires a new ADR with a justification.
+> Last revision: 2026-12-07 (Phase 00 final review).
 
 | ID | Title | Status |
 |---|---|---|
 | ADR-001 | Docker Compose with five containers | Approved |
-| ADR-002 | No application database; in-memory state; single Uvicorn worker | Approved (constraint) / Proposed (details) |
-| ADR-003 | Backend ↔ scanner communication without the Docker socket | Proposed |
-| ADR-004 | Source acquisition happens in the scanner container | Proposed |
-| ADR-005 | Adapter interfaces for scanners and source providers | Approved (principle) / Proposed (contract) |
-| ADR-006 | Normalized finding model and fingerprint deduplication | Proposed |
-| ADR-007 | Ephemeral SonarQube project per analysis | Proposed |
-| ADR-008 | Native SonarQube UI access | Proposed — **needs owner decision** |
-| ADR-009 | GitHub authentication via a GitHub App | Proposed |
-| ADR-010 | Azure DevOps authentication via Microsoft Entra ID | Approved (Entra) / Proposed (details) |
-| ADR-011 | Report rendering: Jinja2 HTML, WeasyPrint PDF, versioned JSON | Proposed |
-| ADR-012 | Frontend container as the single entry point and reverse proxy | Proposed |
-| ADR-013 | Offline-first rules and vulnerability databases | Proposed |
-| ADR-014 | Version pinning and controlled updates | Approved (principle) / Proposed (procedure) |
-| ADR-015 | Remote deployment and access-control layer | Approved (principle) / Proposed (options) |
-| ADR-016 | Container runtime and Docker Desktop licensing | Proposed |
-| ADR-017 | Retention via in-memory TTL plus a startup reconciliation sweep | Proposed |
-| ADR-018 | Tools never load repository-controlled configuration | Proposed |
-| ADR-019 | Gitleaks maintenance status and future replacement path | Proposed |
-| ADR-020 | Backend tooling and frontend libraries | Proposed |
+| ADR-002 | No application database; in-memory state; single Uvicorn worker | Approved |
+| ADR-003 | Backend ↔ scanner communication over an internal HTTP API (no Docker socket) | Approved (architecture review) |
+| ADR-004 | Untrusted content handled only in the scanner | Approved (architecture review) |
+| ADR-005 | Adapter interfaces for scanners and providers | Approved |
+| ADR-006 | Normalized finding model and deduplication | Approved |
+| ADR-007 | Ephemeral, public-within-instance SonarQube project per analysis | **Updated** — Approved via Q-01 |
+| ADR-008 | Native SonarQube UI: anonymous read-only access inside the trust boundary | **Updated** — Approved (Q-01), validated against docs |
+| ADR-009 | GitHub via a GitHub App (web flow + PKCE) | **Updated** — Approved (architecture review) |
+| ADR-010 | Azure DevOps via Microsoft Entra ID, least privilege | **Updated** — Approved (architecture review) |
+| ADR-011 | Reports: Jinja2 HTML, WeasyPrint PDF, versioned JSON | Approved |
+| ADR-012 | Frontend as the single entry point and reverse proxy | Approved. **Contingency proposed** for H-01 |
+| ADR-013 | Offline-first rules and databases | **Updated** — Approved |
+| ADR-014 | Version pinning and controlled updates | Approved |
+| ADR-015 | Remote access through an SSH tunnel | **Updated** — Approved (Q-04) |
+| ADR-016 | Container runtime and Docker Desktop licensing | **Updated** — Approved |
+| ADR-017 | Retention: in-memory TTL plus startup sweep | **Updated** — Approved |
+| ADR-018 | Tools never load repository-controlled configuration | Approved |
+| ADR-019 | Gitleaks maintenance status | Approved |
+| ADR-020 | Tooling and libraries | Approved |
+| ADR-021 | **Scanner network isolation and backend egress gateway** | **NEW — Proposed (needs approval)** |
+| ADR-022 | **tmpfs storage for untrusted data; ephemeral SonarQube storage** | **NEW — Proposed (needs approval of sizing)** |
+| ADR-023 | **Analysis classification and coverage model** | **NEW — Approved** (definitions given by the owner) |
+| ADR-024 | **Request-type and CSRF policy (JSON, upload, OAuth callbacks)** | **NEW — Approved** (correction 1.5) |
 
 ---
 
 ## ADR-001 — Docker Compose with five containers
-**Status:** Approved.
-**Decision:** `frontend`, `backend`, `scanner`, `sonarqube`, `postgres`, orchestrated by Docker Compose.
-**Consequences:** No orchestrator, broker or cache. Portable to any Docker host. Horizontal scaling is out of scope.
+**Decision:** `frontend`, `backend`, `scanner`, `sonarqube`, `postgres`, orchestrated by Docker Compose. No other
+runtime container.
 
 ## ADR-002 — No application database; in-memory state
-**Status:** Constraint approved. Details proposed.
-**Context:** The backend must not have its own database (SQLite and Redis are explicitly excluded).
-**Decision:**
-- Sessions, provider tokens, analysis state and normalized results live in backend process memory.
-- Uvicorn runs with **exactly one worker process**. Several workers would split the state.
-- Large raw tool outputs stay on the scanner's ephemeral workspace volume, never in a database.
-**Consequences:** A restart loses everything (consistent with "no permanent history"). Memory caps the result
-size. A finding limit per analysis (default 50,000) protects the backend. No horizontal scaling.
+**Decision:** Sessions, tokens, analysis state and normalized results live in backend memory. Uvicorn runs with
+**one worker**. A finding cap (default 50,000) protects memory. A restart loses everything, by design.
 
-## ADR-003 — Backend ↔ scanner communication without the Docker socket
-**Context:** The backend must trigger scans in another container, and the Docker socket is forbidden.
-**Options:** (a) `docker exec` through the socket: forbidden. (b) Shared-volume job files with polling: fragile.
-(c) A small internal HTTP API in the scanner. (d) A message broker: excluded (no Redis/Celery).
-**Decision:** (c). The scanner runs a long-lived worker process exposing an internal HTTP API on the `core`
-network only (`/jobs`, `/jobs/{id}`, `/jobs/{id}/cancel`, `/jobs/{id}/results`, `/purge`, `/health`). Requests are
-authenticated with a shared random secret (Compose secret) to block lateral calls if another container is
-compromised.
-**Consequences:** Simple and testable. The scanner is a service, not a one-shot container, so isolation between
-analyses comes from per-job workspaces, process groups and wiping, not from fresh containers. A fresh container per
-analysis would need the Docker socket or an orchestrator, so it is explicitly rejected for the MVP.
+## ADR-003 — Backend ↔ scanner internal HTTP API
+**Decision:** The scanner runs a long-lived worker exposing an HTTP API on the `core` network only, authenticated with a
+shared random secret (Compose secret). Endpoints: `POST /jobs`, `PUT /jobs/{id}/intake`, `GET /jobs/{id}`,
+`POST /jobs/{id}/cancel`, `GET /jobs/{id}/results`, `POST /jobs/{id}/purge`, `POST /purge-all`, `GET /health`.
+**Rejected:** Docker socket (forbidden). Shared-volume job files (fragile; tmpfs cannot be shared). Message broker
+(excluded).
 
-## ADR-004 — Source acquisition in the scanner container
-**Context:** Cloning, unzipping and copying untrusted content is the riskiest code path.
-**Decision:** The backend handles provider **APIs** (listing orgs/repos/branches) and the OAuth flows. The scanner
-performs every **content** operation (git clone, ZIP extraction, local-directory snapshot). ZIP uploads are streamed
-by the backend to `workspaces/intake/` without parsing and extracted only by the scanner. For private repositories,
-the backend passes a one-shot credential in the job request. The scanner uses it through a `GIT_ASKPASS` helper
-reading from an in-memory pipe, never via URL, argv or files, and drops it right after the clone.
-**Consequences:** Parser bugs in git/zip cannot reach the long-lived token store. The scanner briefly holds a token
-(seconds). That residual risk is accepted.
+## ADR-004 — Untrusted content only in the scanner
+**Decision:** The backend handles provider APIs and OAuth. The scanner performs every content operation (clone,
+ZIP extraction, local copy, tool runs). The backend streams ZIP uploads to the scanner without parsing them. Temporary
+credentials (OAuth token for the clone, Git URL credential) travel in the job request body. They are supplied to git
+through a `GIT_ASKPASS` helper reading from an in-memory pipe, never through a URL, argv, file or tool environment, and
+are discarded once acquisition ends.
 
 ## ADR-005 — Adapter interfaces
-**Decision:** `ScannerAdapter` and `SourceProvider` protocols as in ARCHITECTURE.md §4.3–4.4, plus an `Executor`
-abstraction (`SequentialExecutor` now, `ParallelExecutor` later). Adapters declare metadata (categories,
-applicability, version) that the UI renders generically.
-**Consequences:** A new tool means a new adapter, its parser tests and its image layer. Core, API and UI need no
-change.
+**Decision:** `ScannerAdapter`, `SourceProvider` and `Executor` protocols (ARCHITECTURE §4.3–4.4). Adapters also
+declare `applicability()` and `coverage_plan()` (ADR-023).
 
-## ADR-006 — Normalized model and deduplication
-**Decision:** SARIF-inspired internal schema (ARCHITECTURE.md §6). Two-pass dedup: an exact fingerprint pass, then
-correlation on the same location plus a shared CWE/CVE/secret type. Native JSON outputs are parsed per tool (richer
-than SARIF for some tools). A SARIF *export* is a possible later addition.
-**Consequences:** Dedup is heuristic. Both the consolidated and the raw per-tool views are kept so nothing is hidden.
+## ADR-006 — Normalized model and dedup
+**Decision:** SARIF-inspired internal schema. Native JSON parsed per tool. Two-pass dedup (exact fingerprint, then
+location + CWE/CVE/secret-type correlation). Both consolidated and per-tool views are kept.
 
-## ADR-007 — Ephemeral SonarQube project per analysis
-**Context:** Community Build analyses one branch per project, and data must not persist.
-**Decision:** Each analysis creates `dsp-<analysisId>` (provisioned via Web API, private visibility), analyses the
-selected branch as its main branch, reads issues/hotspots/measures, and deletes the project on discard or expiry
-(`api/projects/delete`). The startup sweep deletes any remaining `dsp-*` project.
-**Consequences:** No branch comparison or new-code period across analyses (consistent with "no history").
+## ADR-007 — Ephemeral SonarQube project per analysis *(updated)*
+**Context:** Community Build has no branch analysis. Q-01 requires anonymous read-only viewing, which Community
+Build only allows for **public** projects (§ADR-008).
+**Decision:** For each analysis the backend creates `dsp-<analysisId>` with visibility **public** and generates a
+**project analysis token** scoped to that project. The scanner analyses the selected branch as the project's main
+branch. The backend fetches issues, hotspots and measures, then on purge revokes the token and deletes the project.
+The startup sweep deletes every `dsp-*` project and platform token. Exact Web API endpoints are validated against the
+pinned version (H-09).
+**Change from previous version:** visibility was "private". It is now "public", meaning visible to anyone who can reach
+this instance, which is only possible inside the trust boundary. The token was a global analysis token; it is now a
+per-project token.
 
-## ADR-008 — Native SonarQube UI access *(owner decision needed)*
-**Context:** The platform has no login, but SonarQube's UI requires authentication by default. Forced
-authentication is recommended when an instance is publicly reachable.
-**Options:**
-1. **Anonymous browse:** `sonar.forceAuthentication=false`. Grant *Browse* and *See Source Code* to `Anyone` only on
-   `dsp-*` projects through a permission template. Keep *Execute Analysis* and all admin rights away from `Anyone`.
-   Reachable only through `127.0.0.1:3000/sonarqube` (or behind the remote access layer).
-2. **Generated viewer account:** keep forced authentication. The backend creates a random read-only user at startup
-   and shows its credentials in the UI on demand.
-3. **No native UI link:** show only the platform's own view of Sonar results.
-**Recommendation:** Option 1 for local use. It matches the platform's own trust model: whoever reaches the UI is
-already trusted. For remote deployments the access layer (ADR-015) is mandatory anyway. Option 2 is the fallback if
-the owner prefers defence in depth.
-**Note:** SonarQube's source viewer shows **unmasked** code, including any secret in the scanned files. This is a
-documented limitation (SECURITY.md §8).
-
-## ADR-009 — GitHub authentication via a GitHub App
-**Context:** OAuth Apps have no read-only scope for private repositories (`repo` grants read/write). Read-only access
-is required.
-**Decision:** The operator registers a **GitHub App** with repository permissions `Contents: read` and
-`Metadata: read` and no other permissions, webhooks disabled. Users authorize it through the **web application flow**
-with `state` and PKCE. The callback is `http://127.0.0.1:3000/api/providers/github/callback`. The user access token
-is limited to the intersection of app and user permissions, expires after 8 h by default, and is kept only in
-memory together with its refresh token. Repository listing uses the installations the user can access (the app must
-be installed on the target org/account).
-**Fallback:** a fine-grained PAT (read-only contents) pasted by the user, memory only.
-**Rejected:** OAuth App (`repo` scope is read/write). Device flow (unnecessary for a browser app; kept as an option
-for remote deployments without a stable callback URL).
-**Consequences:** A one-time registration step per deployment, documented in the runbook. Org owners may need to
-approve the app installation.
-
-## ADR-010 — Azure DevOps authentication via Microsoft Entra ID
-**Context:** Azure DevOps OAuth (legacy) has accepted no new app registrations since April 2025 and is scheduled for
-removal in 2026. Microsoft recommends Entra ID OAuth.
-**Decision:** The operator creates an **Entra ID app registration** (confidential web client) with the delegated
-Azure DevOps permission for **Code (read)**. The request scope uses the resource-prefixed form
-(`499b84ac-1321-427f-aa17-267ca6975798/vso.code`). The flow is authorization code + PKCE via MSAL Python. The token
-cache is in memory and never serialized. The git clone uses `Authorization: Bearer` supplied via `GIT_ASKPASS` or
-in-memory `http.extraHeader` configuration passed through environment variables (`GIT_CONFIG_COUNT`), never argv.
-**Redirect URI:** Entra allows `http` only for loopback. `http://localhost:3000/...` can be registered in the portal.
-`http://127.0.0.1:3000/...` (preferred, matching the UI origin so the session cookie is sent) may need to be added
-through the app manifest. **Verify in Phase 04.** Remote deployments require `https`.
-**Known limitations:**
-- Entra OAuth apps do not natively support **Microsoft Account (MSA)**-backed Azure DevOps organizations. These
-  users need the PAT fallback.
-- Tenants may require **admin consent** or Conditional Access compliance.
-- The ADO organization policy "Third-party application access via OAuth" applies to legacy ADO OAuth apps, not to
-  Entra apps (per Microsoft docs). Org policies restricting PAT creation may block the fallback.
-- The exact scope string (`vso.code` vs alternatives) is to be confirmed against the current scope reference in
-  Phase 04.
-
-## ADR-011 — Report rendering
-**Decision:** JSON export uses the platform's own schema (`schemaVersion`), published as JSON Schema. HTML uses
-Jinja2 templates with autoescape, inline CSS, no JavaScript and a restrictive CSP `<meta>`. PDF is rendered by
-**WeasyPrint** from the same HTML, with a custom `url_fetcher` that **rejects every fetch** (prevents SSRF and local
-file reads through report content).
-**Alternative kept:** browser "Print to PDF" with print CSS, which needs no server dependency. It is the fallback if
-WeasyPrint's image size or system libraries become a problem.
-
-## ADR-012 — Frontend container as the single entry point
-**Decision:** `nginx-unprivileged` serves the built SPA and reverse-proxies `/api` → backend and `/sonarqube` →
-SonarQube (`sonar.web.context=/sonarqube`). Only this container publishes a port: `127.0.0.1:3000`. Security headers
-are set here. SSE needs `proxy_buffering off` on the events route.
-**Consequences:** One origin for UI, API and SonarQube, which simplifies cookies, CSP, the remote access layer and
-OAuth redirect URIs.
-
-## ADR-013 — Offline-first rules and databases
+## ADR-008 — Native SonarQube UI access *(updated; Q-01 approved and validated)*
 **Decision:**
-- Semgrep rules: vendored from a pinned commit of `semgrep/semgrep-rules` at image build time. Run with
-  `--metrics off`. No registry fetch at scan time.
-- Gitleaks: built-in default config plus a platform config file. No network.
-- Checkov: built-in policies, no API key, `--download-external-modules false`.
-- Trivy: vulnerability DB and Java DB stored in `tool_cache`, refreshed only by an explicit **"Update databases"**
-  maintenance action (CLI/compose command, optionally a UI action), then scans run with
-  `--skip-db-update --skip-java-db-update --offline-scan`. The UI shows the DB age and warns when it is older than
-  7 days.
-- SonarQube: analyzers ship with the image. Marketplace/update center disabled. No egress.
-**Consequences:** Deterministic, private scans. Vulnerability data freshness is the operator's responsibility, and
-the UI makes it visible.
+- `sonar.forceAuthentication=false`. Projects `dsp-*` are public. Anonymous users can browse them and see their source
+  code **[Confirmed]**.
+- **[Confirmed]** Since Community Build 26.10 the "Anyone" group no longer exists. Execute Analysis cannot be granted to
+  anonymous users, so anonymous users cannot run analyses. Administration needs the admin account, which only the
+  backend holds.
+- Default project visibility is set to private for anything not created by the platform (defence in depth). The
+  instance only ever contains the current `dsp-*` project.
+- The anonymously reachable Web API endpoints listed in the Community Build docs (instance metadata such as
+  `api/users/search`, `api/plugins/installed`, `api/qualityprofiles/backup`, `api/system/status`) are accepted because
+  SonarQube is reachable only through the frontend proxy on loopback, through the SSH tunnel, or from the scanner on
+  `core`.
+- SonarQube's own UI shows source code **unmasked** (residual risk RR-2). The platform UI warns about this next to the
+  link.
+**Validation still required:** H-09 (create a public project and generate/revoke a project token via the API on the
+pinned version), and an anonymous-access test matrix in Phase 03.
+**Alternative if the owner rejects anonymous access later:** keep forced authentication, and have the backend create a
+random read-only user per startup whose credentials are shown on demand.
+
+## ADR-009 — GitHub via a GitHub App *(updated)*
+**Decision:** The operator registers a GitHub App with repository permissions **Contents: read** and **Metadata:
+read** only. Webhooks are disabled. User-to-server tokens use the **web application flow with `state` and PKCE S256**
+**[Confirmed: supported, "strongly recommended"]**. The callback URL is registered exactly as
+`http://127.0.0.1:3000/api/providers/github/callback` (up to 10 callback URLs allowed, exact match **[Confirmed]**). That
+GitHub accepts an `http` loopback callback for GitHub Apps is **[H-13]**.
+- Token permissions are the intersection of app and user **[Confirmed]**. Access token 8 h, refresh token 6 months,
+  rotation on refresh **[Confirmed]**. Both are kept in memory only.
+- Listing: `GET /user/installations` → `GET /user/installations/{id}/repositories` → branches (Contents read). The app
+  must be installed on the target account/org.
+- Clone: HTTPS with username `x-access-token` and the token as password, supplied via `GIT_ASKPASS` **[Confirmed for
+  app tokens; user tokens shown on the same page]**.
+- **Fallback:** fine-grained PAT with `Contents: read`. Organization owners may require approval (default) or block
+  fine-grained PATs **[Confirmed]**.
+**Rejected:** OAuth App (no read-only scope for private repositories).
+
+## ADR-010 — Azure DevOps via Microsoft Entra ID *(updated)*
+**Decision:**
+- Entra app registration, **Web** platform (confidential client), authorization code + PKCE via MSAL Python, in-memory
+  cache only.
+- Delegated Azure DevOps permissions configured on the registration: **`vso.profile`** and **`vso.code`** only.
+  **[Confirmed per REST scope sections]:**
+  - `vso.profile`: Accounts – List, Profiles – Get, Projects – List.
+  - `vso.code`: Repositories – List, Refs – List (code read).
+  - `vso.project` is not needed. `user_impersonation` is forbidden (full access).
+- Token request scope: `499b84ac-1321-427f-aa17-267ca6975798/.default`. The docs recommend `.default` for "all scopes the
+  app is permissioned for", so least privilege is enforced by the registration. Whether the issued token carries only
+  those scopes is **[H-12]**.
+- Redirect URI `http://127.0.0.1:3000/api/providers/azure-devops/callback` must be added by editing the **app
+  manifest** (`replyUrlsWithType`): the portal text box refuses http loopback IP URIs **[Confirmed]**. IPv6 `[::1]` is
+  unsupported **[Confirmed]**.
+- Git clone with an Entra access token as a bearer header (`http.extraHeader` supplied via `GIT_CONFIG_*` environment
+  variables of the git process only) is **[H-11]**. If it fails, Entra is used for browsing only and the clone falls
+  back to a PAT.
+**Limitations [Confirmed]:**
+- Microsoft accounts (MSA) are not natively supported for the Azure DevOps resource; those users must use a PAT.
+- Entra OAuth works for Azure DevOps Services only, not Server.
+- Conditional Access and MFA apply. Tenant admin consent may be required by tenant policy.
+**Unclear in the docs (H-14):** whether the "Third-party application access via OAuth" organization policy affects
+Entra apps.
+**Fallback:** a PAT with **Code (Read)**, memory only. Organizations may restrict PAT creation (to verify, H-14).
+**Rejected:** legacy Azure DevOps OAuth (no new registrations since April 2025, full deprecation in 2026
+**[Confirmed]**).
+
+## ADR-011 — Reports
+**Decision:** JSON with `schemaVersion` and a published JSON Schema. HTML from Jinja2 (autoescape, inline CSS, no JS,
+CSP meta). PDF via WeasyPrint with a deny-all `url_fetcher`. Every report includes the classification, per-tool
+statuses, the coverage report and the limitations. Fallback for PDF: browser print CSS.
+
+## ADR-012 — Frontend as the single entry point *(contingency added)*
+**Decision:** `nginx-unprivileged` serves the SPA and proxies `/api` → backend and `/sonarqube` → SonarQube. Only
+`127.0.0.1:3000` is published.
+**H-01:** sub-path hosting relies on `sonar.web.context=/sonarqube`, which the Community Build docs consulted do not
+describe.
+**Contingency (Proposed — contingent, needs approval only if H-01 fails):** publish SonarQube's UI through the same
+frontend nginx on a **second loopback port `127.0.0.1:3001`** (root context), and still tunnel it over SSH remotely.
+Rejected alternative: HTML rewriting (`sub_filter`), which is fragile.
+
+## ADR-013 — Offline-first rules and databases *(updated)*
+**Decision:**
+- Semgrep rules vendored at image build (pinned commit), run with `--metrics off`.
+- Gitleaks and Checkov use built-in rules plus platform config. Checkov has no API key, external modules disabled, and
+  no helm/kustomize binaries.
+- Trivy DB and Java DB live in `tool_cache`. They are refreshed only by the **maintenance action "Update vulnerability
+  databases"**: it runs only when no analysis is active, through a gateway window limited to Trivy's documented
+  registries (ADR-021). Scans always run with `--skip-db-update --skip-java-db-update --offline-scan`. The UI shows the
+  DB age and warns after 7 days.
+- Fallback if Trivy does not honour the proxy (H-06): refresh the DB at scanner image build time, so an update means a
+  rebuild.
+- Telemetry flags are set on every tool, but isolation comes from ADR-021.
 
 ## ADR-014 — Version pinning and controlled updates
 **Decision:**
-- Base images referenced as `name:tag@sha256:digest`.
-- Tool binaries downloaded at build time with **SHA-256 verification** against vendor checksums, plus signature
-  verification where offered (cosign/sigstore for Trivy).
-- Python dependencies locked with hashes (`uv lock` / `--require-hashes`). npm dependencies locked (`package-lock.json`,
-  `npm ci`, `ignore-scripts=true` where possible).
-- A `versions.lock` / `VERSIONS.md` manifest lists every pinned component.
-- Update procedure: read the changelog and advisories → bump in a branch → rebuild → run the full test suite including
-  golden-file adapter tests → manual smoke test → approve.
-- Never use `latest`. **Trivy 0.69.4, 0.69.5 and 0.69.6** are blocked (March 2026 compromise).
-**Consequences:** Manual but auditable updates. An automated update *proposal* tool (e.g. Renovate) can be added
-later without auto-merge.
+- Images referenced as `name:tag@sha256:digest`. Tool binaries verified by SHA-256, plus signatures where offered.
+- Python deps hash-locked (`uv`). npm via `npm ci` with lockfile.
+- Every pin recorded in `VERSIONS.md`. Updates are a manual reviewed procedure.
+- Never use `latest`. Trivy 0.69.4–0.69.6 blocked.
 
-## ADR-015 — Remote deployment and access-control layer
-**Decision (principle):** Every non-local deployment keeps the platform bound to loopback inside the host and places
-an access-control layer in front. The application itself still has no login.
-**Options (to choose in Phase 07):**
-1. **SSH local port forwarding**: zero exposed ports, no extra software, free. *Recommended for v1.0.*
-2. **WireGuard** VPN on the host: free, needs client setup.
-3. **TLS reverse proxy with an identity-aware gate** (e.g. Caddy/nginx + oauth2-proxy with Entra ID/GitHub, or a
-   cloud identity proxy). Adds components outside the five-container stack, so it is deployed as a separate host
-   service, not part of the app Compose file.
-**Azure:** a Linux VM running Docker Engine plus the Compose file, NSG closed except SSH (or VPN). Managed container
-platforms are not targeted because SonarQube needs host `sysctl` settings.
-**Excluded by constraint:** Tailscale.
+## ADR-015 — Remote access through an SSH tunnel *(updated; Q-04 approved)*
+**Decision:**
+- Remote hosts (VPS, Azure Linux VM) run the same Compose stack bound to `127.0.0.1:3000`. Users connect with
+  `ssh -N -L 3000:127.0.0.1:3000 user@host`. The host firewall/NSG allows inbound SSH only (key-based auth, no
+  passwords; Azure Bastion optional).
+- The browser origin stays `http://127.0.0.1:3000`, so the Host allowlist, cookies and the OAuth redirect URIs
+  (ADR-009/010) work unchanged. No TLS certificate is needed (the tunnel encrypts).
+- `compose.remote.yaml` refuses to start unless `DSP_REMOTE_ACCESS=ssh-tunnel` is acknowledged and no service publishes
+  a non-loopback port.
+**Limitation:** single-user trust model. Everyone who can open the tunnel has full use of the platform (RR-5).
+**Future options (new ADR needed):** WireGuard, or an identity-aware reverse proxy.
 
-## ADR-016 — Container runtime and Docker Desktop licensing
-**Decision:** Supported runtimes are Docker Engine + Compose v2 on Linux (VPS/Azure, WSL2) and Docker Desktop
-**within its free-use terms** (< 250 employees and < USD 10M revenue, or personal/education). Organizations above the
-threshold use Docker Engine inside WSL2 or a free alternative. Docker Desktop is never a hard dependency.
-**Note:** On Docker Desktop/WSL2, `vm.max_map_count` must be set in the WSL VM, persisted via `.wslconfig` /
-`sysctl.d`. Documented in the runbook.
+## ADR-016 — Container runtime *(updated)*
+**Decision:** Docker Engine ≥ 26.0 + Compose v2 (Linux, or a WSL2 distro), or Docker Desktop **within its free-use
+terms** (< 250 employees and < USD 10M revenue, or personal/education). Docker Desktop is never mandatory.
+**Windows notes:**
+- Set the WSL2 `memory` to ≥ 10 GiB.
+- WSL swap defaults to 25 % of RAM **[Confirmed]**. Containers are denied swap by `memswap_limit` (H-03). `swap=0` is
+  recommended for privacy.
+- The `vm.max_map_count` persistence method is H-07.
 
-## ADR-017 — Retention via in-memory TTL plus startup sweep
-**Decision:** On reaching a terminal state, the backend schedules a purge at `completed_at + 60 min` (asyncio task,
-monotonic clock). Discard triggers the same purge immediately. Purge is **idempotent** and ordered: mark
-`PURGING` → block exports → delete the SonarQube project → scanner `/purge` (workspace) → drop the result from
-memory. Failures are retried with backoff and caught by the next startup sweep. The startup sweep wipes all
-workspaces, `intake/` and all `dsp-*` SonarQube projects.
-**Consequences:** No result survives a restart. The 60-minute guarantee holds while the process lives, and the sweep
-covers crashes.
+## ADR-017 — Retention *(updated)*
+**Decision:** At the terminal state, schedule a purge at `terminal_at + 60 min` (monotonic clock). Discard purges
+immediately. **Cancellation and failure wipe the workspace immediately**, while normalized results stay viewable until
+retention ends. Purge order and the startup sweep are as in ARCHITECTURE §5.5. Idempotent, with retries.
 
-## ADR-018 — Tools never load repository-controlled configuration
-**Context:** Many tools read config from the scanned directory or the current working directory
-(`sonar-project.properties`, `.gitleaks.toml`, `.checkov.yaml`, `trivy.yaml`, `.trivyignore`, `.semgrepignore`).
-A hostile repository could disable detection or redirect `sonar.host.url` together with the token to an external
-host.
-**Decision:** Run every tool with `cwd` set to a platform-owned directory, pass explicit platform config files and
-override critical properties on the command line (`sonar.host.url`, `sonar.projectKey`, `project.settings`). Inline
-suppressions are reported, not silently honored (`FR-RES-08`; Semgrep `--disable-nosem` is configurable).
-`.semgrepignore`/`.gitignore` exclusions are replaced by a platform exclusion list (vendor, `node_modules`, build
-output).
+## ADR-018 — No repository-controlled tool configuration
+**Decision:** Tools run with a platform-owned `cwd`. They get explicit config files and CLI overrides for critical
+properties (`sonar.host.url`, `sonar.projectKey`, `project.settings`). Inline suppressions are reported. Platform
+exclusion lists replace `.semgrepignore`/`.gitignore`. Network isolation (ADR-021) adds a second barrier against
+exfiltration via `sonar.host.url`.
 
 ## ADR-019 — Gitleaks maintenance status
-**Context:** In 2026 the Gitleaks author declared it feature-complete with security patches only, and launched
-*Betterleaks* as a drop-in successor.
-**Decision:** Keep **Gitleaks** for v1.0 (approved toolset, stable, MIT). Track the decision. In Phase 03, record a
-short comparison. Any switch to Betterleaks would be a new ADR, and the adapter interface makes it a contained change.
+**Decision:** Keep Gitleaks for v1.0. Compare with Betterleaks in Phase 03. Any switch needs a new ADR.
 
 ## ADR-020 — Tooling and libraries
-**Backend:** Python 3.13, FastAPI, Pydantic v2, Uvicorn (1 worker), HTTPX, MSAL, Jinja2, WeasyPrint, `uv` for
-locking, Ruff (lint/format), mypy, pytest (+ pytest-asyncio, hypothesis).
-**Frontend:** Node 24 LTS (build only), Vite, React, TypeScript strict, Tailwind CSS, shadcn/ui, TanStack Query,
-React Router, react-i18next, Zod, Vitest, Testing Library, Playwright, ESLint, Prettier.
-**Scanner:** Python 3.13 worker (same toolchain), git (pinned, hardened config), the five tools and SonarScanner CLI
-with its bundled JRE.
-**Consequences:** The repository is a monorepo: `frontend/`, `backend/`, `scanner/`, `deploy/`, `docs/`.
+**Backend/scanner:** Python 3.13, FastAPI, Pydantic v2, Uvicorn (1 worker), HTTPX, MSAL, Jinja2, WeasyPrint, uv, Ruff,
+mypy, pytest, hypothesis. The egress gateway uses only the Python standard library (`asyncio`). It adds no new
+dependency.
+**Frontend:** Node 24 LTS (build only), Vite, React, TypeScript strict, Tailwind CSS, shadcn/ui, TanStack Query, React
+Router, react-i18next, Zod, Vitest, Testing Library, Playwright, ESLint, Prettier.
+
+---
+
+## ADR-021 — Scanner network isolation and backend egress gateway *(NEW — Proposed, needs approval)*
+
+**Context:** The scanner processes hostile content and must not have unrestricted internet access during analyses
+(correction 1.2). It still needs outbound HTTPS for (a) cloning remote repositories and (b) controlled vulnerability-DB
+updates. It must keep talking to SonarQube. The constraints exclude new containers, the Docker socket and privileged
+containers.
+
+**Options evaluated:**
+
+| # | Option | Verdict |
+|---|---|---|
+| 1 | Scanner on a non-internal network + telemetry flags + application SSRF checks | **Rejected**: not isolation. A compromised tool or a missed flag has full internet access. |
+| 2 | Firewall (iptables/nftables) inside the scanner | **Rejected**: needs `NET_ADMIN`, a root process and capability management in a container that runs hostile input. |
+| 3 | Attach/detach the scanner's egress network per phase | **Rejected**: needs the Docker socket. |
+| 4 | Move acquisition (clone) into the backend; scanner fully offline | **Rejected**: puts git packfile parsing of hostile repositories into the process holding all user tokens (contradicts ADR-004). |
+| 5 | Dedicated egress-proxy container (Squid/Smokescreen) | **Rejected for v1.0**: adds a sixth container. |
+| 6 | **Scanner only on internal networks + HTTP CONNECT egress gateway inside the backend process, default deny, time-boxed per-purpose windows** | **Chosen** |
+
+**Decision:**
+- The scanner joins only `core` (internal). With Docker Engine ≥ 26.0 it has no route out and no external DNS
+  **[Confirmed]**.
+- The backend runs an asyncio CONNECT proxy listening on `backend:3128`, reachable on `core` only, accepting
+  connections only from the scanner (source-address check plus a per-window token in `Proxy-Authorization`).
+- Policy: **default deny**. A window is opened by the backend's own state machine, never by the scanner:
+  - **Acquisition window:** one `host:443`, the one validated for the current analysis, for ≤ 10 min or until the
+    scanner reports acquisition done.
+  - **Maintenance window:** Trivy's documented registries only, for ≤ 15 min, when no analysis is active.
+  - During `SCANNING`/`FINALIZING` no window can be open (enforced invariant, tested).
+- The gateway resolves DNS itself. It rejects non-public addresses (SECURITY §5.5) and connects to the validated IP
+  (built-in pinning, defeats DNS rebinding). Only port 443 is allowed. There is no TLS interception. Byte and duration
+  caps apply per tunnel. It logs host, port, decision and byte counts only.
+- Clients: git `http.proxy` **[H-05]**, Trivy `HTTPS_PROXY` **[H-06]**.
+
+**Consequences:**
+- Network-level isolation of the scanner without a new container, socket or privilege. Telemetry flags become
+  secondary.
+- The backend gains a security-critical module (~300 lines), covered by ≥ 90 % unit coverage and dedicated tests.
+- **Residual risk:** during an acquisition window, a compromised git process could send data to the allowed host,
+  which for a Git URL source may be attacker-controlled. Only git runs in that window, the workspace holds only the
+  repository being cloned, and the window closes before any tool runs. Accepted (RR-1).
+- The backend keeps direct egress for provider APIs (fixed base URLs). It runs no untrusted content.
+
+**Approval needed:** this introduces a new internal function (the gateway) in an existing container. It is not a new
+component or dependency, but it changes the network design.
+
+## ADR-022 — tmpfs storage for untrusted data; ephemeral SonarQube storage *(NEW — Proposed)*
+
+**Context:** Correction 1.1: evaluate tmpfs for source code, imports and temporary results; consider memory limits and
+large repositories; distinguish logical deletion from physical erasure.
+
+**Facts [Confirmed]:**
+- tmpfs usage counts against the container memory limit.
+- tmpfs cannot be shared between containers.
+- tmpfs pages can be written to swap unless the container has no swap access (`memory-swap == memory`).
+- The default tmpfs maximum, if unset, is 50 % of host RAM.
+
+**Decision:**
+1. **Scanner workspace on tmpfs** (`/workspaces`, default `size=1536m`, `mode=0700`, owned by the scanner UID). It holds
+   the source snapshot, the ZIP intake, raw tool output and scanner work dirs. Scanner `mem_limit` = `memswap_limit` =
+   4 GiB.
+2. **No backend↔scanner shared volume.** ZIP uploads are streamed through the worker API.
+3. **Backend** keeps everything in process memory and uses `/tmp` on tmpfs. `memswap_limit == mem_limit`.
+4. **Capacity rule:** snapshots must fit the workspace (≈ 1 GiB of source plus tool output). Larger sources fail
+   acquisition with the reason `WORKSPACE_CAPACITY_EXCEEDED`. A disk-backed workspace is **not** offered in the MVP. If
+   it is needed later, a new ADR must document its remanence risks.
+5. **SonarQube storage (target):** PostgreSQL `PGDATA` and the SonarQube data directory (including Elasticsearch
+   indices) on **tmpfs**, with `memswap_limit == mem_limit`. The bootstrap re-creates the admin password, settings and
+   permissions on every start, and SonarQube keeps no data between restarts. **[H-02]** feasibility, memory (≤ +1.5 GiB
+   total) and cold start (≤ 4 min) are measured in Phase 01.
+6. **SonarQube storage (fallback, if H-02 fails):** named volumes. Data is removed by project deletion (logical), with
+   the remanence documented in SECURITY §9.
+7. `tool_cache` (Trivy DB) stays on a disk volume. It holds no user data.
+
+**Consequences:**
+- Physical erasure on restart for all user data held in tmpfs, and no disk writes of source code in the scanner.
+- The memory budget increases (ARCHITECTURE §12). Docker needs ≥ 10 GiB.
+- Repositories > ~1 GiB are not supported in the MVP.
+- Swap and host hibernation/crash dumps remain residual paths (RR-3/RR-7).
+
+## ADR-023 — Analysis classification and coverage model *(NEW — Approved definitions)*
+
+**Decision:**
+- Canonical analysis states, tool statuses and the classification algorithm are those in ARCHITECTURE §5.1, the
+  single source used by the backend, UI, exports and tests.
+  - `COMPLETED`: every selected and applicable scanner is `SUCCEEDED`.
+  - `PARTIAL`: at least one applicable scanner produced valid results, and another is `FAILED`/`TIMED_OUT`/`LIMITED`.
+  - `FAILED`: acquisition failed, or all applicable scanners failed, or no valid result was possible (including "no
+    applicable scanner").
+  - `CANCELLED`: stopped by the user.
+  - `NOT_SELECTED` and `NOT_APPLICABLE` never cause `PARTIAL` by themselves.
+- Coverage: adapters declare per-content coverage (FULL/REDUCED/UNAVAILABLE) following
+  [COVERAGE-MATRIX.md](COVERAGE-MATRIX.md). Any REDUCED/UNAVAILABLE entry for detected content makes the tool `LIMITED`.
+- Findings are not failures. Adapters neutralize "findings found" exit codes (e.g. Gitleaks exit code option, Checkov
+  `--soft-fail`; exact flags H-15). Validity is decided by parseable output.
+- **The `sonar.java.binaries` empty-directory workaround is removed.** Java sources are excluded from SonarQube
+  (`sonar.exclusions=**/*.java`, the method the official error message suggests) and reported `UNAVAILABLE`. C#/VB.NET
+  are reported `UNAVAILABLE` (SonarScanner CLI does not support them). Kotlin is reported `REDUCED` (no dependency
+  binaries). No builds are ever executed.
+- Every report shows the classification, the per-tool statuses, the coverage report and the edition limitations
+  before the findings, with the statement that automated scanning is not a certification.
+
+## ADR-024 — Request-type and CSRF policy *(NEW — Approved, correction 1.5)*
+
+**Decision:** request guards are applied per route class.
+
+| Route class | Methods | Required |
+|---|---|---|
+| All `/api/*` | any | `Host` in the allowlist (nginx + FastAPI). No CORS headers ever. `Cache-Control: no-store`. |
+| State-changing JSON (`POST/PUT/PATCH/DELETE`, all except below) | write | `Content-Type: application/json`. Custom header `X-DSP-Request: 1`. `Origin` equal to the platform origin. `Sec-Fetch-Site: same-origin` when present. Session cookie (`SameSite=Lax`). |
+| **Upload** `POST /api/uploads` | write | **Exception to JSON only:** `Content-Type: multipart/form-data` with exactly one file part. **Still requires** `X-DSP-Request: 1`, a matching `Origin` and `Sec-Fetch-Site: same-origin`. A cross-site HTML form cannot set the custom header, and a cross-site `fetch` with it triggers a CORS preflight that fails. Size caps at nginx (`client_max_body_size 200m`) and in the backend stream. The original filename is ignored for storage. The response is an `upload_id` bound to the session, consumed by a JSON `POST /api/analyses`. |
+| **OAuth callbacks** `GET /api/providers/{github,azure-devops}/callback` | read-style GET with side effect | **Exempt from** the custom header and `Origin` checks: this is a top-level navigation from the identity provider, so `Sec-Fetch-Site` is `cross-site`. **Protected by:** Host allowlist. Single-use `state` bound server-side to the pre-auth session (the `SameSite=Lax` cookie is sent on top-level GET). PKCE verifier stored server-side. 10-minute expiry. Exact redirect URI. The only side effect is completing a flow that this session started with a JSON `POST`. Session ID rotated after success. Redirect only to a fixed SPA route (no user-controlled targets). Query string scrubbed from all logs. `Referrer-Policy: no-referrer`. |
+| Read endpoints, SSE, export downloads | `GET` | Host allowlist. `Sec-Fetch-Site` ∈ {`same-origin`, `none`} when present. No side effects (GETs never mutate state, except the OAuth callbacks above). |
+| Login initiation `POST /api/providers/{p}/login` | write | Same as state-changing JSON (prevents login CSRF), returns the authorization URL. |
