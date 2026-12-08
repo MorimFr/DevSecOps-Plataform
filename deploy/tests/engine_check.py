@@ -320,9 +320,11 @@ def concurrency_cancel_sse(api: Api) -> None:
     resp = conn.getresponse()
     check("SSE: 200 text/event-stream", resp.status == 200
           and resp.getheader("Content-Type", "").startswith("text/event-stream"), resp.status)  # fmt: skip
+    # The stream sends one event per change (plus keep-alives). After the first snapshot the next change is the
+    # end of the running ~6 s tool, so the window must exceed one tool slot: 12 s, while the three tools take ~18 s.
     states: list[str] = []
     started = time.monotonic()
-    while time.monotonic() - started < 5 and len(states) < 2:
+    while time.monotonic() - started < 12 and len(states) < 2:
         line = resp.fp.readline().decode("utf-8", "replace").strip()
         if line.startswith("data: {") and '"state"' in line:
             states.append(json.loads(line[6:])["state"])
