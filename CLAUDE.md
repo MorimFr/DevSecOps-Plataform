@@ -36,10 +36,12 @@ proposed; RR-9 awaits the owner). Phase 05 needs explicit approval. See
 
 The phase gates and the other process rules still apply. This workflow never authorizes starting the next phase.
 
-**CI status:** the repository has no GitHub Actions workflow yet, and Q-07 defers the project's own CI/CD. Before
-creating one, propose the ADR that revises Q-07 / NFR-MNT-07 and wait for the owner's approval. Until then, follow the
-steps below with the local `make` targets and skip the GitHub Actions ones. CI only validates this project. It is never
-the platform's analysis engine.
+**CI status:** ADR-034 (approved by the owner on 2026-12-08, revising Q-07 / NFR-MNT-07) adds the project's CI:
+`.github/workflows/ci.yml` (fast CI on every pull request) and `.github/workflows/heavy-tests.yml` (heavy groups by
+`workflow_dispatch`: `sec`, `int`, `tools`, `sources`, `gate` or `all`). `test-browser` and `test-perf` stay local.
+GitHub runs `workflow_dispatch` only for a workflow that exists on the default branch, so until the owner brings it to
+`main` the heavy groups may have to run locally. CI only validates this project. It is never the platform's analysis
+engine.
 
 1. **One branch per phase.** Open the PR as a draft on the first push, so the fast CI runs from the start. The owner
    decides the merge.

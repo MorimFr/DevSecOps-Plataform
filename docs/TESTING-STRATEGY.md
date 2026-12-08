@@ -2,8 +2,8 @@
 
 > Status: **Phase 04 revision (2026-12-08)**. Test IDs below are referenced by
 > [THREAT-MODEL.md](THREAT-MODEL.md) §5 and by the acceptance criteria in
-> [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md). All tests run **locally** (Q-07). CI/CD for the project is
-> evaluated later.
+> [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md). Tests run locally and in the project CI (ADR-034, §9): the fast
+> checks on every pull request, the heavy groups by manual dispatch.
 
 ## 1. Principles
 
@@ -203,6 +203,20 @@ restart counts, and the scanner cgroup's `oom_kill` counter.
 | Every change | `make check`: static + unit + contract green, coverage floors |
 | Phase gate | The above + integration + the security tests in the phase scope + the phase acceptance criteria + owner approval |
 | Release v1.0.0 | Everything + E2E + full security catalogue + egress capture audit + performance budgets + accessibility + dogfood scan (no unreviewed High/Critical) |
+
+### 9.1 Project CI (ADR-034)
+
+CI validates this repository only. It is never the platform's analysis engine.
+
+| Workflow | Trigger | Runs | Where |
+|---|---|---|---|
+| `ci.yml` | every pull-request update | `deploy/scripts/check.sh` (= `make check`) and a Gitleaks scan of the full git history (pinned 8.30.1, `.gitleaks.toml`: exact synthetic values only) | GitHub-hosted `ubuntu-24.04` |
+| `heavy-tests.yml` | manual dispatch only (`gh workflow run heavy-tests.yml --ref <branch> -f group=<g>`) | `sec`, `int`, `tools`, `sources`, `gate`, or `all`. Each group runs on its own fresh runner, after a probe (kernel, LSMs, Landlock ABI, memory, swap, cgroup) and `preflight.sh`. Diagnostics are uploaded for 7 days | GitHub-hosted `ubuntu-24.04` |
+| — | local only | `test-browser` (installed browsers, H-27/H-29), `test-perf` (budgets on the reference host, §6a), platform matrix (Phase 08) | the developer's host |
+
+Dispatch order: the group the change affects first, then `all`. **Ready** means the fast CI and every heavy group green
+on the same commit. The runners must offer Landlock ABI ≥ 6 (H-32). Below it the scanner refuses every analysis, and
+`int`, `tools` and `sources` stay local.
 
 ## 10. Requirement traceability (summary)
 

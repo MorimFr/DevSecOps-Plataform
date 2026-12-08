@@ -117,6 +117,15 @@ python 5.33.0.48743, text 2.56.0.14025, vbnet 10.37.0.15768, xml 2.20.0.18555.
 |---|---|---|---|
 | git | `1:2.47.3-0+deb13u1` (git 2.47.3) | Debian 13 (trixie) archive, `apt-get install git=<version>` | Pinned by `ARG GIT_VERSION`. Runs only as a confined process with the platform configuration (SECURITY §5.2). git-lfs is not installed. Update with Debian security releases; the build fails, rather than drifting, once the archive stops serving this version. |
 
+## Project CI (ADR-034, `.github/workflows/`)
+
+| Item | Version | Pin | Notes |
+|---|---|---|---|
+| Runner image | `ubuntu-24.04` (image 20261129.29.1, kernel 7.0.0-1020-azure, Docker 28.0.4, Compose 2.38.2 at the time of writing) | label | GitHub-maintained and updated weekly; every heavy job records the facts it depends on in its runner probe. Not `ubuntu-latest`. |
+| `actions/checkout` | v7.0.1 | commit `3d3c42e5aac5ba805825da76410c181273ba90b1` | `persist-credentials: false` |
+| `actions/upload-artifact` | v7.0.2 | commit `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | heavy-test diagnostics, 7-day retention |
+| Gitleaks (secret scan of the repository) | 8.30.1 | SHA-256 of the release tarball, as in the scanner tools table above | `.gitleaks.toml` extends the defaults |
+
 ## Not yet pinned (later phases)
 
 WeasyPrint/Jinja2: Phase 05. UI libraries (Tailwind, shadcn/ui,

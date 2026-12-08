@@ -98,6 +98,11 @@ and age are shown with every Trivy result.
 
 Without `make` (e.g. Git Bash on Windows): `bash deploy/scripts/up.sh`. Details: [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
+**Project CI** ([ADR-034](docs/DECISIONS.md)): every pull request runs `make check` and a Gitleaks scan of the git
+history on GitHub Actions. The heavy groups (`sec`, `int`, `tools`, `sources`, `gate`) run by manual dispatch of
+`heavy-tests.yml`. `test-browser` and `test-perf` stay local. CI validates this repository only. It never analyses
+user code.
+
 ## Remote use
 
 VPS and Azure (Linux VM) deployments expose **only SSH**. Users reach the UI through an SSH tunnel

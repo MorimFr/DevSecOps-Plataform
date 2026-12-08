@@ -59,6 +59,7 @@ hypothesis is resolved.**
 | H-29 | `*.localhost` host names resolve to loopback in the operator's browsers without host configuration (RFC 6761), including through the SSH tunnel (ADR-028 option C) | before 03 | ADR-028 option B (second loopback port) |
 | H-30 | Every supported host kernel offers Landlock ABI ≥ 6 (filesystem incl. truncate, TCP rules, signal and abstract-socket scopes) to the scanner container under the default seccomp profile (ADR-029) | 02 (Docker Desktop) / 08 (native Linux, VPS, Azure) | Below ABI 6 the platform refuses every analysis (fail closed: worker `503 SANDBOX_UNAVAILABLE`, preflight blocks; ADR-029 amendment, Phase 03) |
 | H-31 | The pinned SonarJS plugin (14.6.0.46571) uses an already running bridge when `SONARJS_EXISTING_NODE_PROCESS_PORT` is set, and never starts or binds its own Node.js process (ADR-030 option B) | after the owner's ADR-030 decision | Option C stays: JavaScript/TypeScript/CSS `UNAVAILABLE` for SonarQube, reported |
+| H-32 | The GitHub-hosted `ubuntu-24.04` runners (kernel 7.0 azure, per the runner-images readme) offer Landlock ABI ≥ 6 to an unprivileged container, cgroup v2 swap accounting, and enough memory and disk for the stack, so `test-int`, `test-tools`, `test-sources`, `test-sec` and `test-gate` can run there (ADR-034) | first dispatch of `heavy-tests.yml` (runner probe and preflight) | The affected groups stay local; the sandbox is never weakened to fit a runner |
 
 H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: they use named volumes.
 
@@ -375,7 +376,7 @@ scan. Residual-risk sign-off.
 **Dependencies:** Phase 07.
 **Tasks:** platform matrix (Linux, Windows + Docker Desktop, Windows + Engine in WSL2, VPS, Azure VM; arm64 best effort
 H-20). Performance (NFR-PERF, PT-01…05, including PT-04 on a 4 vCPU / 8 GiB VM). Egress capture audit (packet/DNS capture shows only allowed destinations during windows,
-none during scans). Full traceability matrix. Fixes. Evaluate project CI/CD (Q-07).
+none during scans). Full traceability matrix. Fixes. Release automation beyond the project CI of ADR-034 (Q-07, revised).
 **Acceptance criteria:** all release gates green. Every Must requirement traced to a passing test. Budgets met or
 deviations approved.
 

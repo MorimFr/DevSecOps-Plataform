@@ -5,7 +5,7 @@
 > requires a new ADR with a justification.
 > Last revision: 2026-12-07 (Phase 01 gate: ADR-025/026 approved. Phase 02 final review: ADR-027 approved,
 > ADR-028 approved as option C and implemented, ADR-029 approved at the Phase 02 gate and amended in Phase 03).
-> Phase 03 (2026-12-08): ADR-030, ADR-031 and ADR-032 proposed. Phase 04 (2026-12-08): ADR-033 proposed.
+> Phase 03 (2026-12-08): ADR-030, ADR-031 and ADR-032 proposed. Phase 04 (2026-12-08): ADR-033 proposed; ADR-034 approved by the owner (project CI).
 
 | ID | Title | Status |
 |---|---|---|
@@ -42,6 +42,7 @@
 | ADR-031 | **Trivy Java index DB not fetched; Java archives skipped** | **Proposed** (Phase 03; narrows ADR-013) |
 | ADR-032 | **Phase 03 normalization and tool-execution details** | **Proposed** (Phase 03; refines ARCHITECTURE §6–8) |
 | ADR-033 | **Phase 04 source-provider and session details** | **Proposed** (Phase 04; refines ARCHITECTURE §4.4, §10 and SECURITY §4–5) |
+| ADR-034 | **Project CI on GitHub Actions (revises Q-07 / NFR-MNT-07)** | **Approved** (owner, 2026-12-08) |
 
 ---
 
@@ -766,3 +767,55 @@ model. Item 9 adds the library approved by ADR-010 and ADR-020 (MSAL) and the pa
     (`deploy/compose.local-sources.yaml`, from the committed example) as read-only binds under `/mnt/sources/<alias>`.
     The platform mounts nothing by default. The test overlay mounts one committed synthetic fixture. The scanner lists
     the aliases (`GET /local-sources`), and the user chooses an alias and a relative path, never a host path.
+
+## ADR-034 — Project CI on GitHub Actions *(Approved by the owner — 2026-12-08)*
+
+**Context.** Q-07 and NFR-MNT-07 kept all validation local and deferred the project's own CI/CD (Phase 08). The owner
+approved revising them on 2026-12-08 so that every pull request is validated by GitHub Actions, and the heavy test
+groups can run on disposable runners instead of the shared development host. REQUIREMENTS §5 is unchanged: GitHub
+Actions is **never the platform's analysis engine**. It validates this repository only.
+
+**Decision.**
+
+1. **Fast CI** (`.github/workflows/ci.yml`, on `pull_request`): `deploy/scripts/check.sh`, the same entry point as
+   `make check` (Compose config, Hadolint, ShellCheck, Ruff, `mypy --strict`, pytest with the coverage floors, tsc
+   strict + Vite build, `nginx -t`, secrets guard), and a Gitleaks scan of the whole git history. Gitleaks is the
+   version pinned in VERSIONS.md (8.30.1, SHA-256 verified). `.gitleaks.toml` extends the default rules and allowlists
+   only four exact synthetic values used by the tests, never a path or a rule.
+2. **Heavy tests** (`.github/workflows/heavy-tests.yml`, `workflow_dispatch` only), one group or `all`: `sec`
+   (harden-check, net-check, swap-check, measure), `int` (engine_check), `tools` (tools_check), `sources`
+   (sources_check, Phase 04) and `gate` (gate_check on a fresh `dspgate` project). Each group runs on its own fresh
+   runner (`ubuntu-24.04`), builds the images from the dispatched commit, generates synthetic secrets with bootstrap,
+   and uploads redacted diagnostics (container state and logs, OOM kills) for 7 days.
+3. **Stay local:** `test-browser`, which needs the installed Chromium-based and Firefox browsers (H-27, H-29); `test-perf`,
+   whose budgets (PT-01…05, H-24) are defined on the reference host (4 vCPU / 8 GiB, ARCHITECTURE §12) and would not be
+   measured on a 16 GB runner; and the Phase 08 platform matrix (Windows + Docker Desktop, WSL2, VPS, Azure VM).
+4. **Runner feasibility** is measured, not assumed. The documented standard runner for public repositories has 4 CPUs,
+   16 GB RAM and 14 GB SSD, with passwordless `sudo`
+   ([GitHub-hosted runners reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)). The
+   `ubuntu-24.04` image runs kernel `7.0.0-1020-azure`, with Docker 28.0.4 and Compose 2.38.2
+   ([Ubuntu2404-Readme](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md), image
+   20261129.29.1). Neither source states whether Landlock is in the LSM list, or how much swap the runner has. Every heavy
+   job therefore runs a probe first (kernel, LSMs, Landlock ABI in an unprivileged container, memory, swap, cgroup, disk)
+   and records it in the step summary. `preflight.sh` then blocks below Landlock ABI 6 (ADR-029). If the runners do not
+   offer ABI ≥ 6, the scanner refuses every analysis (fail closed), and `int`, `tools` and `sources` stay local. The
+   sandbox is never weakened to fit a runner (H-32).
+5. **Workflow hardening:** `permissions: contents: read` only; actions pinned by full commit SHA (`actions/checkout`
+   v7.0.1, `actions/upload-artifact` v7.0.2); `persist-credentials: false`; no repository secrets; no
+   `pull_request_target`; dispatch inputs and matrix values reach the shell through environment variables only. The only
+   runner change is `vm.max_map_count`, which RUNBOOK asks of every host.
+6. **Dispatch precondition.** GitHub runs `workflow_dispatch` only for a workflow file that exists on the default branch
+   ([Manually running a workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)).
+   Until the workflow reaches `main` by the owner's decision, the heavy groups can be dispatched only if GitHub accepts
+   the branch's file with `--ref`. Otherwise they keep running locally, and the run reports say so.
+7. **Ready** (CLAUDE.md "Development and CI workflow"): the fast CI and every heavy group green **on the same commit**.
+   Local results from another build are never combined with CI results to declare a phase ready.
+
+**Consequences.**
+
+- New supply-chain surface: GitHub-hosted runner images and two GitHub-maintained actions (THREAT-MODEL T-42). The
+  runner sees only public code and synthetic secrets, and holds no credential to the repository beyond the read-only
+  token of its own run.
+- Logs and artifacts of a public repository are visible to others. Platform logs are redacted by design (no tokens, no
+  source code, no finding text). The secrets in them, if any, are the run's own synthetic values, which die with the VM.
+- NFR-MNT-07 and Q-07 are revised. Phase 08 keeps the platform matrix and the evaluation of release automation.

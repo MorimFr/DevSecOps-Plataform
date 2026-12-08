@@ -153,7 +153,7 @@ requirement before that.
 | NFR-MNT-04 | Typed Python (mypy strict on core packages), TypeScript `strict`. |
 | NFR-MNT-05 | Decisions recorded as ADRs. |
 | NFR-MNT-06 | No mandatory paid service. |
-| NFR-MNT-07 | Validation and tests run locally (`make check`). The project's own CI/CD is evaluated later (Q-07). |
+| NFR-MNT-07 | Validation and tests run locally (`make check`) and in the project's CI on GitHub Actions (ADR-034, revised 2026-12-08): the fast checks on every pull request, the heavy test groups by manual dispatch. CI validates this repository only and is never the platform's analysis engine. |
 
 ### 4.4 Reliability (NFR-REL)
 
@@ -203,7 +203,7 @@ Disk-backed workspaces for very large repositories. Helm/Kustomize rendering.
 | Q-04 | SSH tunnel as the initial remote access strategy. | ADR-015 |
 | Q-05 | ZIP ≤ 200 MiB compressed, ≤ 1 GiB extracted, ≤ 100,000 entries, ratio ≤ 100:1. | FR-SRC-05, SECURITY §5.1 |
 | Q-06 | Trivy licence scanner optional, disabled by default. | ARCHITECTURE §7 |
-| Q-07 | Local validation and tests first. The project's own CI/CD is evaluated later. | NFR-MNT-07 |
+| Q-07 | Local validation and tests first. The project's own CI/CD is evaluated later. **Revised 2026-12-08 (ADR-034):** GitHub Actions validates the project (fast CI per pull request, heavy groups by dispatch). Browser, performance and platform-matrix tests stay local. | NFR-MNT-07, ADR-034 |
 | Q-08 | Technical documentation in English. pt-BR user guide at release. | Phase 09 |
 
 ## 9. Owner decisions on the final review (2026-12-07)

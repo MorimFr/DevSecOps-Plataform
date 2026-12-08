@@ -4,7 +4,8 @@
 > (see [reviews/PHASE-03-IMPLEMENTATION-REPORT.md](reviews/PHASE-03-IMPLEMENTATION-REPORT.md); ADR-030…032 await the
 > owner). **Phase 04 — Source Providers implemented, awaiting human review** under the owner's Phase 03 & 04 brief (see
 > [reviews/PHASE-04-IMPLEMENTATION-REPORT.md](reviews/PHASE-04-IMPLEMENTATION-REPORT.md); ADR-033 and RR-9 await the
-> owner; GitHub/Azure DevOps need real registrations for ST-PRV-03 and H-11…H-14). Phase 05 does not start without
+> owner; GitHub/Azure DevOps need real registrations for ST-PRV-03 and H-11…H-14). Project CI on GitHub Actions approved
+> by the owner (ADR-034, revises Q-07). Phase 05 does not start without
 > explicit approval. Each phase ends with a gate that requires explicit human approval; the owner's brief allowed
 > Phase 04 to start once the Phase 03 technical gate passed. Detailed per-phase content: [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
 
