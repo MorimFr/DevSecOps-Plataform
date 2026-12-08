@@ -1,0 +1,14 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: #0f1115;
+  color: #e6e8eb;
+}
+body { margin: 0; }
+.shell { max-width: 48rem; margin: 4rem auto; padding: 0 1.5rem; }
+.muted { color: #9aa3ad; }
+a { color: #7cb4ff; }
+.status { font-weight: 600; }
+.status-ok { color: #4ade80; }
+.status-unavailable { color: #f87171; }
+.status-checking { color: #fbbf24; }

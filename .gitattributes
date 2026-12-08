@@ -1,0 +1,5 @@
+# Shell scripts, Dockerfiles and configs are executed inside Linux containers: force LF.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary

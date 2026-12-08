@@ -153,7 +153,7 @@ requirement before that.
 | NFR-MNT-04 | Typed Python (mypy strict on core packages), TypeScript `strict`. |
 | NFR-MNT-05 | Decisions recorded as ADRs. |
 | NFR-MNT-06 | No mandatory paid service. |
-| NFR-MNT-07 | Validation and tests run locally (`make check`). The project's own CI/CD is evaluated later (Q-07). |
+| NFR-MNT-07 | Validation and tests run locally (`make check`) and in the project's CI on GitHub Actions (ADR-034, revised 2026-12-08): the fast checks on every pull request, the heavy test groups by manual dispatch. CI validates this repository only and is never the platform's analysis engine. |
 
 ### 4.4 Reliability (NFR-REL)
 
@@ -203,7 +203,7 @@ Disk-backed workspaces for very large repositories. Helm/Kustomize rendering.
 | Q-04 | SSH tunnel as the initial remote access strategy. | ADR-015 |
 | Q-05 | ZIP ≤ 200 MiB compressed, ≤ 1 GiB extracted, ≤ 100,000 entries, ratio ≤ 100:1. | FR-SRC-05, SECURITY §5.1 |
 | Q-06 | Trivy licence scanner optional, disabled by default. | ARCHITECTURE §7 |
-| Q-07 | Local validation and tests first. The project's own CI/CD is evaluated later. | NFR-MNT-07 |
+| Q-07 | Local validation and tests first. The project's own CI/CD is evaluated later. **Revised 2026-12-08 (ADR-034):** GitHub Actions validates the project (fast CI per pull request, heavy groups by dispatch). Browser, performance and platform-matrix tests stay local. | NFR-MNT-07, ADR-034 |
 | Q-08 | Technical documentation in English. pt-BR user guide at release. | Phase 09 |
 
 ## 9. Owner decisions on the final review (2026-12-07)
@@ -213,7 +213,7 @@ Disk-backed workspaces for very large repositories. Helm/Kustomize rendering.
 | P-01 | Egress gateway **approved with conditions**: no new containers or dependencies, not a generic proxy, deny by default with explicitly authorized destinations, closed while scanners run, negative security/isolation tests. | ADR-021, NFR-SEC-09, ST-NET-* |
 | P-02 | Resource targets: ≤ 3 GiB at rest, ≤ 6 GiB during analyses, future 4 vCPU / 8 GiB, repositories ≤ 1 GiB, all validated by benchmarks. tmpfs kept for the scanner (with limits and swap protection). SonarQube/PostgreSQL on named volumes with logical deletion and documented residual persistence. | ADR-022, NFR-PERF-*, ARCHITECTURE §12, SECURITY §9 |
 | P-03 | `/sonarqube` is the priority. `127.0.0.1:3001` is approved only as a fallback, without bypassing remote-access protection. | ADR-012 |
-| P-04 | Residual risks are to be presented individually. **Not automatically accepted.** Per-risk decisions are pending. | THREAT-MODEL §6, final review §6 |
+| P-04 | Residual risks presented individually, then decided by the owner (2026-12-07): all accepted, RR-1/3/5/7 with binding conditions. | THREAT-MODEL §6, final review §6 |
 | P-05 | Coverage limitations accepted. Never simulate coverage or present incomplete results as complete. | ADR-023, FR-COV-03 |
 
-Pending items: [reviews/PHASE-00-FINAL-REVIEW.md](reviews/PHASE-00-FINAL-REVIEW.md) §7.
+Phase 00 final approval and risk decisions: [reviews/PHASE-00-FINAL-REVIEW.md](reviews/PHASE-00-FINAL-REVIEW.md) §13.

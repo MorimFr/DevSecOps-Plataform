@@ -1,0 +1,308 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v2",
+  "$defs": {
+    "CoverageEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/CoverageLevel"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "subject": {
+          "maxLength": 64,
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "level"
+      ],
+      "title": "CoverageEntry",
+      "type": "object"
+    },
+    "CoverageLevel": {
+      "enum": [
+        "FULL",
+        "REDUCED",
+        "UNAVAILABLE"
+      ],
+      "title": "CoverageLevel",
+      "type": "string"
+    },
+    "InventorySummary": {
+      "additionalProperties": false,
+      "description": "What acquisition found in the snapshot (counts only, no paths or content).",
+      "properties": {
+        "bytes": {
+          "default": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "ecosystems": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 64,
+          "title": "Ecosystems",
+          "type": "object"
+        },
+        "files": {
+          "default": 0,
+          "title": "Files",
+          "type": "integer"
+        },
+        "iac": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 32,
+          "title": "Iac",
+          "type": "object"
+        },
+        "languages": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 64,
+          "title": "Languages",
+          "type": "object"
+        },
+        "signals": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 32,
+          "title": "Signals",
+          "type": "object"
+        },
+        "text_files": {
+          "default": 0,
+          "title": "Text Files",
+          "type": "integer"
+        }
+      },
+      "title": "InventorySummary",
+      "type": "object"
+    },
+    "JobPhase": {
+      "description": "Scanner-side job phase. The backend maps it onto ``AnalysisState``.",
+      "enum": [
+        "ACQUIRING",
+        "ACQUIRED",
+        "SCANNING",
+        "DONE",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "title": "JobPhase",
+      "type": "string"
+    },
+    "ToolState": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage": {
+          "items": {
+            "$ref": "#/$defs/CoverageEntry"
+          },
+          "title": "Coverage",
+          "type": "array"
+        },
+        "display_name": {
+          "maxLength": 64,
+          "title": "Display Name",
+          "type": "string"
+        },
+        "findings": {
+          "default": 0,
+          "title": "Findings",
+          "type": "integer"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finished At"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "title": "Metadata",
+          "type": "object"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Notes",
+          "type": "array"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "status": {
+          "$ref": "#/$defs/ToolStatus"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "id",
+        "display_name",
+        "status"
+      ],
+      "title": "ToolState",
+      "type": "object"
+    },
+    "ToolStatus": {
+      "enum": [
+        "NOT_SELECTED",
+        "NOT_APPLICABLE",
+        "PENDING",
+        "RUNNING",
+        "SUCCEEDED",
+        "LIMITED",
+        "FAILED",
+        "TIMED_OUT",
+        "CANCELLED"
+      ],
+      "title": "ToolStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "acquisition_notes": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 32,
+      "title": "Acquisition Notes",
+      "type": "array"
+    },
+    "error_code": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error Code"
+    },
+    "instance_id": {
+      "title": "Instance Id",
+      "type": "string"
+    },
+    "inventory": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InventorySummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "job_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Job Id",
+      "type": "string"
+    },
+    "phase": {
+      "$ref": "#/$defs/JobPhase"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/ToolState"
+      },
+      "title": "Tools",
+      "type": "array"
+    },
+    "updated_at": {
+      "title": "Updated At",
+      "type": "number"
+    },
+    "workspace_bytes": {
+      "default": 0,
+      "title": "Workspace Bytes",
+      "type": "integer"
+    },
+    "workspace_wiped": {
+      "default": false,
+      "title": "Workspace Wiped",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "job_id",
+    "phase",
+    "tools",
+    "instance_id",
+    "updated_at"
+  ],
+  "title": "JobStatus",
+  "type": "object"
+}

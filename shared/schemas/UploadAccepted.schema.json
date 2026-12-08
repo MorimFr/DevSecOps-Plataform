@@ -1,0 +1,21 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v2",
+  "additionalProperties": false,
+  "properties": {
+    "bytes": {
+      "title": "Bytes",
+      "type": "integer"
+    },
+    "upload_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Upload Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "upload_id",
+    "bytes"
+  ],
+  "title": "UploadAccepted",
+  "type": "object"
+}

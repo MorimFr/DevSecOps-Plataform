@@ -1,0 +1,268 @@
+# DevSecOps Platform: exactly five containers (ADR-001). Phase 02 — Scan Engine.
+# Start with `make up` (or deploy/scripts/up.sh): preflight, secrets on first run, build, start.
+# A plain `docker compose up` is also safe: SonarQube (http://sonar.localhost:<port>/sonarqube/)
+# stays closed (503) until the backend has verified the SonarQube bootstrap for the running instance (fail-closed gate, correction 1.1).
+# Test overlay (synthetic analyses, short retention): deploy/compose.test.yaml.
+# Pins: VERSIONS.md. Topology: ARCHITECTURE section 3. Hardening: SECURITY section 3.
+
+name: dsp
+
+x-logging: &logging
+  # H-22: `local` driver with rotation (SECURITY section 7).
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+  logging: *logging
+  ulimits:
+    core: 0
+
+services:
+  frontend:
+    <<: *hardening
+    build:
+      context: ..
+      dockerfile: frontend/Dockerfile
+    image: dsp/frontend:0.1.0
+    user: "101:101"
+    read_only: true
+    environment:
+      DSP_PUBLIC_PORT: ${DSP_PUBLIC_PORT:-3000}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    ports:
+      # The only published port, loopback only (ADR-012, ADR-015).
+      - "127.0.0.1:${DSP_PUBLIC_PORT:-3000}:8080"
+    networks: [public, edge, sonar-ui]
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 2s
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  backend:
+    <<: *hardening
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+      target: runtime
+    image: dsp/backend:0.1.0
+    user: "10001:10001"
+    read_only: true
+    environment:
+      DSP_PUBLIC_PORT: ${DSP_PUBLIC_PORT:-3000}
+      DSP_SONAR_URL: http://sonarqube:9000/sonarqube
+      DSP_ENV: production
+      # Git hosts allowed during acquisition windows (ADR-021). Empty = github.com,dev.azure.com.
+      DSP_EGRESS_GIT_HOSTS: ${DSP_EGRESS_GIT_HOSTS:-}
+      # Source providers (Phase 04, RUNBOOK section 9). Public identifiers only: the client
+      # secrets are the files deploy/secrets/github_client_secret and entra_client_secret.
+      # Empty = OAuth not configured for that provider (the PAT fallback still works).
+      DSP_GITHUB_CLIENT_ID: ${DSP_GITHUB_CLIENT_ID:-}
+      DSP_ENTRA_CLIENT_ID: ${DSP_ENTRA_CLIENT_ID:-}
+      DSP_ENTRA_TENANT: ${DSP_ENTRA_TENANT:-organizations}
+    secrets:
+      - sonarqube_admin_password
+      - worker_secret
+      - github_client_secret
+      - entra_client_secret
+    # 8000: API (frontend only, peer guard) and /internal/sonar-gate (nginx auth_request).
+    # 3128: egress gateway, CONNECT only, scanner only, closed outside windows (ADR-021).
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    networks: [edge, core, egress]
+    # One Uvicorn worker (ADR-002). No swap access: tokens and results live in memory (ADR-022, H-03).
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
+
+  scanner:
+    <<: *hardening
+    build:
+      context: ..
+      dockerfile: scanner/Dockerfile
+      target: runtime
+    image: dsp/scanner:0.1.0
+    user: "10001:10001"
+    read_only: true
+    # The scanner holds only the SHA-256 verifier of the worker secret, never the secret itself
+    # (correction 1.2): reading it from a compromised tool process does not allow calling the
+    # worker API, and the API also requires the backend's network identity (ADR-027).
+    secrets:
+      - worker_secret_sha256
+    tmpfs:
+      # Untrusted data only in RAM (ADR-022). Counted against mem_limit.
+      - /workspaces:rw,noexec,nosuid,nodev,size=1280m,mode=0700,uid=10001,gid=10001
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    volumes:
+      # Tool cache (ADR-013): the Trivy vulnerability DB only, public data, never source code,
+      # results or credentials. Written only by the maintenance fetch; tools read it read-only.
+      - tool_cache:/cache
+      # Local directory sources: nothing by default. The operator lists read-only mounts under
+      # /mnt/sources/<alias> in deploy/compose.local-sources.yaml (SECURITY section 5.3).
+    # Internal `core` network only: no route and no external DNS (ADR-021).
+    networks: [core]
+    mem_limit: 2816m
+    memswap_limit: 2816m
+    cpus: 2.0
+    pids_limit: 512
+    healthcheck:
+      test: ["CMD", "python", "-m", "engine.healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
+
+  sonarqube:
+    <<: *hardening
+    image: sonarqube:26.12.0.136340-community@sha256:94ee8e7807f7eabc591eb00000a71d6d4e13327e631a3af0cd9b8abe2d3d6be6
+    read_only: true
+    # The JDBC password comes from the Compose secret file, never from the Compose environment.
+    entrypoint:
+      - /bin/bash
+      - -c
+      - SONAR_JDBC_PASSWORD="$$(cat /run/secrets/postgres_password)" && export SONAR_JDBC_PASSWORD && exec /opt/sonarqube/docker/entrypoint.sh
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://postgres:5432/sonar
+      SONAR_JDBC_USERNAME: sonar
+      SONAR_WEB_CONTEXT: /sonarqube
+      SONAR_TELEMETRY_ENABLE: "false"
+      SONAR_UPDATECENTER_ACTIVATE: "false"
+      # Heaps tuned for the resource targets (ARCHITECTURE section 12, H-25). Overriding the
+      # defaults also drops -XX:+HeapDumpOnOutOfMemoryError: heap dumps could write analysed
+      # code to disk.
+      SONAR_WEB_JAVAOPTS: -Xmx384m -Xms128m -XX:+UseSerialGC
+      SONAR_CE_JAVAOPTS: -Xmx512m -Xms128m -XX:+UseSerialGC
+      SONAR_SEARCH_JAVAOPTS: -Xmx512m -Xms512m -XX:MaxDirectMemorySize=256m
+      SONAR_PATH_LOGS: /opt/sonarqube/logs
+      # Temp (exploded plugins, ~300 MiB per process, and CE work files) lives in the
+      # sonarqube_data volume: on tmpfs it would be charged to mem_limit, and a 256 MiB tmpfs
+      # made the Compute Engine fail with ENOSPC (Phase 01 report). Same remanence class as the
+      # rest of the SonarQube volume (ADR-022, RR-3). SonarQube empties it at every start.
+      SONAR_PATH_TEMP: /opt/sonarqube/data/temp
+      SONAR_LOG_ROLLINGPOLICY: size:5MB
+      SONAR_LOG_MAXFILES: "2"
+    secrets:
+      - postgres_password
+    volumes:
+      - sonarqube_data:/opt/sonarqube/data
+      - sonarqube_extensions:/opt/sonarqube/extensions
+    tmpfs:
+      # File logs (may contain project keys and paths) stay in RAM (SECURITY section 7).
+      - /opt/sonarqube/logs:rw,noexec,nosuid,nodev,size=96m,mode=0770,uid=1000,gid=0
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    networks: [sonar-ui, core, db]
+    mem_limit: 2560m
+    memswap_limit: 2560m
+    cpus: 2.0
+    pids_limit: 2048
+    ulimits:
+      core: 0
+      nofile: 131072
+      nproc: 8192
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/sonarqube/api/system/status | grep -q '\"status\":\"UP\"'"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 300s
+      start_interval: 5s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    <<: *hardening
+    image: postgres:17.12-alpine3.24@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    user: "70:70"
+    read_only: true
+    environment:
+      POSTGRES_USER: sonar
+      POSTGRES_DB: sonar
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    tmpfs:
+      - /var/run/postgresql:rw,noexec,nosuid,nodev,size=1m,mode=0775,uid=70,gid=70
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    networks: [db]
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "/var/run/postgresql", "-U", "sonar", "-d", "sonar"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+      start_interval: 2s
+
+networks:
+  # Publish-only network for the frontend. A port cannot be published from a container attached
+  # only to `internal` networks (verified, Phase 01). Masquerading is disabled so that, on native
+  # Linux Engine, the frontend has no outbound NAT (ADR-025 proposal, H-26).
+  public:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+  edge:
+    internal: true
+  sonar-ui:
+    internal: true
+  core:
+    internal: true
+  db:
+    internal: true
+  # Backend only: provider APIs and the egress gateway's upstream side (ADR-021).
+  egress:
+    driver: bridge
+
+volumes:
+  tool_cache:
+  sonarqube_data:
+  sonarqube_extensions:
+  postgres_data:
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+  sonarqube_admin_password:
+    file: ./secrets/sonarqube_admin_password
+  worker_secret:
+    file: ./secrets/worker_secret
+  worker_secret_sha256:
+    file: ./secrets/worker_secret_sha256
+  # Optional (empty until a GitHub App / Entra application is registered, RUNBOOK section 9).
+  github_client_secret:
+    file: ./secrets/github_client_secret
+  entra_client_secret:
+    file: ./secrets/entra_client_secret

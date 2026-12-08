@@ -1,0 +1,18 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v2",
+  "additionalProperties": false,
+  "description": "Aliases of the operator's read-only local-source mounts (SECURITY section 5.3).",
+  "properties": {
+    "aliases": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+        "type": "string"
+      },
+      "maxItems": 64,
+      "title": "Aliases",
+      "type": "array"
+    }
+  },
+  "title": "LocalSourceList",
+  "type": "object"
+}

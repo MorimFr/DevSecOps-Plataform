@@ -1,0 +1,45 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v2",
+  "$defs": {
+    "SonarTarget": {
+      "additionalProperties": false,
+      "description": "The temporary SonarQube project of one analysis (ADR-007). The token is a project analysis\ntoken scoped to ``project_key``; it is passed to SonarScanner in its environment, never in\nargv, and the backend revokes it when the analysis is purged.",
+      "properties": {
+        "project_key": {
+          "pattern": "^dsp-[0-9a-f]{32}$",
+          "title": "Project Key",
+          "type": "string"
+        },
+        "token": {
+          "maxLength": 256,
+          "minLength": 16,
+          "title": "Token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_key",
+        "token"
+      ],
+      "title": "SonarTarget",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Body of ``POST /jobs/{id}/scan``: what the scan needs that only exists after acquisition.",
+  "properties": {
+    "sonar": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SonarTarget"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "title": "ScanRequest",
+  "type": "object"
+}

@@ -1,0 +1,412 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v2",
+  "$defs": {
+    "AnalysisOptions": {
+      "additionalProperties": false,
+      "description": "Per-analysis options (Phase 03). Everything is off unless the user turns it on.",
+      "properties": {
+        "trivy_licenses": {
+          "default": false,
+          "title": "Trivy Licenses",
+          "type": "boolean"
+        }
+      },
+      "title": "AnalysisOptions",
+      "type": "object"
+    },
+    "EgressGrant": {
+      "additionalProperties": false,
+      "description": "Acquisition egress window handed to the scanner (ADR-021).",
+      "properties": {
+        "linger": {
+          "default": false,
+          "title": "Linger",
+          "type": "boolean"
+        },
+        "proxy_host": {
+          "default": "backend",
+          "title": "Proxy Host",
+          "type": "string"
+        },
+        "proxy_port": {
+          "default": 3128,
+          "title": "Proxy Port",
+          "type": "integer"
+        },
+        "target_host": {
+          "maxLength": 253,
+          "minLength": 3,
+          "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+          "title": "Target Host",
+          "type": "string"
+        },
+        "target_port": {
+          "default": 443,
+          "title": "Target Port",
+          "type": "integer"
+        },
+        "token": {
+          "maxLength": 128,
+          "minLength": 32,
+          "title": "Token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_host",
+        "token"
+      ],
+      "title": "EgressGrant",
+      "type": "object"
+    },
+    "FakeScenario": {
+      "description": "Behaviours of the test adapter (Phase 02). Accepted only in test mode.",
+      "enum": [
+        "succeed",
+        "findings",
+        "limited",
+        "fail",
+        "invalid-output",
+        "timeout",
+        "slow",
+        "not-applicable",
+        "orphan",
+        "output-flood",
+        "memory-hog",
+        "egress-attempt",
+        "secret-probe",
+        "isolation-probe",
+        "symlink-output",
+        "orphan-hang"
+      ],
+      "title": "FakeScenario",
+      "type": "string"
+    },
+    "GitCredential": {
+      "additionalProperties": false,
+      "description": "Temporary clone credential (Q-03, ADR-009/010): acquisition only.\n\nNever logged (``repr=False``), never stored after the job is created, never shown. ``basic``\nreaches git through ``GIT_ASKPASS``; ``bearer`` (Entra token, H-11) through an\n``http.extraHeader`` entry in the git process's configuration environment.",
+      "properties": {
+        "mode": {
+          "default": "basic",
+          "enum": [
+            "basic",
+            "bearer"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "secret": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "title": "Secret",
+          "type": "string"
+        },
+        "username": {
+          "default": "dsp",
+          "pattern": "^[A-Za-z0-9._@-]{1,128}$",
+          "title": "Username",
+          "type": "string"
+        }
+      },
+      "required": [
+        "secret"
+      ],
+      "title": "GitCredential",
+      "type": "object"
+    },
+    "SourceSpec": {
+      "additionalProperties": false,
+      "description": "Where the workspace snapshot comes from (ARCHITECTURE section 4.4).\n\n* ``synthetic`` (test mode only) writes generated files;\n* ``upload``: a ZIP received by ``POST /api/uploads``, extracted by the safe extractor;\n* ``git``: an HTTPS URL on the operator's Git-host allowlist, optional temporary credential;\n* ``github`` / ``azure-devops``: a repository picked from the provider's listing; the backend\n  turns it into a ``git`` source with the session's token (the scanner never sees these);\n* ``local``: a relative path under an operator-allowlisted read-only mount.\n\n``history`` asks for the Git history scan (``--depth 500``, Q-02); the default is depth 1.",
+      "properties": {
+        "alias": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Alias"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitCredential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/SyntheticFile"
+          },
+          "maxItems": 2000,
+          "title": "Files",
+          "type": "array"
+        },
+        "history": {
+          "default": false,
+          "title": "History",
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "synthetic",
+            "upload",
+            "git",
+            "github",
+            "azure-devops",
+            "local"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "organization": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,48}[A-Za-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Organization"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        },
+        "path": {
+          "default": "",
+          "maxLength": 512,
+          "title": "Path",
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_-](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9_-])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ref"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._-]{1,100}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repo"
+        },
+        "repository": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_-](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9_-])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repository"
+        },
+        "upload_id": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upload Id"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 12,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "SourceSpec",
+      "type": "object"
+    },
+    "SyntheticFile": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "default": "",
+          "maxLength": 4000000,
+          "title": "Content",
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "repeat": {
+          "default": 1,
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Repeat",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "SyntheticFile",
+      "type": "object"
+    },
+    "ToolSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "scenario": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FakeScenario"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "selected": {
+          "default": true,
+          "title": "Selected",
+          "type": "boolean"
+        },
+        "timeout_seconds": {
+          "anyOf": [
+            {
+              "maximum": 7200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Seconds"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ToolSelection",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "egress": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EgressGrant"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "global_timeout_seconds": {
+      "default": 3600,
+      "maximum": 14400,
+      "minimum": 1,
+      "title": "Global Timeout Seconds",
+      "type": "integer"
+    },
+    "job_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Job Id",
+      "type": "string"
+    },
+    "options": {
+      "$ref": "#/$defs/AnalysisOptions"
+    },
+    "source": {
+      "$ref": "#/$defs/SourceSpec"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/ToolSelection"
+      },
+      "maxItems": 16,
+      "minItems": 1,
+      "title": "Tools",
+      "type": "array"
+    }
+  },
+  "required": [
+    "job_id",
+    "source",
+    "tools"
+  ],
+  "title": "JobRequest",
+  "type": "object"
+}

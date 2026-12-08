@@ -1,0 +1,6 @@
+# Platform Gitleaks configuration (ADR-018). Passed with --config, so a repository's own
+# .gitleaks.toml is never loaded. Built-in rules of the pinned release, no extra allowlist.
+title = "dsp-platform"
+
+[extend]
+useDefault = true

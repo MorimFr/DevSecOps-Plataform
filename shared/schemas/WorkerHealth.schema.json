@@ -1,0 +1,192 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v2",
+  "$defs": {
+    "VulnDbInfo": {
+      "additionalProperties": false,
+      "description": "The Trivy vulnerability database in the scanner's tool cache (ADR-013).",
+      "properties": {
+        "age_hours": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Age Hours"
+        },
+        "digest": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Digest"
+        },
+        "downloaded_at": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Downloaded At"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "next_update": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next Update"
+        },
+        "present": {
+          "title": "Present",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Schema Version"
+        },
+        "stale": {
+          "default": true,
+          "title": "Stale",
+          "type": "boolean"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        }
+      },
+      "required": [
+        "present"
+      ],
+      "title": "VulnDbInfo",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "active_job": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Active Job"
+    },
+    "instance_id": {
+      "title": "Instance Id",
+      "type": "string"
+    },
+    "residual_workspaces": {
+      "default": 0,
+      "title": "Residual Workspaces",
+      "type": "integer"
+    },
+    "sandbox_abi": {
+      "default": 0,
+      "title": "Sandbox Abi",
+      "type": "integer"
+    },
+    "sandbox_min_abi": {
+      "default": 6,
+      "title": "Sandbox Min Abi",
+      "type": "integer"
+    },
+    "service": {
+      "const": "scanner",
+      "title": "Service",
+      "type": "string"
+    },
+    "status": {
+      "const": "ok",
+      "title": "Status",
+      "type": "string"
+    },
+    "test_mode": {
+      "title": "Test Mode",
+      "type": "boolean"
+    },
+    "vulnerability_db": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VulnDbInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "workspace_free_bytes": {
+      "title": "Workspace Free Bytes",
+      "type": "integer"
+    },
+    "workspaces_mounted": {
+      "title": "Workspaces Mounted",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "status",
+    "service",
+    "instance_id",
+    "active_job",
+    "workspaces_mounted",
+    "workspace_free_bytes",
+    "test_mode"
+  ],
+  "title": "WorkerHealth",
+  "type": "object"
+}

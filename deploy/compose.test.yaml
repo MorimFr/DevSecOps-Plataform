@@ -1,0 +1,23 @@
+# Test overlay (Phase 02 integration and security tests only, never for real use):
+#   docker compose -p dsp -f deploy/compose.yaml -f deploy/compose.test.yaml up -d
+# Enables synthetic sources and the fake adapters, the test-only egress probe and the
+# /api/test/egress gateway snapshot, and shortens retention and SonarQube re-verification so
+# the 60-minute and 5-minute behaviours can be exercised in seconds. Values are bounded in code.
+services:
+  backend:
+    environment:
+      DSP_TEST_MODE: "1"
+      DSP_RETENTION_SECONDS: "60"
+      DSP_SONAR_REVERIFY_SECONDS: "30"
+  scanner:
+    environment:
+      DSP_TEST_MODE: "1"
+    volumes:
+      # Phase 04: one synthetic local source (committed fixture), read-only like any operator
+      # mount (deploy/tests/sources_check.py).
+      - type: bind
+        source: ./tests/fixtures/local-source
+        target: /mnt/sources/fixture
+        read_only: true
+        bind:
+          create_host_path: false

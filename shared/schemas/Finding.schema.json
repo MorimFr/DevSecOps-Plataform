@@ -1,0 +1,286 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v2",
+  "$defs": {
+    "Category": {
+      "enum": [
+        "SAST",
+        "SCA",
+        "SECRETS",
+        "IAC",
+        "QUALITY"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "FindingKind": {
+      "description": "What a finding is (Phase 03, section 6). Kinds are never merged with each other: a code\nsmell is not a vulnerability, a security hotspot is a point to review, not a confirmed\nvulnerability, and a vulnerable dependency is not a flaw in the analysed code.",
+      "enum": [
+        "VULNERABILITY",
+        "BUG",
+        "CODE_SMELL",
+        "SECURITY_HOTSPOT",
+        "VULNERABLE_DEPENDENCY",
+        "MISCONFIGURATION",
+        "SECRET",
+        "LICENSE"
+      ],
+      "title": "FindingKind",
+      "type": "string"
+    },
+    "FindingSource": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Tool",
+          "type": "string"
+        },
+        "tool_rule_id": {
+          "maxLength": 256,
+          "title": "Tool Rule Id",
+          "type": "string"
+        },
+        "tool_severity": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Severity"
+        },
+        "tool_version": {
+          "maxLength": 64,
+          "title": "Tool Version",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "tool",
+        "tool_rule_id",
+        "tool_version"
+      ],
+      "title": "FindingSource",
+      "type": "object"
+    },
+    "Location": {
+      "additionalProperties": false,
+      "properties": {
+        "end_line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Line"
+        },
+        "path": {
+          "maxLength": 1024,
+          "title": "Path",
+          "type": "string"
+        },
+        "start_line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Line"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "Location",
+      "type": "object"
+    },
+    "PackageRef": {
+      "additionalProperties": false,
+      "description": "A dependency named by a lockfile or manifest (vulnerable dependencies, licences).",
+      "properties": {
+        "ecosystem": {
+          "maxLength": 32,
+          "title": "Ecosystem",
+          "type": "string"
+        },
+        "fixed_version": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fixed Version"
+        },
+        "name": {
+          "maxLength": 256,
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ecosystem",
+        "name"
+      ],
+      "title": "PackageRef",
+      "type": "object"
+    },
+    "Severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ],
+      "title": "Severity",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "category": {
+      "$ref": "#/$defs/Category"
+    },
+    "cve": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16,
+      "title": "Cve",
+      "type": "array"
+    },
+    "cwe": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16,
+      "title": "Cwe",
+      "type": "array"
+    },
+    "description": {
+      "default": "",
+      "maxLength": 4096,
+      "title": "Description",
+      "type": "string"
+    },
+    "fingerprint": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Fingerprint",
+      "type": "string"
+    },
+    "id": {
+      "maxLength": 64,
+      "title": "Id",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/FindingKind"
+    },
+    "location": {
+      "$ref": "#/$defs/Location"
+    },
+    "package": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PackageRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "references": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 8,
+      "title": "References",
+      "type": "array"
+    },
+    "secret_hint": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Secret Hint"
+    },
+    "severity": {
+      "$ref": "#/$defs/Severity"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/FindingSource"
+      },
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    },
+    "suppressed_in_source": {
+      "default": false,
+      "title": "Suppressed In Source",
+      "type": "boolean"
+    },
+    "title": {
+      "maxLength": 512,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "fingerprint",
+    "sources",
+    "category",
+    "kind",
+    "severity",
+    "title",
+    "location"
+  ],
+  "title": "Finding",
+  "type": "object"
+}
