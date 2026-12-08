@@ -270,7 +270,7 @@ Azure DevOps uses Microsoft Entra ID (MSAL, authorization code + PKCE); the lega
 ### 9.8 Disconnecting and revoking
 
 Disconnecting (or the session ending) removes the token from the platform's memory. It does **not** revoke it at the
-provider (ADR-033 item 6, RR-9): the token stays valid until it expires (GitHub user tokens 8 h, Entra access tokens
+provider (ADR-033 item 6; RR-9, accepted by the owner): the token stays valid until it expires (GitHub user tokens 8 h, Entra access tokens
 about 1 h). To revoke it:
 
 - GitHub App: GitHub → Settings → Applications → **Authorized GitHub Apps** → Revoke. PAT: delete it in Developer

@@ -6,6 +6,8 @@
 > Last revision: 2026-12-07 (Phase 01 gate: ADR-025/026 approved. Phase 02 final review: ADR-027 approved,
 > ADR-028 approved as option C and implemented, ADR-029 approved at the Phase 02 gate and amended in Phase 03).
 > Phase 03 (2026-12-08): ADR-030, ADR-031 and ADR-032 proposed. Phase 04 (2026-12-08): ADR-033 proposed; ADR-034 approved by the owner (project CI).
+> Phase 04 gate (2026-12-08, owner's Phase 05 & 06 brief): ADR-030 approved as option C; ADR-031, ADR-032 and
+> ADR-033 approved as proposed.
 
 | ID | Title | Status |
 |---|---|---|
@@ -38,10 +40,10 @@
 | ADR-027 | **Internal authorization by network identity; worker secret verifier** | **Approved** (Phase 02 final review, 2026-12-07; H-28 kept as a continuously validated hypothesis) |
 | ADR-028 | **Separate browser origin for the native SonarQube UI** | **Approved — option C** (`sonar.localhost`, same port; option B only if H-29 fails). Implemented |
 | ADR-029 | **Landlock confinement of tool processes (same-UID isolation)** | **Approved** (Phase 02 gate, 2026-12-08). Amended in Phase 03 (owner instruction): minimum ABI 6, guard covers times and xattrs, analysis stopped when the snapshot cannot be restored |
-| ADR-030 | **SonarJS (JavaScript, TypeScript, CSS) under the tool sandbox** | **Proposed** (Phase 03). Implemented as option C (UNAVAILABLE, reported); options A/B need the owner's decision |
-| ADR-031 | **Trivy Java index DB not fetched; Java archives skipped** | **Proposed** (Phase 03; narrows ADR-013) |
-| ADR-032 | **Phase 03 normalization and tool-execution details** | **Proposed** (Phase 03; refines ARCHITECTURE §6–8) |
-| ADR-033 | **Phase 04 source-provider and session details** | **Proposed** (Phase 04; refines ARCHITECTURE §4.4, §10 and SECURITY §4–5) |
+| ADR-030 | **SonarJS (JavaScript, TypeScript, CSS) under the tool sandbox** | Approved (owner, 2026-12-08): **option C**, SonarJS stays off and the gap is reported |
+| ADR-031 | **Trivy Java index DB not fetched; Java archives skipped** | Approved (owner, 2026-12-08; narrows ADR-013) |
+| ADR-032 | **Phase 03 normalization and tool-execution details** | Approved (owner, 2026-12-08; refines ARCHITECTURE §6–8) |
+| ADR-033 | **Phase 04 source-provider and session details** | Approved (owner, 2026-12-08; refines ARCHITECTURE §4.4, §10 and SECURITY §4–5) |
 | ADR-034 | **Project CI on GitHub Actions (revises Q-07 / NFR-MNT-07)** | **Approved** (owner, 2026-12-08) |
 
 ---
@@ -616,7 +618,7 @@ where they differ:
   now also changes times and attributes), `scanner/tests/test_jobs.py` (refusal below ABI 6, lost integrity
   fails the job), `deploy/tests/engine_check.py` (isolation section).
 
-## ADR-030 — SonarJS (JavaScript, TypeScript, CSS) under the tool sandbox *(Proposed — Phase 03)*
+## ADR-030 — SonarJS (JavaScript, TypeScript, CSS) under the tool sandbox *(Approved — option C, owner, 2026-12-08)*
 
 **Context:** SonarQube's JavaScript/TypeScript/CSS analyzer (SonarJS) runs its rules in a Node.js "bridge server" that
 the scanner starts as a child process; the bridge **listens on a local TCP port** and the analyzer talks to it over
@@ -639,13 +641,17 @@ explicit: isolation is not reduced to fit an incompatible tool.
 **Recommendation:** B, after H-31 is verified, as a separate change with its own negative tests (bind outside the
 port refused, the bridge cannot read outside the snapshot, connect from other tools to the port refused). Until the
 owner decides, C stays: the coverage report states the gap.
+**Decision (owner, 2026-12-08): option C.** SonarJS stays disabled under the current sandbox restrictions.
+JavaScript, TypeScript and CSS remain reported as `UNAVAILABLE` for SonarQube in the coverage report and in every
+export. The Landlock ruleset is never weakened to enable it. Options A and B are not pursued, so H-31 is not
+tested; reopening the question needs a new ADR.
 
-## ADR-031 — Trivy Java index DB not fetched; Java archives skipped *(Proposed — Phase 03, narrows ADR-013)*
+## ADR-031 — Trivy Java index DB not fetched; Java archives skipped *(Approved — owner, 2026-12-08; narrows ADR-013)*
 
 **Context:** ADR-013 lists the Trivy DB **and** the Java DB in `tool_cache`. Trivy uses the Java index DB only to
 identify JAR/WAR/EAR files by checksum; it is a second large OCI artifact. COVERAGE-MATRIX §5 already marks vendored
 binaries (JAR/WAR, Go binaries) **UNAVAILABLE**: the platform analyses sources and lockfiles, not build outputs.
-**Decision (proposed):**
+**Decision (approved as proposed by the owner, 2026-12-08):**
 - The maintenance window fetches only `trivy-db:2` (`mirror.gcr.io`, then `ghcr.io`). The Java DB is not fetched.
 - Scans pass `--skip-java-db-update` and `--skip-files **/*.jar,**/*.war,**/*.ear`, so Trivy never needs the Java DB
   and never tries to reach a network for it; detected archives are reported as `java-archives: UNAVAILABLE`.
@@ -654,7 +660,7 @@ binaries (JAR/WAR, Go binaries) **UNAVAILABLE**: the platform analyses sources a
 **Consequence:** the approved behaviour of ADR-013 is narrowed (one artifact instead of two). Coverage is unchanged
 relative to COVERAGE-MATRIX §5, and the gap is always reported.
 
-## ADR-032 — Phase 03 normalization and tool-execution details *(Proposed — Phase 03)*
+## ADR-032 — Phase 03 normalization and tool-execution details *(Approved — owner, 2026-12-08)*
 
 Choices made while implementing ARCHITECTURE §6–8 that refine what the approved documents say. None adds a
 component, a dependency, a privilege or a data flow outside the threat model.
@@ -703,7 +709,7 @@ component, a dependency, a privilege or a data flow outside the threat model.
    is kept: `downloaded_at` stays the time of the first download of that artifact, and the DB age, the staleness
    warning and the date shown with the results come from the DB's own `updated_at`.
 
-## ADR-033 — Phase 04 source-provider and session details *(Proposed — Phase 04)*
+## ADR-033 — Phase 04 source-provider and session details *(Approved — owner, 2026-12-08)*
 
 Choices made while implementing the Phase 04 source providers (ARCHITECTURE §4.4 and §10, SECURITY §4–5) that refine
 what the approved documents say. None adds a container, a privilege, a network or a data flow outside the threat

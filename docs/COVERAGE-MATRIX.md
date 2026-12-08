@@ -49,7 +49,7 @@ commit is the H-16 evidence. A language with no rule is `UNAVAILABLE` for Semgre
 | Language | SonarQube CB (CLI, no build) | Semgrep CE (vendored rules) | Notes |
 |---|---|---|---|
 | Python | FULL | FULL (337 rules) | |
-| JavaScript / TypeScript / JSX / Vue | **UNAVAILABLE**: SonarJS needs a Node.js bridge server listening on a TCP port; tool sandboxes deny `bind` (ADR-029, ADR-030 proposed) | FULL (173 JS + 32 TS rules) | Not a SAST gap (Semgrep), but SonarQube's quality rules are missing: such analyses are at best `PARTIAL`. |
+| JavaScript / TypeScript / JSX / Vue | **UNAVAILABLE**: SonarJS needs a Node.js bridge server listening on a TCP port; tool sandboxes deny `bind` (ADR-029; ADR-030 approved as option C) | FULL (173 JS + 32 TS rules) | Not a SAST gap (Semgrep), but SonarQube's quality rules are missing: such analyses are at best `PARTIAL`. |
 | CSS / SCSS / Less | **UNAVAILABLE** (SonarJS, as above) | — | |
 | Go | FULL | FULL (78) | |
 | PHP | FULL | FULL (65) | |

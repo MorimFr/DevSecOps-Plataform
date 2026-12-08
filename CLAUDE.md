@@ -8,11 +8,11 @@ A private, self-hosted, Docker-first DevSecOps platform. It runs SonarQube Commu
 and Checkov on demand and consolidates the results in a React UI. Read [README.md](README.md), then
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).
 
-**Current phase: 04 — Source Providers, implemented and awaiting human review** (Phase 02 approved with ADR-028
-option C and ADR-029; Phase 03 technical gate approved 2026-12-08 under the owner's Phase 03 & 04 brief; ADR-030…033
-proposed; RR-9 awaits the owner). Phase 05 needs explicit approval. See
-[docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md),
-[docs/reviews/PHASE-03-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-03-IMPLEMENTATION-REPORT.md) and
+**Current phase: 05 — Reporting Engine, in progress** on `feat/phase-05-reporting-engine` (Phases 00–04 approved;
+Phase 04 PR #1 merged 2026-12-08; ADR-030 approved as option C, ADR-031…034 approved, RR-9 accepted with the UI
+notice as its condition). Phase 06 (Frontend & UX) starts only after the owner approves the Phase 05 gate and merges
+its PR, on its own branch `feat/phase-06-frontend-ux`. See
+[docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md) and
 [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
 
 ## Process rules (non-negotiable)
@@ -39,8 +39,8 @@ The phase gates and the other process rules still apply. This workflow never aut
 **CI status:** ADR-034 (approved by the owner on 2026-12-08, revising Q-07 / NFR-MNT-07) adds the project's CI:
 `.github/workflows/ci.yml` (fast CI on every pull request) and `.github/workflows/heavy-tests.yml` (heavy groups by
 `workflow_dispatch`: `sec`, `int`, `tools`, `sources`, `gate` or `all`). `test-browser` and `test-perf` stay local.
-GitHub runs `workflow_dispatch` only for a workflow that exists on the default branch, so until the owner brings it to
-`main` the heavy groups may have to run locally. CI only validates this project. It is never the platform's analysis
+GitHub runs `workflow_dispatch` only for a workflow that exists on the default branch; both workflows are on `main`
+since 2026-12-08, and a dispatch on a phase branch runs that branch's copy (`--ref`). CI only validates this project. It is never the platform's analysis
 engine.
 
 1. **One branch per phase.** Open the PR as a draft on the first push, so the fast CI runs from the start. The owner

@@ -1,7 +1,8 @@
 # Implementation Plan
 
-> Status: **Phase 04 implementation revision (2026-12-08)**; current phase 04 — Source Providers (implemented,
-> awaiting human review; Phase 03 technical gate approved 2026-12-08 under the owner's Phase 03 & 04 brief). For every phase: objectives, dependencies, tasks,
+> Status: **Phase 05 revision (2026-12-08)**; current phase 05 — Reporting Engine (in progress, branch
+> `feat/phase-05-reporting-engine`). Phase 04 approved by the owner (PR #1 merged 2026-12-08; ADR-030 option C,
+> ADR-031…033 approved, RR-9 accepted). Phase 06 starts only after the Phase 05 gate and merge. For every phase: objectives, dependencies, tasks,
 > deliverables, tests and measurable acceptance criteria. **No phase starts without explicit human approval of the
 > previous gate.** Test IDs refer to [TESTING-STRATEGY.md](TESTING-STRATEGY.md).
 
@@ -58,7 +59,7 @@ hypothesis is resolved.**
 | H-28 | A container with `cap_drop: ALL` cannot obtain a TCP connection to another container under a third container's source address, so the peer address is a sound identity (ADR-027) | 02 / 07 | Mutual authentication per listener (bearer secret per caller) |
 | H-29 | `*.localhost` host names resolve to loopback in the operator's browsers without host configuration (RFC 6761), including through the SSH tunnel (ADR-028 option C) | before 03 | ADR-028 option B (second loopback port) |
 | H-30 | Every supported host kernel offers Landlock ABI ≥ 6 (filesystem incl. truncate, TCP rules, signal and abstract-socket scopes) to the scanner container under the default seccomp profile (ADR-029) | 02 (Docker Desktop) / 08 (native Linux, VPS, Azure) | Below ABI 6 the platform refuses every analysis (fail closed: worker `503 SANDBOX_UNAVAILABLE`, preflight blocks; ADR-029 amendment, Phase 03) |
-| H-31 | The pinned SonarJS plugin (14.6.0.46571) uses an already running bridge when `SONARJS_EXISTING_NODE_PROCESS_PORT` is set, and never starts or binds its own Node.js process (ADR-030 option B) | after the owner's ADR-030 decision | Option C stays: JavaScript/TypeScript/CSS `UNAVAILABLE` for SonarQube, reported |
+| H-31 | The pinned SonarJS plugin (14.6.0.46571) uses an already running bridge when `SONARJS_EXISTING_NODE_PROCESS_PORT` is set, and never starts or binds its own Node.js process (ADR-030 option B) | not pursued (ADR-030 approved as option C, 2026-12-08) | Option C stays: JavaScript/TypeScript/CSS `UNAVAILABLE` for SonarQube, reported |
 | H-32 | The GitHub-hosted `ubuntu-24.04` runners (kernel 7.0 azure, per the runner-images readme) offer Landlock ABI ≥ 6 to an unprivileged container, cgroup v2 swap accounting, and enough memory and disk for the stack, so `test-int`, `test-tools`, `test-sources`, `test-sec` and `test-gate` can run there (ADR-034) | first dispatch of `heavy-tests.yml` (runner probe and preflight) | The affected groups stay local; the sandbox is never weakened to fit a runner |
 
 H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: they use named volumes.
@@ -92,7 +93,7 @@ H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: t
 
 | ID | Outcome | Evidence |
 |---|---|---|
-| H-06 | **Superseded (ADR-032 item 7, proposed).** Trivy's own downloader is never used: a confined standard-library fetcher pulls `trivy-db:2` through the gateway maintenance window (`mirror.gcr.io`, then `ghcr.io`, whose blobs redirect to `pkg-containers.githubusercontent.com`) and verifies the layer digest and size. It works end to end, so the build-time fallback is not needed. | `make test-tools` (DB section), `scanner/tests/test_vulndb.py` |
+| H-06 | **Superseded (ADR-032 item 7, approved 2026-12-08).** Trivy's own downloader is never used: a confined standard-library fetcher pulls `trivy-db:2` through the gateway maintenance window (`mirror.gcr.io`, then `ghcr.io`, whose blobs redirect to `pkg-containers.githubusercontent.com`) and verifies the layer digest and size. It works end to end, so the build-time fallback is not needed. | `make test-tools` (DB section), `scanner/tests/test_vulndb.py` |
 | H-09 | **Confirmed** on Community Build 26.12: public `dsp-*` project, project analysis token (create, revoke, absence by search), Compute Engine task status, issues, hotspots, measures, quality gate, project deletion. Cancelling a CE task is unit-tested only (no CE task was pending when the integration cancel ran). | `make test-tools`, `make test-int` (discard), `backend/tests/test_sonar_analysis.py`, `test_sonar_flow.py` |
 | H-10 | **Confirmed.** `-Dproject.settings=<platform file>` plus `-D` overrides: a repository `sonar-project.properties` with another host, key and `sonar.exclusions=**/*` changed nothing. | `make test-tools` (malicious repository; ST-CFG-01, ST-NET-03) |
 | H-15 | **Confirmed** on the pinned versions: Gitleaks `--redact`, `--exit-code 0`, `--max-target-megabytes`; Checkov `--soft-fail`, `--skip-download`, `--download-external-modules false`; Semgrep `--metrics off`, `--disable-version-check`, `--oss-only`. Findings never fail a tool (FT-CLS-03). | `scanner/tests/test_real_adapters.py`, `make test-tools` |
@@ -101,7 +102,7 @@ H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: t
 | H-17 | **Resolved.** Checkov analyses Ansible (FULL, 8 policies) and Azure Pipelines (REDUCED: 4 policies, jobs and stages only). Helm and Kustomize are UNAVAILABLE (no renderer). SonarQube CB analyses Kubernetes manifests but reported nothing on Helm templates or Ansible, so no coverage is claimed for them. | `make test-tools` (coverage probes) |
 | H-21 | **Confirmed for the synthetic fixtures.** With no route out and the gateway closed, every tool finished well within its timeout: vulnerable repository, Gitleaks 1 s, Semgrep 318 s, Trivy 1 s, Checkov 12 s, SonarScanner 25 s. A forced timeout is honoured (`TIMED_OUT`, no process left). | `make test-tools` |
 | H-24 | **Confirmed for the PT-03 fixture on this workstation** (4.73 GiB Docker VM, below the R-27 prerequisite): a 996 MiB snapshot (4 × 248 MiB data files, ~270k lines, IaC) peaked at 1,802 MiB in the scanner (limit 2,816 MiB, snapshot on tmpfs included) and 3,626 MiB for the stack; no OOM kill; `PARTIAL` with reasons (Gitleaks skipped the oversized files, SonarQube JS). PT-02b (~50k lines): 2,695 MiB. A source-only 1 GiB repository and a Linux host: Phase 08. | `make test-perf` |
-| H-31 | **Not tested.** ADR-030 is still Proposed, and option C (SonarJS off, reported) is in force. | — |
+| H-31 | **Not pursued.** The owner approved ADR-030 option C on 2026-12-08: SonarJS stays off and the gap is reported. | — |
 
 ### Phase 04 outcomes (2026-12-08, same workstation; evidence in the Phase 04 report)
 
@@ -294,7 +295,7 @@ Engine leaves in `sonarqube_data/temp` after a task and after a restart (SECURIT
 
 ---
 
-## Phase 04 — Source Providers *(implemented 2026-12-08, awaiting human review; report:
+## Phase 04 — Source Providers *(approved by the owner 2026-12-08, PR #1 merged; report:
 [PHASE-04-IMPLEMENTATION-REPORT.md](reviews/PHASE-04-IMPLEMENTATION-REPORT.md))*
 
 **Objectives:** GitHub, Azure DevOps (Entra), Git URL (public/private), local directory, ZIP.
@@ -326,7 +327,7 @@ ST-PRV-01…03 (manual for real accounts), ST-EXEC-01…03.
 
 ---
 
-## Phase 05 — Reporting Engine
+## Phase 05 — Reporting Engine *(in progress, approved to start by the owner 2026-12-08)*
 
 **Objectives:** result APIs and JSON/HTML/PDF exports with classification, coverage and limitations.
 **Dependencies:** Phase 03.

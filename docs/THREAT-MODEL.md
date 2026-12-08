@@ -264,7 +264,7 @@ condition below is binding: a deployment that does not meet it is outside the ac
 - **Recommendation:** accept.
 - **Owner decision:** **accepted.**
 
-### RR-9 — Provider tokens remain valid at the provider after disconnect *(Phase 04, owner decision pending)*
+### RR-9 — Provider tokens remain valid at the provider after disconnect *(Phase 04, accepted by the owner 2026-12-08)*
 - **Description:** disconnecting a provider, deleting the session or its expiry removes the token from the platform's
   memory, but the provider keeps honouring it until it expires: a GitHub user access token for up to 8 h, an Entra
   access token for about 1 h, refresh tokens longer. Someone who copied the token before the disconnect (only possible
@@ -275,7 +275,10 @@ condition below is binding: a deployment that does not meet it is outside the ac
   the authorization in the provider's settings (RUNBOOK §9). Revocation by the platform would need a write call to
   the provider, excluded by the read-only allowlist (ADR-033 item 6).
 - **Recommendation:** accept. Revisit if a provider offers a per-token revocation that the read-only design can use.
-- **Owner decision:** pending (Phase 04 review).
+- **Owner decision:** **accepted** (2026-12-08). Disconnecting removes the token from the platform's memory but does
+  not revoke the authorization at GitHub or Microsoft. The UI (Phase 06) must say so explicitly at the disconnect
+  action and explain how to revoke the authorization at the provider (RUNBOOK §9.8). No remote revocation and no
+  additional provider permission are added.
 
 ### Summary
 
@@ -289,7 +292,7 @@ condition below is binding: a deployment that does not meet it is outside the ac
 | RR-6 | Coverage gaps by design | H | M | Accept (P-05) | **Accepted** |
 | RR-7 | Host swap/hibernation/crash dumps | L | M | Accept | **Accepted with condition:** host swap, hibernation and crash-dump protections applied before use with sensitive data |
 | RR-8 | Log metadata on disk | M | L | Accept | **Accepted** |
-| RR-9 | Provider token valid at the provider after disconnect | L | M | Accept | Pending (Phase 04) |
+| RR-9 | Provider token valid at the provider after disconnect | L | M | Accept | **Accepted with condition:** the UI states that disconnecting does not revoke the authorization and explains how to revoke it at the provider |
 
 ## 7. Review log
 
@@ -305,3 +308,4 @@ condition below is binding: a deployment that does not meet it is outside the ac
 | 2026-12-08 | 03 | New data flows: backend → worker scan request carrying the SonarQube analysis token → SonarScanner environment → SonarQube `:9000` over `core`; backend → SonarQube Web API (Compute Engine task, issues, hotspots, measures, quality gate, token revocation); worker → confined fetcher → gateway maintenance window → Trivy registries → `tool_cache` volume (persistent, DB only); tools → read-only DB. New T-33 (token), T-34 (DB poisoning / window abuse), T-35 (secrets and hostile text in tool output). T-07 controls implemented for the five tools. |
 | 2026-12-08 | 04 | New data flows: browser → backend session cookie (`dsp_session`); browser → provider authorization page → backend callback (`code`, `state`) → provider token endpoint (allowlisted client, MSAL for Entra) → in-memory session; backend → GitHub / Azure DevOps read-only APIs (listings); backend → worker job request carrying the clone credential → git environment → gateway acquisition window → Git host; operator overlay → read-only `/mnt/sources/<alias>` → local copy into the workspace; scanner → backend list of local aliases. New T-36 (sessions), T-37 (credential path), T-38 (token valid after disconnect, RR-9), T-39 (local sources), T-40 (hostile provider data), T-41 (attributes hiding history). T-01…T-06, T-08, T-13 and T-19 controls implemented (ST-PRV-03 manual, not run). RR-9 added, owner decision pending. |
 | 2026-12-08 | 04 (CI) | ADR-034 approved by the owner (Q-07 / NFR-MNT-07 revised). New data flow: repository → GitHub-hosted runner (public code, synthetic secrets generated per run) → public logs and 7-day artifacts. New T-42 (CI supply chain). No platform data flow changes. |
+| 2026-12-08 | 04 (gate) | RR-9 accepted by the owner, with the UI notice as its condition. ADR-030 (option C), ADR-031, ADR-032 and ADR-033 approved. |

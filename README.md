@@ -3,14 +3,12 @@
 A private, lightweight, modular, **self-hosted** and **Docker-first** platform that runs security and code-quality
 analyses on demand and consolidates the results of several tools in one web interface.
 
-> **Status: Phase 04 — Source Providers implemented, awaiting human review** (branch
-> `feat/phase-04-source-providers`; see
-> [docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md)). ZIP upload,
-> Git URL and local directories work end to end through the API. GitHub and Azure DevOps sign-in are implemented and
-> tested against fakes and the real MSAL library, but **not yet validated with real registrations** (owner action,
-> RUNBOOK §9.5–9.6). **Phase 03 — Scanner Integration: technical gate approved** on 2026-12-08
-> ([report](docs/reviews/PHASE-03-IMPLEMENTATION-REPORT.md)). ADR-030…033 await the owner. The web UI for sources
-> arrives in Phase 06.
+> **Status: Phase 05 — Reporting Engine in progress** (branch `feat/phase-05-reporting-engine`). **Phases 00–04 are
+> approved** ([Phase 04 report](docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md)): ZIP upload, Git URL and local
+> directories work end to end through the API. GitHub and Azure DevOps sign-in are implemented and tested against
+> fakes and the real MSAL library, but **not yet validated with real registrations** (owner action, RUNBOOK
+> §9.5–9.6). ADR-030 (option C: SonarJS off, reported), ADR-031…033 approved; RR-9 accepted. The web UI arrives in
+> Phase 06.
 
 ## What it does
 

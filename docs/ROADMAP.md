@@ -1,12 +1,10 @@
 # Roadmap
 
-> Status (2026-12-08): **Phases 00–02 approved by the owner. Phase 03 — Scanner Integration: technical gate approved**
-> (see [reviews/PHASE-03-IMPLEMENTATION-REPORT.md](reviews/PHASE-03-IMPLEMENTATION-REPORT.md); ADR-030…032 await the
-> owner). **Phase 04 — Source Providers implemented, awaiting human review** under the owner's Phase 03 & 04 brief (see
-> [reviews/PHASE-04-IMPLEMENTATION-REPORT.md](reviews/PHASE-04-IMPLEMENTATION-REPORT.md); ADR-033 and RR-9 await the
-> owner; GitHub/Azure DevOps need real registrations for ST-PRV-03 and H-11…H-14). Project CI on GitHub Actions approved
-> by the owner (ADR-034, revises Q-07). Phase 05 does not start without
-> explicit approval. Each phase ends with a gate that requires explicit human approval; the owner's brief allowed
+> Status (2026-12-08): **Phases 00–04 approved by the owner** (Phase 04 PR #1 merged; ADR-030 option C and
+> ADR-031…033 approved, RR-9 accepted; GitHub/Azure DevOps still need real registrations for ST-PRV-03 and
+> H-11…H-14). Project CI on GitHub Actions approved by the owner (ADR-034, revises Q-07). **Phase 05 — Reporting
+> Engine in progress** under the owner's Phase 05 & 06 brief. Phase 06 does not start before the Phase 05 gate is
+> approved and its PR merged. Each phase ends with a gate that requires explicit human approval; the owner's brief allowed
 > Phase 04 to start once the Phase 03 technical gate passed. Detailed per-phase content: [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
 
 ## 1. Phases
