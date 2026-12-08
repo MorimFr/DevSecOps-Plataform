@@ -1,0 +1,80 @@
+# Heavy tests (ADR-034), by manual dispatch only: one group or all of them, each group on its own fresh runner.
+# They build and start the full stack from the dispatched commit. Validates this project only; never the platform's
+# analysis engine. Minimal permissions, actions pinned by commit SHA, no repository secrets: bootstrap generates
+# synthetic secrets on the runner, and they die with the VM. test-browser and test-perf stay local (ADR-034).
+name: heavy-tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        description: Test group
+        type: choice
+        options: [all, sec, int, tools, sources, gate]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: heavy-${{ github.ref }}-${{ inputs.group }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      groups: ${{ steps.groups.outputs.groups }}
+    steps:
+      - id: groups
+        env:
+          GROUP: ${{ inputs.group }}
+        run: |
+          set -euo pipefail
+          case "$GROUP" in
+            all) echo 'groups=["sec","int","tools","sources","gate"]' >> "$GITHUB_OUTPUT" ;;
+            sec|int|tools|sources|gate) echo "groups=[\"$GROUP\"]" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unknown group: $GROUP" >&2; exit 1 ;;
+          esac
+
+  heavy:
+    name: test-${{ matrix.group }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    env:
+      DSP_PUBLIC_PORT: "3100"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Runner facts that decide what can run here (Landlock ABI >= 6, cgroup v2, memory, swap): recorded in the
+      # step summary of every run, never assumed.
+      - name: Runner probe
+        run: bash deploy/scripts/ci-heavy.sh probe | tee -a "$GITHUB_STEP_SUMMARY"
+      # Host settings that docs/RUNBOOK.md asks of every host (SonarQube's Elasticsearch). The runner VM is
+      # disposable; nothing else on it is changed.
+      - name: Host settings (vm.max_map_count)
+        run: sudo sysctl -w vm.max_map_count=524288
+      - name: Preflight
+        run: bash deploy/scripts/preflight.sh
+      - name: Run test-${{ matrix.group }}
+        env:
+          GROUP: ${{ matrix.group }}
+        run: bash deploy/scripts/ci-heavy.sh run "$GROUP"
+      - name: Collect diagnostics
+        if: always()
+        run: bash deploy/scripts/ci-heavy.sh collect "$RUNNER_TEMP/diagnostics"
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostics-${{ matrix.group }}
+          path: ${{ runner.temp }}/diagnostics
+          retention-days: 7
+          if-no-files-found: warn

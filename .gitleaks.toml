@@ -1,0 +1,21 @@
+# Gitleaks configuration for this repository's own secret scan (CI, ADR-034).
+# It extends the default rules and allowlists only the exact synthetic values that the tests use on purpose.
+# Each entry is a complete value, never a path or a rule: a real secret in the same file is still reported.
+title = "DevSecOps Platform repository scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic test values (never real credentials)"
+regexTarget = "secret"
+regexes = [
+    # deploy/tests/gate_check.sh: SonarQube's public default login, asserted to be REFUSED (ST-SQ).
+    '''^admin:admin$''',
+    # backend/tests/test_logging.py: a fake refresh token that the redaction logger must mask.
+    '''^rt-1234567890$''',
+    # backend/tests/test_sonar_flow.py: a synthetic SonarQube hotspot key.
+    '''^AZsynthetic-hotspot-1$''',
+    # deploy/tests/engine_check.py: the name of a retention-boundary probe analysis.
+    '''^retention-boundary-2$''',
+]
