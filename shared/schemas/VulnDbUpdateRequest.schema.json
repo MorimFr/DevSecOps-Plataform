@@ -1,0 +1,62 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v2",
+  "$defs": {
+    "EgressGrant": {
+      "additionalProperties": false,
+      "description": "Acquisition egress window handed to the scanner (ADR-021).",
+      "properties": {
+        "linger": {
+          "default": false,
+          "title": "Linger",
+          "type": "boolean"
+        },
+        "proxy_host": {
+          "default": "backend",
+          "title": "Proxy Host",
+          "type": "string"
+        },
+        "proxy_port": {
+          "default": 3128,
+          "title": "Proxy Port",
+          "type": "integer"
+        },
+        "target_host": {
+          "maxLength": 253,
+          "minLength": 3,
+          "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+          "title": "Target Host",
+          "type": "string"
+        },
+        "target_port": {
+          "default": 443,
+          "title": "Target Port",
+          "type": "integer"
+        },
+        "token": {
+          "maxLength": 128,
+          "minLength": 32,
+          "title": "Token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_host",
+        "token"
+      ],
+      "title": "EgressGrant",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Maintenance: fetch the Trivy DB through the gateway's maintenance window (ADR-013/021).",
+  "properties": {
+    "egress": {
+      "$ref": "#/$defs/EgressGrant"
+    }
+  },
+  "required": [
+    "egress"
+  ],
+  "title": "VulnDbUpdateRequest",
+  "type": "object"
+}

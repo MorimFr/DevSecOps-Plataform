@@ -49,6 +49,44 @@ def test_named_cases(statuses: list[ToolStatus], expected: AnalysisState) -> Non
     assert classify(statuses, **flags) is expected
 
 
+N, X, F = S.NOT_APPLICABLE, S.NOT_SELECTED, S.FAILED
+
+
+@pytest.mark.parametrize(
+    ("example", "statuses", "expected"),
+    [
+        # Backend half of FT-CLS-02: the COVERAGE-MATRIX section 7 examples, statuses in the order
+        # gitleaks, semgrep, trivy, checkov, sonarqube. The scanner half (content -> statuses) is
+        # scanner/tests/test_coverage_examples.py, with the same statuses.
+        ("python-poetry-dockerfile", (S.SUCCEEDED,) * 5, AnalysisState.COMPLETED),
+        (
+            "python-only-clean",
+            (S.SUCCEEDED, S.SUCCEEDED, N, N, S.SUCCEEDED),
+            AnalysisState.COMPLETED,
+        ),
+        ("polyglot-vulnerable", (S.SUCCEEDED,) * 4 + (S.LIMITED,), AnalysisState.PARTIAL),
+        ("java-maven", (S.SUCCEEDED, S.LIMITED, S.LIMITED, N, S.LIMITED), AnalysisState.PARTIAL),
+        (
+            "node-manifest-only",
+            (S.SUCCEEDED, S.SUCCEEDED, S.LIMITED, N, S.LIMITED),
+            AnalysisState.PARTIAL,
+        ),
+        (
+            "go-service-sonarqube-down",
+            (S.SUCCEEDED, S.SUCCEEDED, S.SUCCEEDED, N, F),
+            AnalysisState.PARTIAL,
+        ),
+        ("terraform-only-checkov-selected", (X, X, X, S.SUCCEEDED, X), AnalysisState.COMPLETED),
+        ("images-only", (N,) * 5, AnalysisState.FAILED),
+    ],
+)
+def test_coverage_matrix_examples(
+    example: str, statuses: tuple[ToolStatus, ...], expected: AnalysisState
+) -> None:
+    flags = {"user_cancelled": False, "acquisition_failed": False, "finalize_failed": False}
+    assert classify(statuses, **flags) is expected, example
+
+
 def test_flags_take_precedence() -> None:
     ok = [S.SUCCEEDED]
     assert classify(ok, user_cancelled=True, acquisition_failed=True, finalize_failed=True) is (

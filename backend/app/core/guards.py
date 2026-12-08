@@ -1,7 +1,10 @@
 """Request guards per route class (ADR-024).
 
 Pure ASGI middleware, so it runs before routing and before any body is read.
-Session-cookie checks are added with the session store (Phase 04).
+
+Phase 04: every state-changing request also needs a live session (``dsp_session`` cookie,
+``SameSite=Lax``), except ``POST /api/session``, which creates it (still under the custom
+header and ``Origin`` checks). The session is handed to the route in ``scope["state"]``.
 """
 
 from __future__ import annotations
@@ -11,10 +14,13 @@ import re
 from typing import Final
 
 from app.core.asgi import ASGIApp, Message, Receive, Scope, Send
+from app.sessions.store import SessionStore, session_id_from_cookie
 
 WRITE_METHODS: Final = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 CUSTOM_HEADER: Final = b"x-dsp-request"
 UPLOAD_PATH: Final = "/api/uploads"
+SESSION_PATH: Final = "/api/session"
+STATE_KEY: Final = "dsp_session"
 OAUTH_CALLBACK: Final = re.compile(r"^/api/providers/(github|azure-devops)/callback$")
 READ_FETCH_SITES: Final = frozenset({"same-origin", "none"})
 
@@ -82,10 +88,12 @@ class RequestGuardMiddleware:
         app: ASGIApp,
         allowed_hosts: frozenset[str],
         allowed_origins: frozenset[str],
+        sessions: SessionStore | None = None,
     ) -> None:
         self.app = app
         self.allowed_hosts = allowed_hosts
         self.allowed_origins = allowed_origins
+        self.sessions = sessions
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["path"] in UNGUARDED_PATHS:
@@ -101,6 +109,12 @@ class RequestGuardMiddleware:
         refusal = evaluate(
             scope["method"], scope["path"], headers, self.allowed_hosts, self.allowed_origins
         )
+        if refusal is None and self.sessions is not None:
+            session = self.sessions.get(session_id_from_cookie(headers.get("cookie")))
+            scope.setdefault("state", {})[STATE_KEY] = session
+            write = scope["method"].upper() in WRITE_METHODS
+            if write and session is None and scope["path"] != SESSION_PATH:
+                refusal = (403, "session_required")
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":

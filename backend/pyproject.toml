@@ -6,6 +6,9 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "fastapi>=0.120",
     "uvicorn>=0.38",
+    # Entra ID authorization code + PKCE for Azure DevOps (ADR-010). Its HTTP goes through the
+    # allowlisted client (app.providers.http); the token cache is in memory, one per session.
+    "msal>=1.31",
 ]
 
 [dependency-groups]
@@ -29,12 +32,17 @@ ignore = ["S101"]
 known-first-party = ["app", "dsp_common", "tests"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S105", "S106"]
+"tests/**" = ["S105", "S106", "S107"]
 
 [tool.mypy]
 strict = true
 python_version = "3.13"
 files = ["app", "dsp_common"]
+
+[[tool.mypy.overrides]]
+# MSAL ships no type information; it is used through a narrow, tested surface.
+module = ["msal", "msal.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -46,6 +54,9 @@ filterwarnings = [
     "error",
     "ignore::ResourceWarning",
     "ignore::pytest.PytestUnraisableExceptionWarning",
+    # MSAL's generic advice for every non-form_post flow; the query mode is deliberate
+    # (app/providers/azure_devops.py, ADR-033).
+    "ignore:response_mode='form_post' is recommended:UserWarning",
 ]
 
 [tool.coverage.run]

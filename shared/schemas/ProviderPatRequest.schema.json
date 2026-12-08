@@ -1,0 +1,31 @@
+{
+  "$comment": "Generated from dsp_common.contracts, contract v2",
+  "additionalProperties": false,
+  "description": "A personal access token (fallback): kept in the session's memory only, never shown again.\n\nGitHub: a fine-grained PAT with Contents: read. Azure DevOps: a PAT with Code: read and the\norganization it belongs to.",
+  "properties": {
+    "organization": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,48}[A-Za-z0-9])?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Organization"
+    },
+    "token": {
+      "maxLength": 512,
+      "minLength": 1,
+      "title": "Token",
+      "type": "string"
+    }
+  },
+  "required": [
+    "token"
+  ],
+  "title": "ProviderPatRequest",
+  "type": "object"
+}

@@ -25,8 +25,11 @@ from engine.jobs import (
     JobError,
     JobManager,
     JobNotFoundError,
+    SandboxUnavailableError,
     WorkspaceResidualError,
 )
+from engine.sandbox import confine
+from engine.sandbox.snapshot import GuardReport
 from engine.workspace import WorkspaceWipeError
 
 JOB = "f0" * 16
@@ -174,9 +177,7 @@ async def _one(data: bytes) -> AsyncIterator[bytes]:
 
 
 @pytest.mark.anyio
-async def test_upload_source_is_consumed_until_the_extractor_exists(
-    manager: JobManager,
-) -> None:
+async def test_corrupt_upload_fails_and_is_consumed(manager: JobManager) -> None:
     upload_id = "ab" * 16
     await manager.uploads.receive(upload_id, _one(b"PK\x03\x04"))
     req = JobRequest(
@@ -185,7 +186,7 @@ async def test_upload_source_is_consumed_until_the_extractor_exists(
         tools=[ToolSelection(id="fake-alpha")],
     )
     await run_to_end(manager, req)
-    assert manager.status(JOB).error_code == "EXTRACTOR_NOT_AVAILABLE"
+    assert manager.status(JOB).error_code == "ZIP_INVALID"
     assert not manager.uploads.exists(upload_id)
 
 
@@ -317,3 +318,40 @@ async def test_purge_all_reports_unconfirmed_wipes(
     monkeypatch.setattr(workspace_module.shutil, "rmtree", lambda *_a, **_k: None)
     with pytest.raises(WorkspaceWipeError):
         await manager.purge_all()
+
+
+@pytest.mark.anyio
+async def test_jobs_are_refused_below_the_required_landlock_abi(manager: JobManager) -> None:
+    # Phase 03 preliminary correction: untrusted code needs Landlock ABI >= 6 (fs, TCP, scopes).
+    assert confine.MIN_ABI == 6
+    manager.runner.sandbox_abi = confine.MIN_ABI - 1
+    with pytest.raises(SandboxUnavailableError) as info:
+        await manager.create(request())
+    assert info.value.status_code == 503
+    assert info.value.code == "SANDBOX_UNAVAILABLE"
+    assert JOB not in manager.jobs and not manager.workspaces.exists(JOB)
+    health = manager.health()
+    assert (health.sandbox_abi, health.sandbox_min_abi) == (5, 6)
+
+
+@pytest.mark.anyio
+async def test_lost_snapshot_integrity_fails_the_job(
+    manager: JobManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from engine import jobs as jobs_module
+
+    class Unrestorable:
+        def __init__(self, root: object) -> None:
+            del root
+
+        def check(self) -> GuardReport:
+            return GuardReport(changes=1, unrestorable=1)
+
+    monkeypatch.setattr(jobs_module, "SnapshotGuard", Unrestorable)
+    await run_to_end(manager, request())
+    status = manager.status(JOB)
+    assert status.phase is JobPhase.FAILED
+    assert status.error_code == "SNAPSHOT_INTEGRITY_LOST"
+    reasons = [t.reason for t in status.tools]
+    assert reasons[1:] == ["not run: snapshot integrity lost"] * 2
+    assert status.workspace_wiped

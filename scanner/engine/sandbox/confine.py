@@ -24,7 +24,13 @@ Policy (allow-list; everything else handled is denied):
 
 Not covered by Landlock (documented residual, mitigated elsewhere): ``chmod``/``chown``/
 ``utimes``/xattrs on readable files (the worker verifies and restores the snapshot metadata after
-each tool), UDP sockets (the scanner network has no route out; DNS answers only service names).
+each tool, and stops the analysis if it cannot), UDP sockets (the scanner network has no route
+out; DNS answers only service names).
+
+Minimum ABI (Phase 03 preliminary correction): **6**. Analyses process untrusted code, so every
+right above is required: filesystem with truncate (ABI 3), TCP rules (ABI 4) and the signal and
+abstract-socket scopes (ABI 6). Below it the launcher exits 125 and the worker refuses new jobs
+(``SANDBOX_UNAVAILABLE``); isolation is never reduced to fit an older kernel.
 """
 
 from __future__ import annotations
@@ -70,9 +76,11 @@ RX = RO | EXECUTE
 RW = RO | WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_DIR | MAKE_REG | MAKE_SYM | REFER | TRUNCATE
 DEV_RW = READ_FILE | WRITE_FILE
 
-# The minimum the platform accepts: filesystem rules including truncate (snapshot integrity).
-MIN_ABI = 3
+# The minimum the platform accepts for untrusted code: filesystem rules including truncate,
+# TCP rules and the signal/abstract-socket scopes (ADR-029, Phase 03 preliminary correction).
+MIN_ABI = 6
 EXIT_UNAVAILABLE = 125
+OOM_SCORE_ADJ = 1000
 SYSTEM_RX = ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt")
 SYSTEM_RO = ("/proc", "/sys/fs/cgroup")
 DEVICES = ("/dev/null", "/dev/zero", "/dev/urandom", "/dev/random")
@@ -213,11 +221,24 @@ def _add_path(libc: ctypes.CDLL, ruleset: int, path: str, rights: int) -> None:
         os.close(fd)
 
 
+def prefer_oom_kill() -> bool:
+    """Make the tool the kernel OOM killer's first choice (``oom_score_adj`` 1000), so that a tool
+    exceeding the container's memory dies instead of the worker. Raising the value needs no
+    privilege; it is inherited by the tool's children. Best effort: returns False if refused."""
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="ascii") as handle:
+            handle.write(str(OOM_SCORE_ADJ))
+    except OSError:
+        return False
+    return True
+
+
 def main(argv: list[str]) -> int:
     """``confine.py --policy JSON -- program args...``: confine, then exec the program."""
     if len(argv) < 4 or argv[0] != "--policy" or argv[2] != "--":
         print("dsp-confine: usage: --policy JSON -- program [args]", file=sys.stderr)
         return 64
+    prefer_oom_kill()
     try:
         apply(Policy.from_json(argv[1]))
     except (OSError, ValueError, KeyError) as exc:

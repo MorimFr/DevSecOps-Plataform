@@ -124,6 +124,41 @@ class Workspace:
         return written
 
 
+def tree_bytes(*paths: Path) -> int:
+    """Bytes of the regular files under ``paths`` (links never followed). Used to charge what an
+    acquisition helper wrote: its own report is not trusted."""
+    total = 0
+    for path in paths:
+        for dirpath, _, filenames in os.walk(path, followlinks=False):
+            for name in filenames:
+                with contextlib.suppress(OSError):
+                    st = os.lstat(os.path.join(dirpath, name))
+                    if stat.S_ISREG(st.st_mode):
+                        total += st.st_size
+    return total
+
+
+def remove_unsafe_entries(root: Path) -> int:
+    """Delete symbolic links and special files (FIFO, socket, device) under ``root``.
+
+    Defence in depth after an acquisition: the helpers never create them (the extractor rejects
+    them, the copy skips them, git checks links out as plain files), so a non-zero count means a
+    helper misbehaved; the worker reports it.
+    """
+    removed = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in list(dirnames) + filenames:
+            path = os.path.join(dirpath, name)
+            mode = os.lstat(path).st_mode
+            if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+                continue
+            os.unlink(path)
+            removed += 1
+            if name in dirnames:
+                dirnames.remove(name)
+    return removed
+
+
 class WorkspaceWipeError(RuntimeError):
     """A workspace (or a startup leftover) could not be confirmed removed."""
 

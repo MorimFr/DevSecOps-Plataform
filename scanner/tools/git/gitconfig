@@ -1,0 +1,38 @@
+# Platform git configuration (SECURITY section 5.2). Installed as /etc/dsp/gitconfig and used through
+# GIT_CONFIG_GLOBAL with GIT_CONFIG_NOSYSTEM=1: no system or user configuration is read. A cloned
+# repository cannot add configuration (its .git/config is written by git, not by the remote).
+[protocol]
+	allow = never
+[protocol "https"]
+	allow = always
+[core]
+	hooksPath = /dev/null
+	symlinks = false
+	fsmonitor = false
+	protectNTFS = true
+	protectHFS = true
+	# Bounded memory under the tool address-space limit (git maps pack windows; the 64-bit
+	# defaults would map up to 8 GiB).
+	packedGitLimit = 256m
+	packedGitWindowSize = 32m
+	deltaBaseCacheLimit = 64m
+[pack]
+	threads = 2
+	windowMemory = 128m
+[init]
+	templateDir =
+[credential]
+	helper =
+[submodule]
+	recurse = false
+[fetch]
+	recurseSubmodules = false
+	fsckObjects = true
+[transfer]
+	fsckObjects = true
+	bundleURI = false
+[http]
+	followRedirects = false
+	sslVerify = true
+[advice]
+	detachedHead = false

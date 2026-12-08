@@ -9,6 +9,7 @@ stands in its way.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import errno
 import os
 import socket
@@ -29,7 +30,13 @@ from engine.process_security import scrubbed_env
 from engine.sandbox import confine, procs, snapshot
 from engine.sandbox.confine import LandlockError, Policy
 from engine.sandbox.runner import CODE_ROOT, SandboxRunner
-from engine.sandbox.snapshot import SnapshotGuard, manifest, verify_and_restore
+from engine.sandbox.snapshot import (
+    Entry,
+    GuardReport,
+    SnapshotGuard,
+    manifest,
+    verify_and_restore,
+)
 from engine.workspace import Workspace, WorkspaceManager
 from tests.conftest import TEST_LIMITS
 
@@ -81,6 +88,11 @@ def notes_of(state: ToolState) -> dict[str, str]:
     return dict(n[4:].split("=", 1) for n in state.notes if n.startswith("iso:"))
 
 
+def stable(entries: dict[str, Entry]) -> dict[str, Entry]:
+    """A manifest without change times (a repair moves them; everything else must match)."""
+    return {rel: dataclasses.replace(e, ctime_ns=0) for rel, e in entries.items()}
+
+
 def test_landlock_is_available_with_the_required_abi() -> None:
     assert confine.abi_version() >= confine.MIN_ABI
     assert SandboxRunner().sandbox_abi == confine.abi_version()
@@ -98,8 +110,12 @@ async def test_isolation_probe_is_contained(
     probe, follower = plan[0].state, plan[1].state
     notes = notes_of(probe)
     allowed = {k for k, v in notes.items() if v == "allowed"}
-    # Only metadata change (not a Landlock right) and a symlink inside the tool's own directory.
-    assert allowed == {"snapshot_chmod", "symlink_create_in_own_dir"}, notes
+    # Only metadata changes (not Landlock rights: mode, times, user.* attributes, the last one
+    # where the file system supports it) and a symlink inside the tool's own directory.
+    metadata = {"snapshot_chmod", "snapshot_utime", "snapshot_setxattr"}
+    assert allowed - metadata == {"symlink_create_in_own_dir"}, notes
+    assert {"snapshot_chmod", "snapshot_utime"} <= allowed, notes
+    assert notes["snapshot_setxattr"] in ("allowed", "denied(EOPNOTSUPP)"), notes
     for name in (
         "snapshot_write", "snapshot_truncate", "snapshot_create", "snapshot_unlink",
         "snapshot_rename", "snapshot_write_via_symlink", "other_tool_output", "other_tool_home",
@@ -114,14 +130,15 @@ async def test_isolation_probe_is_contained(
     for name in (*existing, "workspaces_list"):
         assert notes[name] == "denied(EACCES)", (name, notes[name])
     assert notes["snapshot_hardlink_out"] in ("denied(EXDEV)", "denied(EACCES)")
-    # The worker detected the chmod, reverted it and discarded the probe's output.
+    # The worker detected the metadata changes, reverted them and discarded the probe's output.
     assert probe.status is ToolStatus.FAILED
     assert probe.reason == "the tool altered the snapshot: its output is discarded"
-    assert any(n.startswith("sandbox:snapshot_changes_reverted=") for n in probe.notes)
-    # The next tool sees the snapshot exactly as acquired.
+    guard_note = next(n for n in probe.notes if n.startswith("sandbox:snapshot_guard="))
+    assert "unrestorable=0" in guard_note and "mode:" in guard_note and "mtime:" in guard_note
+    # The next tool sees the snapshot exactly as acquired (mode, times, attributes, content).
     assert follower.status is ToolStatus.SUCCEEDED
     assert findings == 1
-    assert manifest(ws.src) == before
+    assert stable(manifest(ws.src)) == stable(before)
     assert {p: p.read_bytes() for p in ws.src.rglob("*") if p.is_file()} == content
     assert not (ws.out / "fake-alpha" / "planted").exists()
     assert not list(Path("/tmp").glob("dsp-probe-*"))  # noqa: S108 - the probe's target
@@ -294,15 +311,19 @@ def test_main_confines_then_execs(tmp_path: Path) -> None:
 
 def test_snapshot_guard_restores_modes_and_counts_changes(ws: Workspace) -> None:
     guard = SnapshotGuard(ws.src)
-    assert guard.check() == 0
+    assert guard.check().intact
     os.chmod(ws.src / "app" / "main.py", 0)
     os.chmod(ws.src / "app", 0)
-    assert guard.check() == 2
+    report = guard.check()
+    assert (report.changes, report.restored, report.unrestorable) == (2, 2, 0)
     assert (ws.src / "app" / "main.py").read_bytes() == MARKED
-    assert guard.check() == 0
-    # Entries added or replaced behind the guard's back are reported (not repaired).
+    assert guard.check().intact  # re-baselined: the repair's own ctime change is not a change
+    # Entries added behind the guard's back cannot be repaired: integrity lost.
     (ws.src / "added.txt").write_bytes(b"1")
-    assert verify_and_restore(ws.src, guard.expected) == 1
+    report = verify_and_restore(ws.src, guard.expected)
+    # The new entry, and the root directory's modification time (repaired).
+    assert (report.changes, report.unrestorable) == (2, 1)
+    assert report.kinds == {"added": 1, "mtime": 1}
 
 
 def test_snapshot_guard_reports_removed_and_resized_files(ws: Workspace) -> None:
@@ -310,7 +331,126 @@ def test_snapshot_guard_reports_removed_and_resized_files(ws: Workspace) -> None
     guard = SnapshotGuard(ws.src)
     (ws.src / "infra" / "main.tf").unlink()
     (ws.src / "app" / "main.py").write_bytes(MARKED + b"# same inode, new size\n")
-    assert guard.check() == 2
+    report = guard.check()
+    # infra/main.tf missing and app/main.py resized: unrestorable. The infra directory's
+    # modification time moved with the unlink: repaired.
+    assert report.unrestorable == 2
+    assert report.kinds == {"missing": 1, "replaced": 1, "mtime": 1}
+
+
+def test_snapshot_guard_restores_modification_times(ws: Workspace) -> None:
+    target = ws.src / "app" / "main.py"
+    original = os.lstat(target).st_mtime_ns
+    guard = SnapshotGuard(ws.src)
+    os.utime(target, ns=(1, 1))
+    report = guard.check()
+    assert (report.changes, report.restored, report.unrestorable) == (1, 1, 0)
+    assert report.kinds == {"mtime": 1}
+    assert os.lstat(target).st_mtime_ns == original
+    assert guard.check().intact
+
+
+def _xattrs_supported(path: Path) -> bool:
+    try:
+        os.setxattr(path, "user.dsp-test", b"1")
+        os.removexattr(path, "user.dsp-test")
+    except OSError:
+        return False
+    return True
+
+
+def test_snapshot_guard_restores_extended_attributes(ws: Workspace) -> None:
+    target = ws.src / "app" / "main.py"
+    if not _xattrs_supported(target):
+        pytest.skip("user.* extended attributes not supported by this file system")
+    other = ws.src / "infra" / "main.tf"
+    os.setxattr(other, "user.kept", b"original")
+    guard = SnapshotGuard(ws.src)
+    os.setxattr(target, "user.added", b"x")  # added
+    os.setxattr(other, "user.kept", b"changed")  # changed
+    report = guard.check()
+    assert (report.changes, report.restored, report.unrestorable) == (2, 2, 0)
+    assert report.kinds == {"xattr": 2}
+    assert os.listxattr(target) == []
+    assert os.getxattr(other, "user.kept") == b"original"
+    os.removexattr(other, "user.kept")  # removed
+    report = guard.check()
+    assert (report.changes, report.unrestorable) == (1, 0)
+    assert os.getxattr(other, "user.kept") == b"original"
+
+
+def test_snapshot_guard_detects_a_change_undone_by_the_tool(ws: Workspace) -> None:
+    # chmod then chmod back: every field matches again, but ctime (not settable from user
+    # space) proves the metadata was touched. The tool is failed; nothing needs repairing.
+    target = ws.src / "app" / "main.py"
+    mode = os.lstat(target).st_mode
+    guard = SnapshotGuard(ws.src)
+    time.sleep(0.01)
+    os.chmod(target, 0)
+    os.chmod(target, mode)
+    report = guard.check()
+    assert (report.changes, report.unrestorable, report.kinds) == (1, 0, {"ctime": 1})
+    assert guard.check().intact
+
+
+def test_snapshot_guard_treats_a_failed_repair_as_unrestorable(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guard = SnapshotGuard(ws.src)
+    os.utime(ws.src / "app" / "main.py", ns=(1, 1))
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise PermissionError("synthetic refusal")
+
+    monkeypatch.setattr(snapshot.os, "utime", refuse)
+    report = guard.check()
+    assert report.changes == 1 and report.unrestorable == 1
+    assert report.kinds == {"mtime": 1, "repair_error": 1}
+    assert "unrestorable=1" in report.summary()
+
+
+class _BrokenGuard(SnapshotGuard):
+    """Reports an unrestorable change after the first tool (the executor must stop)."""
+
+    def check(self) -> GuardReport:
+        report = GuardReport(changes=1, unrestorable=1)
+        report.note("added")
+        return report
+
+
+@pytest.mark.anyio
+async def test_executor_stops_when_the_snapshot_cannot_be_restored(
+    runner: SandboxRunner, ws: Workspace
+) -> None:
+    plan = plan_for(ws, [("fake-alpha", None), ("fake-gamma", None), ("fake-beta", None)])
+    executor = SequentialExecutor(runner, max_findings_per_tool=100)
+    result = await executor.run(
+        plan, asyncio.Event(), time.monotonic() + 60, lambda: None, guard=_BrokenGuard(ws.src)
+    )
+    first, second, third = (item.state for item in plan)
+    assert result.integrity_lost
+    assert first.status is ToolStatus.FAILED
+    assert first.reason is not None and "could not be restored" in first.reason
+    assert [second.status, third.status] == [ToolStatus.FAILED, ToolStatus.FAILED]
+    assert second.reason == third.reason == "not run: snapshot integrity lost"
+    assert result.findings == []
+
+
+@pytest.mark.anyio
+async def test_executor_fails_closed_when_the_guard_cannot_read(
+    runner: SandboxRunner, ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guard = SnapshotGuard(ws.src)
+
+    def unreadable() -> GuardReport:
+        raise PermissionError("synthetic")
+
+    monkeypatch.setattr(guard, "check", unreadable)
+    plan = plan_for(ws, [("fake-alpha", None), ("fake-gamma", None)])
+    executor = SequentialExecutor(runner, max_findings_per_tool=100)
+    result = await executor.run(plan, asyncio.Event(), time.monotonic() + 60, lambda: None, guard)
+    assert result.integrity_lost
+    assert plan[1].state.reason == "not run: snapshot integrity lost"
 
 
 def test_manifest_skips_entries_that_vanish(ws: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -324,3 +464,18 @@ def test_manifest_skips_entries_that_vanish(ws: Workspace, monkeypatch: pytest.M
     monkeypatch.setattr(snapshot.os, "lstat", vanishing)
     assert "infra/main.tf" not in manifest(ws.src)
     assert "app/main.py" in manifest(ws.src)
+
+
+def test_snapshot_guard_reads_attributes_hidden_by_a_mode_change(ws: Workspace) -> None:
+    # chmod 000 also hides user.* attributes (reading them needs read permission): the guard
+    # repairs the mode first, then compares and repairs the attributes.
+    target = ws.src / "app" / "main.py"
+    if not _xattrs_supported(target):
+        pytest.skip("user.* extended attributes not supported by this file system")
+    guard = SnapshotGuard(ws.src)
+    os.setxattr(target, "user.planted", b"1")
+    os.chmod(target, 0)
+    report = guard.check()
+    assert (report.changes, report.restored, report.unrestorable) == (1, 1, 0)
+    assert os.listxattr(target) == []
+    assert guard.check().intact

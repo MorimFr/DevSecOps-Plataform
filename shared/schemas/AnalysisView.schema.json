@@ -1,5 +1,5 @@
 {
-  "$comment": "Generated from dsp_common.contracts, contract v1",
+  "$comment": "Generated from dsp_common.contracts, contract v2",
   "$defs": {
     "AnalysisState": {
       "enum": [
@@ -93,6 +93,14 @@
           "title": "Id",
           "type": "string"
         },
+        "metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "title": "Metadata",
+          "type": "object"
+        },
         "notes": {
           "items": {
             "type": "string"
@@ -128,6 +136,19 @@
         },
         "status": {
           "$ref": "#/$defs/ToolStatus"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
         }
       },
       "required": [

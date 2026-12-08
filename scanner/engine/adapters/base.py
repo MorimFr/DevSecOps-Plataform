@@ -8,7 +8,6 @@ are never failures", ADR-023). The executor decides the tool status from the out
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 import stat
 from collections.abc import Mapping
@@ -16,7 +15,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from dsp_common.contracts import Category, CoverageEntry, FakeScenario, Finding
+from dsp_common.contracts import (
+    AnalysisOptions,
+    Category,
+    CoverageEntry,
+    FakeScenario,
+    Finding,
+    SonarTarget,
+)
+from dsp_common.findings import fingerprint as fingerprint  # re-export
 from engine.inventory import Inventory
 from engine.sandbox.confine import Policy
 from engine.sandbox.runner import CODE_ROOT, Limits, RunOutcome, SandboxRunner
@@ -49,6 +56,16 @@ class ToolContext:
     limits: Limits
     timeout: float
     scenario: FakeScenario | None = None
+    options: AnalysisOptions = field(default_factory=AnalysisOptions)
+    # SonarQube project and analysis token of this job (ScanRequest); None when SonarQube is not
+    # available for the analysis. Only the SonarQube adapter reads it.
+    sonar: SonarTarget | None = None
+    # Values an adapter resolves when it runs (e.g. the vulnerability DB directory), per run.
+    scratch: dict[str, str] = field(default_factory=dict)
+    # Git history scan (Phase 04, Q-02): the clone's git directory, outside the snapshot, and
+    # whether the 500-commit cap cut the history. Only the Gitleaks adapter receives it.
+    git_dir: Path | None = None
+    history_truncated: bool = False
 
 
 @dataclass(slots=True)
@@ -59,14 +76,25 @@ class ParsedResult:
     notes: list[str] = field(default_factory=list)
     reason: str | None = None
     truncated: bool = False
+    # What the result depends on (rule pack, DB version, Compute Engine task...), shown with it.
+    metadata: dict[str, str] = field(default_factory=dict)
 
 
 class ScannerAdapter(Protocol):
-    id: str
-    display_name: str
-    version: str
-    categories: frozenset[Category]
-    default_timeout_seconds: int
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def display_name(self) -> str: ...
+
+    @property
+    def version(self) -> str: ...
+
+    @property
+    def categories(self) -> frozenset[Category]: ...
+
+    @property
+    def default_timeout_seconds(self) -> int: ...
 
     def applicability(self, inv: Inventory, scenario: FakeScenario | None) -> Applicability: ...
 
@@ -106,12 +134,3 @@ def read_regular_file(path: Path, limit: int) -> bytes | None:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             return None
         return handle.read(limit + 1)
-
-
-def fingerprint(*parts: str) -> str:
-    """SHA-256 over the identifying parts of a finding (ARCHITECTURE section 6)."""
-    digest = hashlib.sha256()
-    for part in parts:
-        digest.update(part.encode("utf-8", "surrogateescape"))
-        digest.update(b"\x1f")
-    return digest.hexdigest()

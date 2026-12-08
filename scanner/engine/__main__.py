@@ -13,6 +13,7 @@ import uvicorn
 
 from dsp_common.netid import PeerIdentity
 from engine.adapters.fake import default_fakes
+from engine.adapters.real import default_adapters
 from engine.adapters.registry import AdapterRegistry
 from engine.config import load_config
 from engine.jobs import JobManager
@@ -25,6 +26,7 @@ from engine.process_security import (
 from engine.sandbox.confine import MIN_ABI
 from engine.sandbox.runner import SandboxRunner
 from engine.uploads import UploadStore
+from engine.vulndb import VulnDbStore
 from engine.worker_api.app import create_app
 from engine.workspace import WorkspaceManager
 
@@ -45,22 +47,31 @@ def main() -> int:
         log.error("cannot load the worker verifier: %s", type(exc).__name__)
         return 2
     registry = AdapterRegistry()
+    store = VulnDbStore()
+    if not store.ensure():
+        log.error("tool cache not writable: the vulnerability DB cannot be updated")
+    for real in default_adapters(store):
+        registry.register(real)
     if config.test_mode:
-        # Phase 02: only the FakeAdapter exists. Real adapters arrive in Phase 03.
+        # Test adapters next to the real ones; selected only explicitly by the test suites.
         for adapter in default_fakes(proxy_host=config.backend_service):
             registry.register(adapter)
         log.warning("TEST MODE: synthetic sources, scenarios and fake adapters are enabled")
     runner = SandboxRunner()
     if runner.sandbox_abi < MIN_ABI:
-        # Fail closed: every tool run will exit 125 without running (confine.py).
-        log.error("Landlock ABI %d < %d: tools cannot run", runner.sandbox_abi, MIN_ABI)
+        # Fail closed: new jobs are refused (SANDBOX_UNAVAILABLE) and every tool run would exit
+        # 125 without running (confine.py). Isolation is never reduced to fit the kernel.
+        log.error(
+            "Landlock ABI %d < %d: analyses of untrusted code are refused",
+            runner.sandbox_abi, MIN_ABI,
+        )  # fmt: skip
     else:
         log.info("tool confinement: Landlock ABI %d", runner.sandbox_abi)
     workspaces = WorkspaceManager(config.workspaces, config.workspace_quota_bytes)
     uploads = UploadStore(
         workspaces, config.upload_max_bytes, config.upload_ttl_seconds, config.max_pending_uploads
     )
-    manager = JobManager(config, registry, runner, workspaces, uploads)
+    manager = JobManager(config, registry, runner, workspaces, uploads, store=store)
     app = create_app(
         manager,
         uploads,

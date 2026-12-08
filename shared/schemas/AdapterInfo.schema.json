@@ -1,5 +1,5 @@
 {
-  "$comment": "Generated from dsp_common.contracts, contract v1",
+  "$comment": "Generated from dsp_common.contracts, contract v2",
   "$defs": {
     "Category": {
       "enum": [

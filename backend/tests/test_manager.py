@@ -11,6 +11,7 @@ import pytest
 
 from app.analyses.manager import AnalysisManager, ApiError
 from app.egress.gateway import EgressGateway, GatewayStateError
+from app.internal.scanner import ScannerError
 from dsp_common.contracts import (
     AnalysisState,
     CreateAnalysisRequest,
@@ -196,6 +197,33 @@ async def test_upload_source_is_single_use_and_expires(
     manager.register_upload("cd" * 16)
     clock.advance(901)
     assert manager.expire_uploads() == ["cd" * 16]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("how", ["refused", "unavailable", "cancelled", "completed"])
+async def test_upload_is_dropped_in_the_scanner_whatever_the_outcome(
+    scanner: FakeScanner, clock: FakeClock, how: str
+) -> None:
+    """Immediate wipe on failure or cancel: an upload the job never took (the worker refused the
+    job, was unreachable, or the analysis was cancelled first) must not wait in the scanner's
+    tmpfs for its 15-minute expiry (Phase 04 rehearsal: refused jobs exhausted the slots)."""
+    manager = await make(scanner, clock)
+    upload_id = "ab" * 16
+    manager.register_upload(upload_id)
+    if how == "refused":
+        scanner.create_error = ScannerError(422, "INVALID_REQUEST")
+    if how == "cancelled":
+        scanner.hold_acquiring = asyncio.Event()
+    a = await manager.create(request(source=SourceSpec(kind="upload", upload_id=upload_id)))
+    if how == "unavailable":
+        scanner.unavailable = True
+    if how == "cancelled":
+        await manager.cancel(a.id)
+        scanner.hold_acquiring.set()
+    await finished(manager, a.id)
+    assert upload_id in scanner.deleted_uploads
+    if how == "refused":
+        assert a.state is AnalysisState.FAILED and a.error_code == "INVALID_REQUEST"
 
 
 @pytest.mark.anyio

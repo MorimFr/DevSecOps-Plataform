@@ -1,7 +1,8 @@
-"""Browser-facing API (Phase 02 scope) and the internal SonarQube gate endpoint.
+"""Browser-facing API and the internal SonarQube gate endpoint.
 
 Every ``/api/*`` request has already passed the peer guard (frontend only) and the ADR-024
-request guards before it reaches these handlers.
+request guards (with a live session for every write) before it reaches these handlers. Sessions
+and providers: :mod:`app.api.providers`.
 """
 
 from __future__ import annotations
@@ -17,11 +18,15 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.analyses.manager import AnalysisManager, ApiError
 from app.api.multipart import MultipartError, single_file
+from app.api.providers import request_session
 from app.core.config import OAUTH_PROVIDERS, Settings
 from app.core.ratelimit import RateLimiter
 from app.egress.gateway import EgressGateway
 from app.internal.http import InternalHttpError
 from app.internal.scanner import ScannerError
+from app.providers.common import ProviderError
+from app.providers.service import ProviderService
+from app.sessions.store import MAX_UPLOADS
 from app.sonar.gate import SonarGate
 from dsp_common.contracts import (
     AdapterInfo,
@@ -55,6 +60,7 @@ def build_router(
     gate: SonarGate | None,
     gateway: EgressGateway | None,
     limiter: RateLimiter,
+    providers: ProviderService,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -99,16 +105,41 @@ def build_router(
             "active_analysis": active.id if active else None,
             "sonarqube": gate.snapshot() if gate is not None else None,
             "cleanup": manager.cleanup_summary(),
+            "maintenance": manager.maintenance_status(),
         }
+
+    @router.get("/api/maintenance/vulnerability-db")
+    async def vulnerability_db() -> dict[str, object]:
+        info = await manager.vulnerability_db()
+        return {"database": info.model_dump(), "update": manager.maintenance_status()}
+
+    @router.post("/api/maintenance/vulnerability-db", status_code=202)
+    async def update_vulnerability_db() -> dict[str, object]:
+        # JSON write: the ADR-024 guards (custom header, Origin) already ran.
+        limit("maintenance")
+        return {"update": await manager.start_vulnerability_db_update()}
 
     @router.get("/api/scanners")
     async def scanners() -> list[AdapterInfo]:
         return manager.adapters
 
     @router.post("/api/analyses", status_code=202)
-    async def create_analysis(req: CreateAnalysisRequest) -> AnalysisView:
+    async def create_analysis(req: CreateAnalysisRequest, request: Request) -> AnalysisView:
         limit("analyses")
-        return manager.view(await manager.create(req))
+        session = request_session(request)
+        source = req.source
+        if source.kind == "upload" and (session is None or source.upload_id not in session.uploads):
+            # An upload is usable only by the session that sent it.
+            raise ApiError(400, "UPLOAD_NOT_FOUND")
+        try:
+            # Provider sources become a git source with the session's token (never stored).
+            resolved = await providers.resolve(source, session)
+        except ProviderError as exc:
+            raise ApiError(exc.status, exc.code) from exc
+        analysis = await manager.create(req, resolved)
+        if session is not None and source.upload_id is not None:
+            session.uploads.discard(source.upload_id)
+        return manager.view(analysis)
 
     @router.get("/api/analyses")
     async def list_analyses() -> list[AnalysisView]:
@@ -159,6 +190,12 @@ def build_router(
     @router.post("/api/uploads", status_code=201)
     async def upload(request: Request) -> UploadAccepted:
         limit("uploads")
+        session = request_session(request)
+        if session is None:
+            raise ApiError(403, "SESSION_REQUIRED")
+        session.uploads.intersection_update(manager.uploads)  # drop the expired ones
+        if len(session.uploads) >= MAX_UPLOADS:
+            raise ApiError(429, "TOO_MANY_UPLOADS")
         upload_id = secrets.token_hex(16)
         content_type = request.headers.get("content-type", "")
         try:
@@ -174,6 +211,7 @@ def build_router(
             await _forget_upload(manager, upload_id)
             raise ApiError(502, "SCANNER_UNAVAILABLE") from exc
         manager.register_upload(upload_id)
+        session.uploads.add(upload_id)
         log.info("upload %s accepted (%d bytes)", upload_id, size)
         return UploadAccepted(upload_id=upload_id, bytes=size)
 

@@ -37,7 +37,8 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from app.sonar import admin
+from app.core.logging import forget_secret, register_secret
+from app.sonar import admin, analysis
 from app.sonar.bootstrap import BootstrapError, SonarClient, bootstrap_once
 
 log = logging.getLogger("dsp.sonar.gate")
@@ -238,6 +239,66 @@ class SonarGate:
         await asyncio.to_thread(
             admin.create_probe_project, self.client, self._password, analysis_id
         )
+
+    # ------------------------------------------------------------------ analyses (Phase 03)
+    async def prepare_analysis(self, analysis_id: str) -> str:
+        """Create ``dsp-<id>`` and its project analysis token; return the token value.
+
+        The token is registered for log redaction and goes only to the scanner (ScanRequest).
+        """
+        if not self.verified():
+            raise BootstrapError("sonarqube not verified")
+        token = await asyncio.to_thread(
+            analysis.create_project, self.client, self._password, analysis_id
+        )
+        register_secret(token)
+        return token
+
+    async def revoke_analysis_token(self, analysis_id: str, token: str | None) -> bool:
+        """Revoke the analysis token as soon as the scan ended (the project stays browsable)."""
+        try:
+            done = await asyncio.to_thread(
+                admin.revoke_token, self.client, self._password, admin.key_for(analysis_id)
+            )
+        except (BootstrapError, OSError, ValueError):
+            done = False  # the purge revokes again and confirms
+        if token is not None:
+            forget_secret(token)
+        return done
+
+    async def task_status(self, task_id: str) -> str:
+        try:
+            return await asyncio.to_thread(
+                analysis.task_status, self.client, self._password, task_id
+            )
+        except (OSError, ValueError):
+            return "UNREACHABLE"
+
+    async def cancel_task(self, task_id: str) -> bool:
+        try:
+            return await asyncio.to_thread(
+                analysis.cancel_task, self.client, self._password, task_id
+            )
+        except (BootstrapError, OSError, ValueError):
+            return False
+
+    async def collect(
+        self, analysis_id: str, limit: int
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]], dict[str, object], bool]:
+        """Issues, hotspots and summary of ``dsp-<id>``; raises when SonarQube fails."""
+        key = admin.key_for(analysis_id)
+
+        def run() -> tuple[
+            list[dict[str, object]], list[dict[str, object]], dict[str, object], bool
+        ]:
+            issues, cut_issues = analysis.fetch_issues(self.client, self._password, key, limit)
+            hotspots, cut_hotspots = analysis.fetch_hotspots(
+                self.client, self._password, key, max(limit - len(issues), 0) or 1
+            )
+            summary = analysis.summary(self.client, self._password, key)
+            return issues, hotspots, summary, cut_issues or cut_hotspots
+
+        return await asyncio.to_thread(run)
 
     async def loop(self) -> None:
         while True:

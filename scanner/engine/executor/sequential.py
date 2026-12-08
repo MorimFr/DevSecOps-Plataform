@@ -5,7 +5,10 @@
 * findings never decide the status (FR-ANL-13): valid output is ``SUCCEEDED``, or ``LIMITED``
   when any coverage entry is reduced or unavailable;
 * cancel marks the running tool and every pending tool ``CANCELLED``; the global deadline marks
-  them ``TIMED_OUT``.
+  them ``TIMED_OUT``;
+* after every tool the snapshot guard verifies the snapshot: a tool that changed it is ``FAILED``
+  (its output discarded); if the snapshot cannot be restored the analysis stops and every
+  remaining tool is ``FAILED`` (``integrity_lost``): no tool may read an unproven snapshot.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from dsp_common.contracts import CoverageLevel, Finding, ToolState, ToolStatus
 from engine.adapters.base import ParsedResult, ScannerAdapter, ToolContext
 from engine.process_security import scrubbed_env
 from engine.sandbox.runner import RunOutcome, SandboxRunner
-from engine.sandbox.snapshot import SnapshotGuard
+from engine.sandbox.snapshot import GuardReport, SnapshotGuard
 
 log = logging.getLogger("dsp.scanner.executor")
 
@@ -37,6 +40,8 @@ class PlannedTool:
 class ExecutionResult:
     findings: list[Finding] = field(default_factory=list)
     truncated: bool = False
+    # The snapshot changed and could not be restored: the analysis stopped (Phase 03, 2).
+    integrity_lost: bool = False
 
 
 class Executor(Protocol):
@@ -90,6 +95,10 @@ class SequentialExecutor:
             state = item.state
             if state.status is not ToolStatus.PENDING:
                 continue
+            if result.integrity_lost:
+                self._finish(state, ToolStatus.FAILED, "not run: snapshot integrity lost")
+                on_update()
+                continue
             if cancel.is_set():
                 self._finish(state, ToolStatus.CANCELLED, "analysis cancelled before the tool ran")
                 on_update()
@@ -104,6 +113,7 @@ class SequentialExecutor:
             item.context.timeout = min(item.context.timeout, remaining)
             state.status = ToolStatus.RUNNING
             state.started_at = self.clock()
+            state.version = str(item.adapter.version)[:64]
             on_update()
             await self._run_one(item, cancel, result, guard)
             on_update()
@@ -118,7 +128,7 @@ class SequentialExecutor:
     ) -> None:
         state = item.state
         parsed: ParsedResult | None = None
-        tampered = 0
+        report = GuardReport()
         try:
             outcome = await item.adapter.run(item.context, self.runner, scrubbed_env(), cancel)
             if not (outcome.cancelled or outcome.timed_out):
@@ -134,12 +144,23 @@ class SequentialExecutor:
                 log.warning("cleanup of %s failed", state.id)
             if guard is not None:
                 # The next tool must see the snapshot exactly as acquired.
-                tampered = await asyncio.to_thread(guard.check)
-        if tampered:
-            log.warning("tool %s altered the snapshot: %d change(s) reverted", state.id, tampered)
-            state.notes.append(f"sandbox:snapshot_changes_reverted={tampered}")
+                report = await self._verify(guard, state.id)
+        if not report.intact:
+            state.notes.append(f"sandbox:snapshot_guard={report.summary()}")
             if parsed is not None:
                 state.notes.extend(parsed.notes[: 32 - len(state.notes)])
+            if report.unrestorable:
+                result.integrity_lost = True
+                log.error(
+                    "tool %s altered the snapshot beyond repair (%s): analysis stopped",
+                    state.id, report.summary(),
+                )  # fmt: skip
+                self._finish(
+                    state, ToolStatus.FAILED,
+                    "the tool altered the snapshot and it could not be restored: analysis stopped",
+                )  # fmt: skip
+                return
+            log.warning("tool %s altered the snapshot: %s", state.id, report.summary())
             self._finish(
                 state, ToolStatus.FAILED, "the tool altered the snapshot: its output is discarded"
             )
@@ -167,7 +188,20 @@ class SequentialExecutor:
             state.findings = len(accepted)
             state.coverage = parsed.coverage[:32]
             state.notes.extend(parsed.notes[: 32 - len(state.notes)])
+            for key, value in list(parsed.metadata.items())[:16]:
+                state.metadata[str(key)[:64]] = str(value)[:256]
         self._finish(state, status, reason)
+
+    @staticmethod
+    async def _verify(guard: SnapshotGuard, tool_id: str) -> GuardReport:
+        try:
+            return await asyncio.to_thread(guard.check)
+        except OSError as exc:
+            # The guard itself could not read the snapshot: integrity is not proven.
+            log.error("snapshot guard failed after %s: %s", tool_id, type(exc).__name__)
+            report = GuardReport(changes=1, unrestorable=1)
+            report.note("guard_error")
+            return report
 
     def _finish(self, state: ToolState, status: ToolStatus, reason: str | None) -> None:
         state.status = status

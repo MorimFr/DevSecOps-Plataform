@@ -15,15 +15,20 @@ from dsp_common.contracts import (
     AdapterInfo,
     Category,
     Finding,
+    FindingKind,
     FindingSource,
     JobPhase,
     JobRequest,
     JobResults,
     JobStatus,
+    LocalSourceList,
     Location,
+    ScanRequest,
     Severity,
     ToolState,
     ToolStatus,
+    VulnDbInfo,
+    VulnDbUpdateRequest,
 )
 
 FRONTEND_IP = "10.30.0.2"
@@ -73,6 +78,7 @@ def finding(tool: str, n: int = 1) -> Finding:
         fingerprint=fp,
         sources=[FindingSource(tool=tool, tool_rule_id="R1", tool_version="1")],
         category=Category.SAST,
+        kind=FindingKind.VULNERABILITY,
         severity=Severity.HIGH,
         title="synthetic",
         description="synthetic",
@@ -115,6 +121,20 @@ class FakeScanner:
     on_scan: Any = None
     hold_acquiring: asyncio.Event | None = None
     wipe_unconfirmed: bool = False
+    scan_requests: list[ScanRequest | None] = field(default_factory=list)
+    metadata: dict[str, dict[str, str]] = field(default_factory=dict)
+    vulndb: VulnDbInfo = field(
+        default_factory=lambda: VulnDbInfo(present=True, schema_version=2, stale=False)
+    )
+    vulndb_error: str | None = None
+    vulndb_updates: list[VulnDbUpdateRequest] = field(default_factory=list)
+    vulndb_gate: asyncio.Event | None = None
+    extra_adapters: list[AdapterInfo] = field(default_factory=list)
+    local_aliases: list[str] = field(default_factory=lambda: ["fixture"])
+    # Every job request received (jobs are removed by the purge; these are kept for checks).
+    job_requests: list[JobRequest] = field(default_factory=list)
+    # The worker refuses the job (e.g. 422 INVALID_REQUEST): no job, the upload is not taken.
+    create_error: ScannerError | None = None
 
     def _check(self) -> None:
         if self.unavailable:
@@ -145,11 +165,17 @@ class FakeScanner:
 
     async def adapters(self) -> list[AdapterInfo]:
         self._check()
-        return list(ADAPTERS)
+        return [*ADAPTERS, *self.extra_adapters]
 
     async def create_job(self, request: JobRequest) -> JobStatus:
         self._check()
         self.events.append("create")
+        # What the worker receives: the client sends model_dump_json() and the worker parses it
+        # with the same contract (a ValidationError here is a 422 from the real worker).
+        request = JobRequest.model_validate_json(request.model_dump_json())
+        if self.create_error is not None:
+            raise self.create_error
+        self.job_requests.append(request)
         tools = [
             ToolState(id=t.id, display_name=t.id,
                       status=ToolStatus.PENDING if t.selected else ToolStatus.NOT_SELECTED)
@@ -176,6 +202,7 @@ class FakeScanner:
                     for t in job.tools:
                         if t.status in (ToolStatus.PENDING, ToolStatus.RUNNING):
                             t.status = self.outcome.get(t.id, ToolStatus.SUCCEEDED)
+                            t.metadata.update(self.metadata.get(t.id, {}))
                     job.phase = JobPhase.DONE
                 else:
                     for t in job.tools:
@@ -184,9 +211,10 @@ class FakeScanner:
                             break
         return self._status(job_id)
 
-    async def scan(self, job_id: str) -> JobStatus:
+    async def scan(self, job_id: str, request: ScanRequest | None = None) -> JobStatus:
         self._check()
         self.events.append("scan")
+        self.scan_requests.append(request)
         if self.on_scan is not None:
             self.on_scan()
         job = self.jobs[job_id]
@@ -238,6 +266,10 @@ class FakeScanner:
         self.jobs.clear()
         return count
 
+    async def local_sources(self) -> LocalSourceList:
+        self._check()
+        return LocalSourceList(aliases=list(self.local_aliases))
+
     async def put_upload(self, upload_id: str, chunks: AsyncIterator[bytes]) -> int:
         data = bytearray()
         async for chunk in chunks:
@@ -250,6 +282,23 @@ class FakeScanner:
     async def delete_upload(self, upload_id: str) -> None:
         self.deleted_uploads.append(upload_id)
 
+    async def vulndb_info(self) -> VulnDbInfo:
+        self._check()
+        return self.vulndb.model_copy()
+
+    async def vulndb_update(self, request: VulnDbUpdateRequest) -> VulnDbInfo:
+        self._check()
+        self.events.append("vulndb_update")
+        self.vulndb_updates.append(request)
+        if self.vulndb_gate is not None:
+            await self.vulndb_gate.wait()
+        if self.vulndb_error is not None:
+            raise ScannerError(502, self.vulndb_error)
+        self.vulndb = VulnDbInfo(
+            present=True, schema_version=2, updated_at="2026-12-08T00:00:00+00:00", stale=False
+        )
+        return self.vulndb.model_copy()
+
 
 @dataclass
 class FakeSonarCleaner:
@@ -261,6 +310,18 @@ class FakeSonarCleaner:
     removed: list[str] = field(default_factory=list)
     attempts: dict[str, int] = field(default_factory=dict)
     probes: list[str] = field(default_factory=list)
+    prepare_error: bool = False
+    prepared: list[str] = field(default_factory=list)
+    revoked: list[tuple[str, str | None]] = field(default_factory=list)
+    task_states: list[str] = field(default_factory=list)
+    task_final: str = "SUCCESS"
+    status_calls: int = 0
+    cancelled_tasks: list[str] = field(default_factory=list)
+    collect_error: bool = False
+    issues: list[dict[str, object]] = field(default_factory=list)
+    hotspots: list[dict[str, object]] = field(default_factory=list)
+    summary: dict[str, object] = field(default_factory=dict)
+    on_status: Any = None
 
     async def cleanup_analysis(self, analysis_id: str) -> bool:
         self.attempts.setdefault(analysis_id, 0)
@@ -287,6 +348,48 @@ class FakeSonarCleaner:
         if self.down:
             raise OSError("sonarqube down")
         self.probes.append(analysis_id)
+
+    # --- analysis side (Phase 03) ---------------------------------------------------------
+    def verified(self) -> bool:
+        return not self.down
+
+    async def prepare_analysis(self, analysis_id: str) -> str:
+        if self.prepare_error:
+            raise OSError("sonarqube refused")
+        token = f"sqa_synthetic_{analysis_id[:8]}"
+        self.prepared.append(analysis_id)
+        return token
+
+    async def revoke_analysis_token(self, analysis_id: str, token: str | None) -> bool:
+        self.revoked.append((analysis_id, token))
+        return True
+
+    async def task_status(self, task_id: str) -> str:
+        self.status_calls += 1
+        if self.on_status is not None:
+            self.on_status()
+        return self.task_states.pop(0) if self.task_states else self.task_final
+
+    async def cancel_task(self, task_id: str) -> bool:
+        self.cancelled_tasks.append(task_id)
+        return True
+
+    async def collect(
+        self, analysis_id: str, limit: int
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]], dict[str, object], bool]:
+        if self.collect_error:
+            raise OSError("sonarqube down")
+        project = f"dsp-{analysis_id}"
+
+        def place(item: dict[str, object]) -> dict[str, object]:
+            return {**item, "component": str(item.get("component", "")).replace("{p}", project)}
+
+        return (
+            [place(i) for i in self.issues],
+            [place(h) for h in self.hotspots],
+            dict(self.summary),
+            False,
+        )
 
 
 @pytest.fixture

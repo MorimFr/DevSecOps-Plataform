@@ -34,7 +34,7 @@ RUN ruff check app dsp_common tests \
  && ruff format --check app dsp_common tests \
  && mypy \
  && coverage run -m pytest \
- && coverage report --include='app/egress/*,app/analyses/*' --fail-under=90 \
+ && coverage report --include='app/egress/*,app/analyses/*,app/findings/*,app/sessions/*,app/providers/*' --fail-under=90 \
  && coverage report --fail-under=80
 
 FROM base AS runtime

@@ -2,7 +2,7 @@
 
 The backend streams the uploaded file here; bytes are counted while they are written and the
 upload is aborted (partial file deleted) one byte past the cap. Uploads are single-use and
-expire. Extraction arrives with the ZIP provider (Phase 04).
+expire. The intake archive is deleted right after its extraction (Phase 04, ST-ZIP-06).
 """
 
 from __future__ import annotations
@@ -98,6 +98,10 @@ class UploadStore:
 
     def exists(self, upload_id: str) -> bool:
         return upload_id in self.entries
+
+    def path_of(self, upload_id: str) -> Path | None:
+        entry = self.entries.get(upload_id)
+        return entry.path if entry is not None else None
 
     def discard(self, upload_id: str) -> bool:
         entry = self.entries.pop(upload_id, None)

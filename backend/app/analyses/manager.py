@@ -27,10 +27,14 @@ from typing import Final, Protocol
 from app.analyses.classification import LIMITATION_NOTICE, classify
 from app.core.clock import Clock
 from app.core.config import Settings
+from app.coverage.matrix import coverage_rows, limitations
 from app.egress.gateway import EgressGateway, GatewayStateError
 from app.egress.policy import PolicyError, check_git_host
+from app.findings.normalize import dedup, summarize
+from app.findings.sonar import hotspot_finding, issue_finding
 from app.internal.http import InternalHttpError
 from app.internal.scanner import ScannerClient, ScannerError
+from app.providers.service import ResolvedSource
 from dsp_common.contracts import (
     ACTIVE_STATES,
     NO_EGRESS_STATES,
@@ -42,12 +46,19 @@ from dsp_common.contracts import (
     CreateAnalysisRequest,
     EgressGrant,
     Finding,
+    InventorySummary,
     JobPhase,
     JobRequest,
     JobStatus,
+    ScanRequest,
+    SonarSummary,
+    SonarTarget,
+    SourceSpec,
     ToolSelection,
     ToolState,
     ToolStatus,
+    VulnDbInfo,
+    VulnDbUpdateRequest,
 )
 
 log = logging.getLogger("dsp.backend.analyses")
@@ -59,6 +70,16 @@ MAX_SSE_SUBSCRIBERS: Final = 8
 SSE_HEARTBEAT_SECONDS: Final = 15.0
 MAX_TIMELINE: Final = 64
 POLL_GRACE_SECONDS: Final = 120
+# Longer than the scanner's clone timeout (540 s), within the gateway's acquisition cap.
+ACQUISITION_WINDOW_SECONDS: Final = 600
+SONAR_TOOL: Final = "sonarqube"
+TRIVY_TOOL: Final = "trivy"
+SONAR_CE_TIMEOUT: Final = 900.0
+SONAR_CE_POLL: Final = 2.0
+CE_ENDED: Final = frozenset({"SUCCESS", "FAILED", "CANCELED"})
+MAX_SONAR_FINDINGS: Final = 10_000
+MAINTENANCE_WINDOW_SECONDS: Final = 900
+VALID_TOOL_STATUSES: Final = frozenset({ToolStatus.SUCCEEDED, ToolStatus.LIMITED})
 
 
 class ApiError(Exception):
@@ -99,6 +120,18 @@ class Analysis:
     # for this analysis, before and while the window is being closed (ADR-021 condition 4).
     egress_sealed: bool = False
     task: asyncio.Task[None] | None = None
+    # Phase 03: what was analysed, SonarQube's view and the vulnerability DB used.
+    inventory: InventorySummary | None = None
+    sonar_summary: SonarSummary | None = None
+    vulnerability_db: VulnDbInfo | None = None
+    # The SonarQube analysis token, only between project creation and the end of the scan.
+    sonar_token: str | None = None
+    # Phase 04: what the scanner receives (a provider source resolved to ``git``, possibly with
+    # the session's clone credential). Dropped as soon as the scanner has the job; the stored
+    # ``request`` never holds a credential.
+    job_source: SourceSpec | None = field(default=None, repr=False)
+    # The Git host of the acquisition window (``git`` sources), from the host allowlist.
+    egress_host: str | None = None
 
 
 class SonarCleaner(Protocol):
@@ -111,6 +144,20 @@ class SonarCleaner(Protocol):
     def has_failed(self, analysis_id: str) -> bool: ...
 
     async def create_probe(self, analysis_id: str) -> None: ...
+
+    def verified(self) -> bool: ...
+
+    async def prepare_analysis(self, analysis_id: str) -> str: ...
+
+    async def revoke_analysis_token(self, analysis_id: str, token: str | None) -> bool: ...
+
+    async def task_status(self, task_id: str) -> str: ...
+
+    async def cancel_task(self, task_id: str) -> bool: ...
+
+    async def collect(
+        self, analysis_id: str, limit: int
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]], dict[str, object], bool]: ...
 
 
 @dataclass(slots=True)
@@ -156,6 +203,10 @@ class AnalysisManager:
         self.subscribers = 0
         self._changed = asyncio.Condition()
         self._create_lock = asyncio.Lock()
+        # True while the vulnerability DB update holds the maintenance window.
+        self.maintenance = False
+        self.maintenance_last: dict[str, object] = {}
+        self.maintenance_task: asyncio.Task[None] | None = None
 
     # ------------------------------------------------------------------ queries
     def active(self) -> Analysis | None:
@@ -226,13 +277,30 @@ class AnalysisManager:
         a = self.get(analysis_id)
         if a.state not in TERMINAL_STATES:
             raise ApiError(409, "ANALYSIS_NOT_FINISHED")
+        tools = [t.model_copy() for t in a.tools]
+        rows = coverage_rows(tools, a.inventory, self.adapters)
+        stale = bool(
+            a.vulnerability_db is not None
+            and a.vulnerability_db.present
+            and a.vulnerability_db.stale
+            and any(t.id == TRIVY_TOOL and t.status in VALID_TOOL_STATUSES for t in tools)
+        )
+        notes = limitations(tools, rows, a.inventory, vulnerability_db_stale=stale)
+        if a.truncated:
+            notes.insert(0, "The finding list was truncated at the per-tool or total limit.")
         return AnalysisResults(
             id=a.id,
             state=a.state,
-            tools=[t.model_copy() for t in a.tools],
+            tools=tools,
             findings=list(a.findings),
             truncated=a.truncated,
             notice=LIMITATION_NOTICE,
+            coverage=rows,
+            limitations=notes,
+            inventory=a.inventory,
+            summary=summarize(a.findings),
+            sonarqube=a.sonar_summary,
+            vulnerability_db=a.vulnerability_db,
         )
 
     # ------------------------------------------------------------------ change feed
@@ -305,16 +373,30 @@ class AnalysisManager:
             raise ApiError(400, "TEST_MODE_ONLY")
         return [requested.get(a.id, ToolSelection(id=a.id, selected=False)) for a in self.adapters]
 
-    async def create(self, req: CreateAnalysisRequest) -> Analysis:
+    async def create(
+        self, req: CreateAnalysisRequest, resolved: ResolvedSource | None = None
+    ) -> Analysis:
+        """Accept an analysis. ``resolved`` is the source as the scanner must receive it."""
+        resolved = resolved or ResolvedSource(req.source)
         async with self._create_lock:
             if not self.ready:
                 raise ApiError(503, "NOT_READY")
             if self.active() is not None:
                 raise ApiError(409, "ANALYSIS_ACTIVE")
+            if self.maintenance:
+                raise ApiError(409, "MAINTENANCE_IN_PROGRESS")
             if req.source.kind == "synthetic" and not self.settings.test_mode:
                 raise ApiError(400, "SOURCE_NOT_AVAILABLE")
             if req.sonar_probe and (not self.settings.test_mode or self.sonar is None):
                 raise ApiError(400, "TEST_MODE_ONLY")
+            kind = resolved.source.kind
+            if kind in ("github", "azure-devops") or (kind == "git" and not resolved.egress_host):
+                raise ApiError(400, "SOURCE_NOT_RESOLVED")
+            if kind == "git":
+                if self.gateway is None:
+                    raise ApiError(503, "EGRESS_UNAVAILABLE")
+                if req.egress_probe_host is not None:
+                    raise ApiError(400, "EGRESS_PROBE_NOT_ALLOWED")
             if req.egress_probe_host is not None:
                 if not self.settings.test_mode or self.gateway is None:
                     raise ApiError(400, "TEST_MODE_ONLY")
@@ -332,9 +414,16 @@ class AnalysisManager:
                     raise ApiError(400, "UPLOAD_NOT_FOUND")
                 del self.uploads[req.source.upload_id]
             now = self.clock.now()
+            # The stored request never keeps a credential (a user-supplied Git URL token).
+            stored = req
+            if req.source.credential is not None:
+                clean = req.source.model_copy(update={"credential": None})
+                stored = req.model_copy(update={"source": clean})
             analysis = Analysis(
                 id=secrets.token_hex(16),
-                request=req,
+                request=stored,
+                job_source=resolved.source,
+                egress_host=resolved.egress_host,
                 selections=selections,
                 tools=[
                     ToolState(
@@ -365,14 +454,22 @@ class AnalysisManager:
             grant = await self._open_egress(a)
             if a.cancel_requested:
                 return
+            source = a.job_source or a.request.source
+            a.job_source = None
             job = JobRequest(
                 job_id=a.id,
-                source=a.request.source,
+                source=source,
                 tools=a.selections,
                 global_timeout_seconds=a.request.global_timeout_seconds or 3600,
                 egress=grant,
+                options=a.request.options,
             )
-            status = await self.scanner.create_job(job)
+            del source
+            try:
+                status = await self.scanner.create_job(job)
+            finally:
+                # The clone credential lives on only in the scanner, until acquisition ends.
+                del job
             a.scanner_instance = status.instance_id
             if a.cancel_requested:
                 await self._cancel_in_scanner(a)
@@ -399,7 +496,8 @@ class AnalysisManager:
                 log.error("analysis %s: egress not quiescent before SCANNING", a.id)
                 return
             await self._set_state(a, AnalysisState.SCANNING)
-            await self.scanner.scan(a.id)
+            scan_request = await self._sonar_prepare(a)
+            await self.scanner.scan(a.id, scan_request)
             limit = (a.request.global_timeout_seconds or 3600) + POLL_GRACE_SECONDS
             status = await self._poll(
                 a, {JobPhase.DONE, JobPhase.CANCELLED, JobPhase.FAILED}, limit
@@ -408,10 +506,15 @@ class AnalysisManager:
                 finalize_failed = True
                 a.error_code = status.error_code or "ENGINE_ERROR"
             await self._set_state(a, AnalysisState.FINALIZING)
+            await self._sonar_revoke(a)
             results = await self.scanner.results(a.id)
             self._merge_tools(a, results.tools)
-            a.findings = list(results.findings)
+            a.inventory = results.inventory
+            findings = list(results.findings)
             a.truncated = results.truncated
+            findings += await self._sonar_collect(a)
+            a.findings = dedup(findings)
+            a.vulnerability_db = await self._vulnerability_db(a)
             await self._sonar_probe(a)
         except asyncio.CancelledError:
             raise
@@ -434,6 +537,171 @@ class AnalysisManager:
         finally:
             await self._finish(a, acquisition_failed, finalize_failed)
 
+    # ------------------------------------------------------------------ SonarQube (Phase 03)
+    def _tool(self, a: Analysis, tool_id: str) -> ToolState | None:
+        return next((t for t in a.tools if t.id == tool_id), None)
+
+    async def _sonar_prepare(self, a: Analysis) -> ScanRequest:
+        """Create ``dsp-<id>`` and its analysis token when SonarQube will run (ADR-007)."""
+        tool = self._tool(a, SONAR_TOOL)
+        if tool is None or tool.status is not ToolStatus.PENDING or self.sonar is None:
+            return ScanRequest()
+        if not self.sonar.verified():
+            # The adapter reports it FAILED ("unavailable"); every other tool still runs.
+            self._timeline(a, "sonarqube unavailable: analysis continues without it")
+            return ScanRequest()
+        try:
+            token = await self.sonar.prepare_analysis(a.id)
+        except Exception as exc:  # noqa: BLE001 - SonarQube problems never stop other tools
+            self._timeline(a, f"sonarqube project not created ({type(exc).__name__})")
+            log.warning("analysis %s: sonarqube project creation failed", a.id)
+            return ScanRequest()
+        a.sonar_token = token
+        self._timeline(a, "sonarqube project and analysis token created")
+        return ScanRequest(sonar=SonarTarget(project_key=f"dsp-{a.id}", token=token))
+
+    async def _sonar_revoke(self, a: Analysis) -> None:
+        """The scan ended: the analysis token has no further use (the purge confirms it)."""
+        if a.sonar_token is None or self.sonar is None:
+            return
+        token, a.sonar_token = a.sonar_token, None
+        revoked = await self.sonar.revoke_analysis_token(a.id, token)
+        self._timeline(a, f"sonarqube analysis token revoked={str(revoked).lower()}")
+
+    async def _sonar_collect(self, a: Analysis) -> list[Finding]:
+        """Follow the Compute Engine task, then fetch issues, hotspots and the summary."""
+        tool = self._tool(a, SONAR_TOOL)
+        if tool is None or self.sonar is None:
+            return []
+        task_id = tool.metadata.get("ce_task")
+        if task_id is None:
+            return []
+        if tool.status not in VALID_TOOL_STATUSES or a.cancel_requested:
+            cancelled = await self.sonar.cancel_task(task_id)
+            self._timeline(a, f"sonarqube task cancel requested={str(cancelled).lower()}")
+            return []
+        deadline = self.clock.monotonic() + SONAR_CE_TIMEOUT
+        status = "PENDING"
+        while True:
+            status = await self.sonar.task_status(task_id)
+            # A client error (unknown task, HTTP_404) will not change by waiting.
+            if status in CE_ENDED or status.startswith("HTTP_4") or a.cancel_requested:
+                break
+            if self.clock.monotonic() > deadline:
+                break
+            await asyncio.sleep(SONAR_CE_POLL)
+        tool.metadata["ce_status"] = status[:32]
+        if status != "SUCCESS":
+            if status not in CE_ENDED:
+                await self.sonar.cancel_task(task_id)
+            if a.cancel_requested:
+                tool.status, tool.reason = ToolStatus.CANCELLED, "analysis cancelled"
+            elif status in CE_ENDED or status.startswith("HTTP_4"):
+                tool.status = ToolStatus.FAILED
+                tool.reason = f"SonarQube Compute Engine task {status}"
+            else:
+                tool.status = ToolStatus.TIMED_OUT
+                tool.reason = f"SonarQube Compute Engine task not finished ({status})"
+            self._timeline(a, f"sonarqube task {status}")
+            return []
+        try:
+            issues, hotspots, summary, cut = await self.sonar.collect(a.id, MAX_SONAR_FINDINGS)
+        except Exception as exc:  # noqa: BLE001 - reported as the tool's failure
+            # The exception type only: its text may carry SonarQube response content.
+            kind = type(exc).__name__
+            tool.status = ToolStatus.FAILED
+            tool.reason = f"SonarQube results could not be fetched ({kind})"
+            self._timeline(a, f"sonarqube results not fetched ({kind})")
+            log.warning("analysis %s: sonarqube results could not be fetched (%s)", a.id, kind)
+            return []
+        key = f"dsp-{a.id}"
+        version = str(summary.get("server_version") or tool.version or "unknown")
+        origin = self.settings.sonar_origin
+        found = [issue_finding(i, key, version, origin) for i in issues]
+        found += [hotspot_finding(h, key, version, origin) for h in hotspots]
+        tool.findings = len(found)
+        a.truncated = a.truncated or cut
+        measures = summary.get("measures")
+        gate = summary.get("quality_gate")
+        counts: dict[str, int] = {}
+        for item in found:
+            counts[item.kind.value] = counts.get(item.kind.value, 0) + 1
+        a.sonar_summary = SonarSummary(
+            project_key=key,
+            project_url=self.settings.sonar_project_url(a.id),
+            quality_gate=gate if isinstance(gate, str) else None,
+            measures=dict(measures) if isinstance(measures, dict) else {},
+            counts=counts,
+        )
+        self._timeline(a, f"sonarqube results collected ({len(found)} finding(s))")
+        return found
+
+    async def _vulnerability_db(self, a: Analysis) -> VulnDbInfo | None:
+        tool = self._tool(a, TRIVY_TOOL)
+        if tool is None or tool.status in (ToolStatus.NOT_SELECTED, ToolStatus.NOT_APPLICABLE):
+            return None
+        try:
+            return await self.scanner.vulndb_info()
+        except (ScannerError, InternalHttpError, ValueError):
+            return None
+
+    # ------------------------------------------------------------------ maintenance
+    async def vulnerability_db(self) -> VulnDbInfo:
+        try:
+            return await self.scanner.vulndb_info()
+        except (ScannerError, InternalHttpError, ValueError) as exc:
+            raise ApiError(502, "SCANNER_UNAVAILABLE") from exc
+
+    def maintenance_status(self) -> dict[str, object]:
+        return {"running": self.maintenance, **self.maintenance_last}
+
+    async def start_vulnerability_db_update(self) -> dict[str, object]:
+        """Start a Trivy DB update in a maintenance window (ADR-013/021). Runs in the
+        background (up to 15 min); no analysis may start until it ends."""
+        async with self._create_lock:
+            if not self.ready:
+                raise ApiError(503, "NOT_READY")
+            if self.active() is not None:
+                raise ApiError(409, "ANALYSIS_ACTIVE")
+            if self.maintenance:
+                raise ApiError(409, "MAINTENANCE_IN_PROGRESS")
+            if self.gateway is None:
+                raise ApiError(503, "EGRESS_UNAVAILABLE")
+            self.maintenance = True
+            self.maintenance_last = {"started_at": self.clock.now()}
+            self.maintenance_task = asyncio.create_task(self._update_vulnerability_db())
+        return self.maintenance_status()
+
+    async def _update_vulnerability_db(self) -> None:
+        assert self.gateway is not None
+        outcome: dict[str, object] = {"started_at": self.maintenance_last.get("started_at")}
+        try:
+            window = await self.gateway.open_window("maintenance", None, MAINTENANCE_WINDOW_SECONDS)
+            try:
+                grant = EgressGrant(target_host="mirror.gcr.io", token=window.token)
+                info = await self.scanner.vulndb_update(VulnDbUpdateRequest(egress=grant))
+                outcome["result"] = "UPDATED"
+                outcome["updated_at"] = info.updated_at
+                log.info("vulnerability DB updated (DB time %s)", info.updated_at)
+            finally:
+                # Every tunnel confirmed closed before anything else may run (RR-1).
+                await self.gateway.close_window("maintenance finished")
+        except GatewayStateError as exc:
+            outcome["result"], outcome["error"] = "FAILED", exc.code
+        except ScannerError as exc:
+            outcome["result"], outcome["error"] = "FAILED", exc.code
+        except (InternalHttpError, TimeoutError):
+            outcome["result"], outcome["error"] = "FAILED", "SCANNER_UNAVAILABLE"
+        except Exception:
+            log.exception("vulnerability DB update failed")
+            outcome["result"], outcome["error"] = "FAILED", "INTERNAL_ERROR"
+        finally:
+            outcome["finished_at"] = self.clock.now()
+            self.maintenance_last = outcome
+            self.maintenance = False
+            if outcome.get("result") != "UPDATED":
+                log.warning("vulnerability DB update failed: %s", outcome.get("error"))
+
     async def _sonar_probe(self, a: Analysis) -> None:
         """Test mode only: create the artefacts Phase 03 will create, to test their cleanup."""
         if not (a.request.sonar_probe and self.settings.test_mode and self.sonar is not None):
@@ -445,14 +713,14 @@ class AnalysisManager:
             self._timeline(a, f"sonarqube probe project failed ({type(exc).__name__})")
 
     async def _open_egress(self, a: Analysis) -> EgressGrant | None:
-        host = a.request.egress_probe_host
+        """The acquisition window: the Git host of a ``git`` source, or the test-mode probe."""
+        host = a.egress_host or a.request.egress_probe_host
         if host is None or self.gateway is None:
             return None
-        window = await self.gateway.open_window("acquisition", host, 600)
+        window = await self.gateway.open_window("acquisition", host, ACQUISITION_WINDOW_SECONDS)
         self._timeline(a, f"egress window opened for {host}")
-        return EgressGrant(
-            target_host=host, token=window.token, linger=a.request.egress_probe_linger
-        )
+        linger = a.request.egress_probe_linger and a.egress_host is None
+        return EgressGrant(target_host=host, token=window.token, linger=linger)
 
     async def _close_egress(self, a: Analysis, reason: str) -> None:
         """Close the window (if any) and confirm every tunnel closed, even without a window.
@@ -506,6 +774,11 @@ class AnalysisManager:
 
     async def _finish(self, a: Analysis, acquisition_failed: bool, finalize_failed: bool) -> None:
         a.egress_sealed = True
+        a.job_source = None  # cancelled before the job was created: drop the credential too
+        try:
+            await self._sonar_revoke(a)  # no-op unless the scan never reached FINALIZING
+        except Exception:  # noqa: BLE001 - the purge revokes again and confirms
+            log.warning("analysis %s: sonarqube token revocation deferred to the purge", a.id)
         try:
             await self._close_egress(a, "analysis ended")
         except GatewayStateError as exc:
@@ -535,6 +808,20 @@ class AnalysisManager:
         await self._set_state(a, final)
         # The normalized results now live in the backend: free the scanner's copy at once.
         await self._purge_scanner(a.id)
+        await self._drop_upload(a)
+
+    async def _drop_upload(self, a: Analysis) -> None:
+        """An upload the job never took (job refused, scanner unreachable, cancelled first) would
+        otherwise wait in the scanner's tmpfs until its 15-minute expiry. The worker's delete is
+        idempotent: after a job took the upload it is a no-op. If the scanner cannot be reached,
+        its expiry (or its restart, tmpfs) remains the bound."""
+        upload_id = a.request.source.upload_id if a.request.source.kind == "upload" else None
+        if upload_id is None:
+            return
+        try:
+            await self.scanner.delete_upload(upload_id)
+        except (ScannerError, InternalHttpError):
+            log.warning("analysis %s: upload cleanup left to the scanner's expiry", a.id)
 
     async def _purge_scanner(self, job_id: str) -> bool:
         """Ask the scanner to drop the job; 204 means its workspace is confirmed wiped."""
@@ -589,6 +876,9 @@ class AnalysisManager:
         a.purging = True
         # Results leave memory first: nothing of the analysis is served from now on.
         a.findings = []
+        a.inventory = None
+        a.sonar_summary = None
+        a.sonar_token = None
         self.discarded[a.id] = Discarded(reason=reason, since=self.clock.now())
         del self.analyses[a.id]
         async with self._changed:

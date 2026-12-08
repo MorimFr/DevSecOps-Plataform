@@ -10,7 +10,19 @@ from collections.abc import AsyncIterator
 from typing import Any, Final
 
 from app.internal.http import HttpResponse, InternalHttpClient
-from dsp_common.contracts import AdapterInfo, JobRequest, JobResults, JobStatus, WorkerHealth
+from dsp_common.contracts import (
+    AdapterInfo,
+    JobRequest,
+    JobResults,
+    JobStatus,
+    LocalSourceList,
+    ScanRequest,
+    VulnDbInfo,
+    VulnDbUpdateRequest,
+    WorkerHealth,
+)
+
+VULNDB_UPDATE_TIMEOUT: Final = 900.0
 
 JSON: Final = {"Content-Type": "application/json", "Accept": "application/json"}
 
@@ -65,6 +77,11 @@ class ScannerClient:
         data = (await self._call("GET", "/adapters", timeout=5)).json()
         return [AdapterInfo.model_validate(item) for item in data]
 
+    async def local_sources(self) -> LocalSourceList:
+        """Aliases of the operator's read-only local-source mounts (never host paths)."""
+        data = (await self._call("GET", "/local-sources", timeout=5)).json()
+        return LocalSourceList.model_validate(data)
+
     async def create_job(self, request: JobRequest) -> JobStatus:
         body = request.model_dump_json().encode()
         resp = await self._call("POST", "/jobs", json_body=body, expect=(202,))
@@ -73,9 +90,22 @@ class ScannerClient:
     async def status(self, job_id: str) -> JobStatus:
         return JobStatus.model_validate((await self._call("GET", f"/jobs/{job_id}")).json())
 
-    async def scan(self, job_id: str) -> JobStatus:
-        resp = await self._call("POST", f"/jobs/{job_id}/scan", expect=(202,))
+    async def scan(self, job_id: str, request: ScanRequest | None = None) -> JobStatus:
+        # The body carries the SonarQube analysis token: never logged (InternalHttpClient logs
+        # no bodies) and dropped by the scanner when the job ends.
+        body = (request or ScanRequest()).model_dump_json().encode()
+        resp = await self._call("POST", f"/jobs/{job_id}/scan", json_body=body, expect=(202,))
         return JobStatus.model_validate(resp.json())
+
+    async def vulndb_info(self) -> VulnDbInfo:
+        return VulnDbInfo.model_validate((await self._call("GET", "/vulndb", timeout=10)).json())
+
+    async def vulndb_update(self, request: VulnDbUpdateRequest) -> VulnDbInfo:
+        body = request.model_dump_json().encode()
+        resp = await self._call(
+            "POST", "/vulndb/update", json_body=body, timeout=VULNDB_UPDATE_TIMEOUT
+        )
+        return VulnDbInfo.model_validate(resp.json())
 
     async def cancel(self, job_id: str) -> JobStatus:
         resp = await self._call("POST", f"/jobs/{job_id}/cancel", timeout=20)

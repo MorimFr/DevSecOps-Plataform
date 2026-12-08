@@ -21,6 +21,7 @@ from dsp_common.contracts import (
     CoverageLevel,
     FakeScenario,
     Finding,
+    FindingKind,
     FindingSource,
     Location,
     Severity,
@@ -42,6 +43,13 @@ RESULT_FILE: Final = "result.json"
 MAX_RESULT_BYTES: Final = 16 * 1024 * 1024
 FINDINGS_EXIT_CODES: Final = frozenset({0, 1})
 GATEWAY_PORT: Final = 3128
+KIND_OF: Final = {
+    Category.SAST: FindingKind.VULNERABILITY,
+    Category.IAC: FindingKind.MISCONFIGURATION,
+    Category.SECRETS: FindingKind.SECRET,
+    Category.SCA: FindingKind.VULNERABLE_DEPENDENCY,
+    Category.QUALITY: FindingKind.CODE_SMELL,
+}
 
 
 class FakeAdapter:
@@ -132,7 +140,7 @@ class FakeAdapter:
             data: Any = json.loads(raw)
             items: list[Any] = list(data["findings"])
             coverage = [CoverageEntry.model_validate(c) for c in data.get("coverage", [])]
-            notes = [str(n)[:300] for n in data.get("notes", [])][:24]
+            notes = [str(n)[:300] for n in data.get("notes", [])][:30]
         except (ValueError, KeyError, TypeError, ValidationError):
             return ParsedResult(valid=False, reason="invalid output")
         findings: list[Finding] = []
@@ -157,11 +165,13 @@ class FakeAdapter:
         rule = str(item["rule"])[:256]
         start = int(line) if line is not None else None
         fp = fingerprint("fake", self.id, rule, path, str(start))
+        category = sorted(self.categories)[0]
         return Finding(
             id=fp[:16],
             fingerprint=fp,
             sources=[FindingSource(tool=self.id, tool_rule_id=rule, tool_version=self.version)],
-            category=sorted(self.categories)[0],
+            category=category,
+            kind=KIND_OF[category],
             severity=Severity(str(item["severity"])),
             title=str(item["title"])[:512],
             description=str(item.get("message", ""))[:4096],

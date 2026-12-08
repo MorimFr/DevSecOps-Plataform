@@ -10,15 +10,15 @@ import re
 from collections.abc import Iterable
 from typing import Final
 
-# Trivy vulnerability-DB registries (fixed in code, ADR-021 condition 3; the list documented in
-# ARCHITECTURE section 9). Used by maintenance windows only; the Trivy integration itself arrives
-# in Phase 03 (H-06), which will confirm the exact hosts against the pinned Trivy release.
+# Trivy vulnerability-DB registries (fixed in code, ADR-021 condition 3; ARCHITECTURE section 9).
+# Used by maintenance windows only. Confirmed in Phase 03 (H-06) against Trivy 0.76.2's default
+# DB repositories: mirror.gcr.io serves the layer itself (relative redirect on the same host);
+# ghcr.io redirects blobs to pkg-containers.githubusercontent.com.
 TRIVY_REGISTRIES: Final = frozenset(
     {
         "mirror.gcr.io",
         "ghcr.io",
         "pkg-containers.githubusercontent.com",
-        "googlecode.l.googleusercontent.com",
     }
 )
 

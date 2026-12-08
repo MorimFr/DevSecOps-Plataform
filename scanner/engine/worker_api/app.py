@@ -30,13 +30,18 @@ from dsp_common.contracts import (
     JobRequest,
     JobResults,
     JobStatus,
+    LocalSourceList,
+    ScanRequest,
     UploadAccepted,
+    VulnDbInfo,
+    VulnDbUpdateRequest,
     WorkerHealth,
 )
 from dsp_common.netid import PeerIdentity, is_loopback
 from engine.jobs import JobError, JobManager
 from engine.process_security import verify_bearer
 from engine.uploads import UploadError, UploadStore
+from engine.vulndb import VulnDbError
 from engine.workspace import WorkspaceWipeError
 
 log = logging.getLogger("dsp.scanner.api")
@@ -164,6 +169,10 @@ def create_app(
     async def upload_error(_: Request, exc: UploadError) -> JSONResponse:
         return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
 
+    @app.exception_handler(VulnDbError)
+    async def vulndb_error(_: Request, exc: VulnDbError) -> JSONResponse:
+        return JSONResponse({"error": exc.code[:200]}, status_code=502)
+
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
         # Never echo request content back (it may be source text).
@@ -178,6 +187,10 @@ def create_app(
     async def health() -> WorkerHealth:
         return manager.health()
 
+    @app.get("/local-sources")
+    async def local_sources() -> LocalSourceList:
+        return LocalSourceList(aliases=manager.local_sources())
+
     @app.get("/adapters")
     async def list_adapters() -> list[AdapterInfo]:
         return adapters
@@ -191,8 +204,8 @@ def create_app(
         return manager.status(job_id)
 
     @app.post("/jobs/{job_id}/scan", status_code=status.HTTP_202_ACCEPTED)
-    async def start_scan(job_id: str) -> JobStatus:
-        return await manager.scan(job_id)
+    async def start_scan(job_id: str, req: ScanRequest | None = None) -> JobStatus:
+        return await manager.scan(job_id, req)
 
     @app.post("/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str) -> JobStatus:
@@ -206,6 +219,14 @@ def create_app(
     async def purge_job(job_id: str) -> Response:
         await manager.purge(job_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get("/vulndb")
+    async def vulndb_info() -> VulnDbInfo:
+        return manager.store.info()
+
+    @app.post("/vulndb/update")
+    async def vulndb_update(req: VulnDbUpdateRequest) -> VulnDbInfo:
+        return await manager.update_vulndb(req)
 
     @app.post("/purge-all")
     async def purge_all() -> dict[str, int]:

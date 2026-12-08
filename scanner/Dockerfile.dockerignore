@@ -4,6 +4,7 @@
 !scanner/requirements.lock
 !scanner/requirements-dev.lock
 !scanner/engine
+!scanner/tools
 !scanner/tests
 !shared/dsp_common
 !shared/schemas

@@ -27,6 +27,11 @@ _ANALYSIS_ID_RE: Final = re.compile(r"^[0-9a-f]{32}$")
 _HOST_RE: Final = re.compile(
     r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
 )
+# GitHub App client IDs ("Iv1.<hex>", "Iv23li<alnum>"); Entra application (client) IDs are GUIDs.
+_GITHUB_CLIENT_ID_RE: Final = re.compile(r"^[A-Za-z0-9.]{8,64}$")
+_GUID: Final = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_ENTRA_CLIENT_ID_RE: Final = re.compile(rf"^{_GUID}$", re.IGNORECASE)
+_ENTRA_TENANT_RE: Final = re.compile(rf"^(organizations|{_GUID})$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +48,11 @@ class Settings:
     sonar_reverify_seconds: int = 300
     status_poll_seconds: float = 1.0
     upload_max_bytes: int = 200 * 1024 * 1024
+    # Phase 04: provider registrations (public identifiers only; the client secrets are
+    # Compose secrets). Empty means "not configured": the provider's login is refused.
+    github_client_id: str | None = None
+    entra_client_id: str | None = None
+    entra_tenant: str = "organizations"
 
     @property
     def allowed_hosts(self) -> frozenset[str]:
@@ -111,8 +121,20 @@ def _bounded(name: str, default: int, low: int, high: int, allowed: bool) -> int
     return value
 
 
+def _identifier(name: str, pattern: re.Pattern[str]) -> str | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    if not pattern.match(raw):
+        raise ValueError(f"{name} is not a valid identifier")
+    return raw
+
+
 def load_settings() -> Settings:
     test_mode = os.environ.get("DSP_TEST_MODE", "") == "1"
+    tenant = os.environ.get("DSP_ENTRA_TENANT", "").strip().lower() or "organizations"
+    if not _ENTRA_TENANT_RE.match(tenant):
+        raise ValueError("DSP_ENTRA_TENANT must be 'organizations' or a tenant GUID")
     return Settings(
         public_port=_port(os.environ.get("DSP_PUBLIC_PORT", "3000")),
         sonar_url=os.environ.get("DSP_SONAR_URL", "http://sonarqube:9000/sonarqube").rstrip("/"),
@@ -122,6 +144,9 @@ def load_settings() -> Settings:
         # Shortened only by the test overlay, so the expiry path can be exercised end to end.
         retention_seconds=_bounded("DSP_RETENTION_SECONDS", 3600, 5, 3600, test_mode),
         sonar_reverify_seconds=_bounded("DSP_SONAR_REVERIFY_SECONDS", 300, 10, 3600, test_mode),
+        github_client_id=_identifier("DSP_GITHUB_CLIENT_ID", _GITHUB_CLIENT_ID_RE),
+        entra_client_id=_identifier("DSP_ENTRA_CLIENT_ID", _ENTRA_CLIENT_ID_RE),
+        entra_tenant=tenant,
     )
 
 
@@ -133,3 +158,13 @@ def read_secret(name: str, directory: Path = SECRETS_DIR) -> str:
     if not value:
         raise ValueError(f"secret {name} is empty")
     return value
+
+
+def read_optional_secret(name: str, directory: Path = SECRETS_DIR) -> str | None:
+    """An optional secret (provider client secrets): a missing or empty file means unset."""
+    if not name.replace("_", "").isalnum():
+        raise ValueError("invalid secret name")
+    path = directory / name
+    if not path.is_file():
+        return None
+    return path.read_text(encoding="utf-8").strip() or None

@@ -46,6 +46,12 @@ def register_secret(value: str) -> None:
             _registered.add(value)
 
 
+def forget_secret(value: str) -> None:
+    """Drop a secret that no longer exists (a revoked analysis token)."""
+    with _lock:
+        _registered.discard(value)
+
+
 def redact(text: str) -> str:
     with _lock:
         secrets = sorted(_registered, key=len, reverse=True)

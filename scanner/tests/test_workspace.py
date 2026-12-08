@@ -144,9 +144,28 @@ def test_inventory_counts_regular_files_only(workspaces: WorkspaceManager) -> No
     inv = build_inventory(ws.src)
     assert inv.files == 3
     assert inv.extensions == {".py": 1, ".tf": 1, "": 1}
-    assert inv.subjects == {"python": 1, "terraform": 1, "other": 1}
+    assert inv.subjects == {"python": 1, "terraform": 1}
+    assert (inv.languages, inv.iac, inv.text_files) == ({"python": 1}, {"terraform": 1}, 3)
     assert inv.has_extension(frozenset({".tf"}))
     assert not inv.has_extension(frozenset({".go"}))
+
+
+def test_inventory_counts_content_that_was_never_fetched(tmp_path: Path) -> None:
+    """Submodules and LFS objects are never fetched (SECURITY section 5.2): the inventory counts
+    what the repository declares so the analysis can say what it did not analyse."""
+    src = tmp_path / "src"
+    (src / "sub").mkdir(parents=True)
+    modules = ('[submodule "lib"]\n\tpath = lib\n\turl = https://x/y.git\n'
+               '[submodule "ext"]\n\tpath = ext\n\turl = https://x/z.git\n')  # fmt: skip
+    (src / ".gitmodules").write_text(modules)
+    pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "a" * 64 + "\nsize 9\n"
+    (src / "model.bin").write_text(pointer)
+    (src / "sub" / "data.csv").write_text(pointer)
+    (src / "notes.md").write_text("see version https://git-lfs.github.com/spec/v1 later\n")
+    inv = build_inventory(src)
+    assert inv.signals.get("git-submodules") == 2
+    assert inv.signals.get("lfs-pointers") == 2
+    assert build_inventory(tmp_path / "src" / "sub").signals.get("git-submodules") is None
 
 
 # ---------------------------------------------------------------- confirmed wipe (3.4)

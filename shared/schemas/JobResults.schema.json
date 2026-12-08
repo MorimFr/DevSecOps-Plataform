@@ -1,5 +1,5 @@
 {
-  "$comment": "Generated from dsp_common.contracts, contract v1",
+  "$comment": "Generated from dsp_common.contracts, contract v2",
   "$defs": {
     "Category": {
       "enum": [
@@ -91,8 +91,43 @@
           "title": "Id",
           "type": "string"
         },
+        "kind": {
+          "$ref": "#/$defs/FindingKind"
+        },
         "location": {
           "$ref": "#/$defs/Location"
+        },
+        "package": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackageRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "references": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "References",
+          "type": "array"
+        },
+        "secret_hint": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Secret Hint"
         },
         "severity": {
           "$ref": "#/$defs/Severity"
@@ -105,6 +140,11 @@
           "title": "Sources",
           "type": "array"
         },
+        "suppressed_in_source": {
+          "default": false,
+          "title": "Suppressed In Source",
+          "type": "boolean"
+        },
         "title": {
           "maxLength": 512,
           "title": "Title",
@@ -116,12 +156,28 @@
         "fingerprint",
         "sources",
         "category",
+        "kind",
         "severity",
         "title",
         "location"
       ],
       "title": "Finding",
       "type": "object"
+    },
+    "FindingKind": {
+      "description": "What a finding is (Phase 03, section 6). Kinds are never merged with each other: a code\nsmell is not a vulnerability, a security hotspot is a point to review, not a confirmed\nvulnerability, and a vulnerable dependency is not a flaw in the analysed code.",
+      "enum": [
+        "VULNERABILITY",
+        "BUG",
+        "CODE_SMELL",
+        "SECURITY_HOTSPOT",
+        "VULNERABLE_DEPENDENCY",
+        "MISCONFIGURATION",
+        "SECRET",
+        "LICENSE"
+      ],
+      "title": "FindingKind",
+      "type": "string"
     },
     "FindingSource": {
       "additionalProperties": false,
@@ -136,10 +192,36 @@
           "title": "Tool Rule Id",
           "type": "string"
         },
+        "tool_severity": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Severity"
+        },
         "tool_version": {
           "maxLength": 64,
           "title": "Tool Version",
           "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
         }
       },
       "required": [
@@ -148,6 +230,61 @@
         "tool_version"
       ],
       "title": "FindingSource",
+      "type": "object"
+    },
+    "InventorySummary": {
+      "additionalProperties": false,
+      "description": "What acquisition found in the snapshot (counts only, no paths or content).",
+      "properties": {
+        "bytes": {
+          "default": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "ecosystems": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 64,
+          "title": "Ecosystems",
+          "type": "object"
+        },
+        "files": {
+          "default": 0,
+          "title": "Files",
+          "type": "integer"
+        },
+        "iac": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 32,
+          "title": "Iac",
+          "type": "object"
+        },
+        "languages": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 64,
+          "title": "Languages",
+          "type": "object"
+        },
+        "signals": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 32,
+          "title": "Signals",
+          "type": "object"
+        },
+        "text_files": {
+          "default": 0,
+          "title": "Text Files",
+          "type": "integer"
+        }
+      },
+      "title": "InventorySummary",
       "type": "object"
     },
     "JobPhase": {
@@ -204,6 +341,47 @@
       "title": "Location",
       "type": "object"
     },
+    "PackageRef": {
+      "additionalProperties": false,
+      "description": "A dependency named by a lockfile or manifest (vulnerable dependencies, licences).",
+      "properties": {
+        "ecosystem": {
+          "maxLength": 32,
+          "title": "Ecosystem",
+          "type": "string"
+        },
+        "fixed_version": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fixed Version"
+        },
+        "name": {
+          "maxLength": 256,
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ecosystem",
+        "name"
+      ],
+      "title": "PackageRef",
+      "type": "object"
+    },
     "Severity": {
       "enum": [
         "critical",
@@ -252,6 +430,14 @@
           "title": "Id",
           "type": "string"
         },
+        "metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "title": "Metadata",
+          "type": "object"
+        },
         "notes": {
           "items": {
             "type": "string"
@@ -287,6 +473,19 @@
         },
         "status": {
           "$ref": "#/$defs/ToolStatus"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
         }
       },
       "required": [
@@ -321,6 +520,17 @@
       },
       "title": "Findings",
       "type": "array"
+    },
+    "inventory": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InventorySummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "job_id": {
       "pattern": "^[0-9a-f]{32}$",

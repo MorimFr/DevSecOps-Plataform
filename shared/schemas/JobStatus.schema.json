@@ -1,5 +1,5 @@
 {
-  "$comment": "Generated from dsp_common.contracts, contract v1",
+  "$comment": "Generated from dsp_common.contracts, contract v2",
   "$defs": {
     "CoverageEntry": {
       "additionalProperties": false,
@@ -41,6 +41,61 @@
       ],
       "title": "CoverageLevel",
       "type": "string"
+    },
+    "InventorySummary": {
+      "additionalProperties": false,
+      "description": "What acquisition found in the snapshot (counts only, no paths or content).",
+      "properties": {
+        "bytes": {
+          "default": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "ecosystems": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 64,
+          "title": "Ecosystems",
+          "type": "object"
+        },
+        "files": {
+          "default": 0,
+          "title": "Files",
+          "type": "integer"
+        },
+        "iac": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 32,
+          "title": "Iac",
+          "type": "object"
+        },
+        "languages": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 64,
+          "title": "Languages",
+          "type": "object"
+        },
+        "signals": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 32,
+          "title": "Signals",
+          "type": "object"
+        },
+        "text_files": {
+          "default": 0,
+          "title": "Text Files",
+          "type": "integer"
+        }
+      },
+      "title": "InventorySummary",
+      "type": "object"
     },
     "JobPhase": {
       "description": "Scanner-side job phase. The backend maps it onto ``AnalysisState``.",
@@ -92,6 +147,14 @@
           "title": "Id",
           "type": "string"
         },
+        "metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "title": "Metadata",
+          "type": "object"
+        },
         "notes": {
           "items": {
             "type": "string"
@@ -127,6 +190,19 @@
         },
         "status": {
           "$ref": "#/$defs/ToolStatus"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
         }
       },
       "required": [
@@ -178,6 +254,17 @@
     "instance_id": {
       "title": "Instance Id",
       "type": "string"
+    },
+    "inventory": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InventorySummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "job_id": {
       "pattern": "^[0-9a-f]{32}$",

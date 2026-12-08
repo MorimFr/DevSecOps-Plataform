@@ -186,7 +186,8 @@ def _write(path: Path, mode: str = "wb") -> None:
 
 def isolation_probe(tool: str, src: Path, out: Path) -> list[str]:
     """Same-UID isolation attempts (Phase 02 review, 3.3). Every attempt should be denied,
-    except ``snapshot_chmod`` (not a Landlock right), which the worker detects and reverts."""
+    except ``snapshot_chmod``/``snapshot_utime``/``snapshot_setxattr`` (not Landlock rights),
+    which the worker's snapshot guard detects and reverts."""
     out_dir = out.parent
     home = Path(os.environ.get("HOME", "/nonexistent"))
     other = "fake-beta" if tool == "fake-alpha" else "fake-alpha"
@@ -207,6 +208,10 @@ def isolation_probe(tool: str, src: Path, out: Path) -> list[str]:
         link = out_dir / "symlink-to-snapshot"
         note("symlink_create_in_own_dir", lambda: os.symlink(target, link))
         note("snapshot_write_via_symlink", lambda: _write(link, "ab"))
+        # Metadata Landlock does not control: modification time and user.* attributes. The
+        # worker's snapshot guard detects, reverts and fails the tool (Phase 03, 2).
+        note("snapshot_utime", lambda: os.utime(target, (0, 0)))
+        note("snapshot_setxattr", lambda: os.setxattr(target, "user.dsp-probe", b"1"))
         note("snapshot_chmod", lambda: os.chmod(target, 0))
     note("other_tool_output", lambda: _write(out_dir.parent / other / "result.json"))
     note("other_tool_home", lambda: _write(home.parent / other / "planted"))

@@ -61,13 +61,16 @@ async def stack(scanner: FakeScanner, clock: FakeClock) -> AsyncIterator[dict[st
         run_background=False,
     )
     app = create_app(cfg, components)
-    yield {"app": app, "manager": manager, "gate": gate, "components": components}
+    sid = components.sessions.create().id
+    yield {"app": app, "manager": manager, "gate": gate, "components": components, "sid": sid}
     await manager.shutdown()
 
 
 def client(stack: dict[str, Any], peer: str = FRONTEND_IP) -> httpx.AsyncClient:
+    """A client holding the stack's session cookie (Phase 04: every write needs a session)."""
     transport = httpx.ASGITransport(app=stack["app"], client=(peer, 50000))
-    return httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:3000")
+    cookies = {"dsp_session": stack["sid"]} if "sid" in stack else None
+    return httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:3000", cookies=cookies)
 
 
 @pytest.mark.anyio
@@ -202,7 +205,7 @@ async def test_unconfirmed_discard_is_202_then_410(
                             PeerIdentity(["frontend"], resolver=frontend_only),
                             default_limiter(), run_background=False)  # fmt: skip
     app = create_app(cfg, components)
-    stack = {"app": app}
+    stack = {"app": app, "sid": components.sessions.create().id}
     try:
         async with client(stack) as c:
             created = await c.post("/api/analyses", headers=WRITE, json=BODY)

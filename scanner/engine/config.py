@@ -37,6 +37,9 @@ class WorkerConfig:
     tool_max_output_bytes: int = 64 * MIB
     max_findings_per_tool: int = 10_000
     acquisition_timeout_seconds: int = 600
+    # Operator-allowlisted host directories, each mounted read-only at <root>/<alias>
+    # (SECURITY section 5.3). Nothing else of the host is reachable.
+    local_sources_root: Path = Path("/mnt/sources")
     max_request_bytes: int = 32 * MIB
 
 
