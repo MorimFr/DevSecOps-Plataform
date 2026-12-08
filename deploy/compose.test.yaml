@@ -12,3 +12,12 @@ services:
   scanner:
     environment:
       DSP_TEST_MODE: "1"
+    volumes:
+      # Phase 04: one synthetic local source (committed fixture), read-only like any operator
+      # mount (deploy/tests/sources_check.py).
+      - type: bind
+        source: ./tests/fixtures/local-source
+        target: /mnt/sources/fixture
+        read_only: true
+        bind:
+          create_host_path: false

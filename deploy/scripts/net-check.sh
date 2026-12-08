@@ -158,9 +158,11 @@ code="$(gw_py "$SCAN" "GET http://example.com/ HTTP/1.1")"
 pass_if "ST-NET-08: absolute-URI GET (generic proxy use) -> 405 ($code)" ok "$([[ "$code" == 405 ]] && echo ok || echo fail)"
 code="$(gw_py "$SCAN" "POST http://example.com/ HTTP/1.1")"
 pass_if "ST-NET-08: POST through the gateway -> 405 ($code)" ok "$([[ "$code" == 405 ]] && echo ok || echo fail)"
-code="$(docker exec "$SONAR" bash -c "exec 3<>/dev/tcp/backend/3128; printf 'CONNECT github.com:443 HTTP/1.1\r\n\r\n' >&3; timeout 5 head -c 12 <&3" 2>/dev/null | cut -d' ' -f2)"
+# The gateway answers a refused peer at once and closes: the probe ignores SIGPIPE, so a request
+# written after that close cannot kill it (rc 141 aborted this script once) before the 403 is read.
+code="$(docker exec "$SONAR" bash -c "trap '' PIPE; exec 3<>/dev/tcp/backend/3128 || exit 0; printf 'CONNECT github.com:443 HTTP/1.1\r\n\r\n' >&3 2>/dev/null; timeout 5 head -c 12 <&3" 2>/dev/null | cut -d' ' -f2)" || true
 pass_if "ST-NET-07: SonarQube -> gateway refused (peer) ($code)" ok "$([[ "$code" == 403 ]] && echo ok || echo fail)"
-code="$(docker exec "$FRONT" sh -c "printf 'CONNECT github.com:443 HTTP/1.1\r\n\r\n' | nc -w 5 backend 3128 | head -c 12" 2>/dev/null | cut -d' ' -f2)"
+code="$(docker exec "$FRONT" sh -c "printf 'CONNECT github.com:443 HTTP/1.1\r\n\r\n' | nc -w 5 backend 3128 | head -c 12" 2>/dev/null | cut -d' ' -f2)" || true
 pass_if "ST-NET-07: frontend -> gateway refused (peer) ($code)" ok "$([[ "$code" == 403 ]] && echo ok || echo fail)"
 
 # --- worker API and secret isolation (correction 1.2) ---------------------------------------
@@ -310,6 +312,9 @@ pass_if "API: Cache-Control no-store" ok "$(grep -qi '^cache-control: no-store' 
 pass_if "API: no Access-Control-Allow-* headers" ok "$(grep -qi '^access-control-allow' <<<"$api_hdrs" && echo fail || echo ok)"
 write_code="$(http_code "$BASE/api/health" -X POST -H 'Content-Type: application/json' -H "Origin: http://evil.example" -H 'X-DSP-Request: 1' --data '{}')"
 pass_if "cross-origin JSON write refused at the backend ($write_code)" ok "$([[ "$write_code" == 403 ]] && echo ok || echo fail)"
+nosess="$(curl -s --max-time 10 -X POST -H 'Content-Type: application/json' -H "Origin: $BASE" -H 'X-DSP-Request: 1' \
+    -H 'Sec-Fetch-Site: same-origin' --data '{}' "$BASE/api/analyses")"
+pass_if "same-origin JSON write without a session refused (Phase 04)" ok "$(grep -q '"session_required"' <<<"$nosess" && echo ok || echo fail)"
 big="$(http_code "$BASE/api/analyses" -X POST -H 'Content-Type: application/json' -H "Origin: $BASE" -H 'X-DSP-Request: 1' \
     --data-binary @- < <(head -c 2097152 /dev/zero))"
 pass_if "JSON body over 1 MiB refused by nginx ($big)" ok "$([[ "$big" == 413 ]] && echo ok || echo fail)"

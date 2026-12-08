@@ -1,0 +1,21 @@
+# Local directory sources (Phase 04, SECURITY section 5.3, RUNBOOK section 9.4).
+#
+# Copy this file to deploy/compose.local-sources.yaml (git-ignored: it holds host paths), keep one
+# entry per directory you allow, then `make up`. The deploy scripts add the file automatically.
+#
+# Rules (each one is enforced or checked; do not relax them):
+# * alias = the last part of the target, /mnt/sources/<alias>, matching [a-z0-9][a-z0-9_-]{0,31};
+# * always read_only: true. The scanner copies a snapshot into its tmpfs workspace (symlinks and
+#   special files are skipped and reported) and never writes to the mount;
+# * never mount a home directory, ~/.ssh, ~/.aws, ~/.config, a credentials store, the Docker
+#   socket, /, or any directory holding secrets you would not scan. Nothing is mounted by default;
+# * the directory is analysed as it is: no build, no install, no hook.
+services:
+  scanner:
+    volumes:
+      - type: bind
+        source: /absolute/path/to/project
+        target: /mnt/sources/example
+        read_only: true
+        bind:
+          create_host_path: false

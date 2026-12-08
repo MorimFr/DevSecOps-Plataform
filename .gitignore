@@ -20,3 +20,6 @@ frontend/dist/
 
 # Local measurement output
 reports/local/
+
+# Operator-specific local-source mounts (absolute host paths)
+deploy/compose.local-sources.yaml

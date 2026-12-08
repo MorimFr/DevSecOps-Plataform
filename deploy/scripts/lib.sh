@@ -41,9 +41,13 @@ die()  { printf '%s[ERROR]%s %s\n' "$C_ERR" "$C_END" "$*" >&2; exit 1; }
 dim()  { printf '%s%s%s\n' "$C_DIM" "$*" "$C_END"; }
 
 # DSP_COMPOSE_TEST=1 adds the test overlay (synthetic analyses, short retention): integration and
-# security tests only.
+# security tests only. deploy/compose.local-sources.yaml (git-ignored, written by the operator from
+# compose.local-sources.example.yaml) adds the read-only local-source mounts when it exists.
 dc() {
     local files=(-f "$DSP_DEPLOY/compose.yaml")
+    if [[ -f "$DSP_DEPLOY/compose.local-sources.yaml" ]]; then
+        files+=(-f "$DSP_DEPLOY/compose.local-sources.yaml")
+    fi
     if [[ "${DSP_COMPOSE_TEST:-0}" == "1" ]]; then
         files+=(-f "$DSP_DEPLOY/compose.test.yaml")
     fi
@@ -62,8 +66,10 @@ require_docker() {
 }
 
 secrets_present() {
+    # The provider client secrets are optional: present (possibly empty) is enough.
     [[ -s "$DSP_SECRETS/postgres_password" && -s "$DSP_SECRETS/sonarqube_admin_password" \
-        && -s "$DSP_SECRETS/worker_secret" && -s "$DSP_SECRETS/worker_secret_sha256" ]]
+        && -s "$DSP_SECRETS/worker_secret" && -s "$DSP_SECRETS/worker_secret_sha256" \
+        && -f "$DSP_SECRETS/github_client_secret" && -f "$DSP_SECRETS/entra_client_secret" ]]
 }
 
 # Version comparison: returns 0 if $1 >= $2 (dotted numeric).

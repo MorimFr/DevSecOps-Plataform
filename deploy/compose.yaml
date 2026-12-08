@@ -70,9 +70,17 @@ services:
       DSP_ENV: production
       # Git hosts allowed during acquisition windows (ADR-021). Empty = github.com,dev.azure.com.
       DSP_EGRESS_GIT_HOSTS: ${DSP_EGRESS_GIT_HOSTS:-}
+      # Source providers (Phase 04, RUNBOOK section 9). Public identifiers only: the client
+      # secrets are the files deploy/secrets/github_client_secret and entra_client_secret.
+      # Empty = OAuth not configured for that provider (the PAT fallback still works).
+      DSP_GITHUB_CLIENT_ID: ${DSP_GITHUB_CLIENT_ID:-}
+      DSP_ENTRA_CLIENT_ID: ${DSP_ENTRA_CLIENT_ID:-}
+      DSP_ENTRA_TENANT: ${DSP_ENTRA_TENANT:-organizations}
     secrets:
       - sonarqube_admin_password
       - worker_secret
+      - github_client_secret
+      - entra_client_secret
     # 8000: API (frontend only, peer guard) and /internal/sonar-gate (nginx auth_request).
     # 3128: egress gateway, CONNECT only, scanner only, closed outside windows (ADR-021).
     tmpfs:
@@ -109,6 +117,12 @@ services:
       # Untrusted data only in RAM (ADR-022). Counted against mem_limit.
       - /workspaces:rw,noexec,nosuid,nodev,size=1280m,mode=0700,uid=10001,gid=10001
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    volumes:
+      # Tool cache (ADR-013): the Trivy vulnerability DB only, public data, never source code,
+      # results or credentials. Written only by the maintenance fetch; tools read it read-only.
+      - tool_cache:/cache
+      # Local directory sources: nothing by default. The operator lists read-only mounts under
+      # /mnt/sources/<alias> in deploy/compose.local-sources.yaml (SECURITY section 5.3).
     # Internal `core` network only: no route and no external DNS (ADR-021).
     networks: [core]
     mem_limit: 2816m
@@ -233,6 +247,7 @@ networks:
     driver: bridge
 
 volumes:
+  tool_cache:
   sonarqube_data:
   sonarqube_extensions:
   postgres_data:
@@ -246,3 +261,8 @@ secrets:
     file: ./secrets/worker_secret
   worker_secret_sha256:
     file: ./secrets/worker_secret_sha256
+  # Optional (empty until a GitHub App / Entra application is registered, RUNBOOK section 9).
+  github_client_secret:
+    file: ./secrets/github_client_secret
+  entra_client_secret:
+    file: ./secrets/entra_client_secret

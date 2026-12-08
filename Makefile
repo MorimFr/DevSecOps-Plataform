@@ -3,7 +3,7 @@
 SHELL := bash
 SCRIPTS := deploy/scripts
 
-.PHONY: help preflight bootstrap up up-test down logs ps reset check harden-check net-check swap-check measure test-sec test-int test-gate test-browser
+.PHONY: help preflight bootstrap up up-test down logs ps reset check harden-check net-check swap-check measure test-sec test-int test-tools test-sources test-perf test-gate test-browser
 
 help:
 	@echo "preflight     read-only host checks (Docker >= 26, kernel, memory, port)"
@@ -21,7 +21,10 @@ help:
 	@echo "test-sec      harden-check + net-check + swap-check"
 	@echo "measure       resource snapshot (PT-01)"
 	@echo "test-int      engine integration checks (needs 'make up-test')"
-	@echo "test-gate     fail-closed SonarQube gate (ST-SQ-06) on a disposable project"
+	@echo "test-tools    Phase 03 checks with the five real tools (needs 'make up-test'; updates the Trivy DB)"
+	@echo "test-sources  Phase 04 sources: sessions, ZIP, local, Git URL (needs 'make up-test'; NETWORK=0 skips the clone)"
+	@echo "test-perf     PT-02b/PT-03 memory peaks with the real tools (needs 'make up-test'; ONLY=pt02|pt03)"
+	@echo "test-gate    fail-closed SonarQube gate (ST-SQ-06) on a disposable project"
 	@echo "test-browser  H-27/H-29: SonarQube origin separation in the installed browsers"
 
 preflight:
@@ -70,6 +73,15 @@ PYTHON ?= $(shell command -v python3 >/dev/null 2>&1 && echo python3 || echo pyt
 
 test-int:
 	@$(PYTHON) deploy/tests/engine_check.py --port $${DSP_PUBLIC_PORT:-3000}
+
+test-tools:
+	@$(PYTHON) deploy/tests/tools_check.py --port $${DSP_PUBLIC_PORT:-3000}
+
+test-sources:
+	@$(PYTHON) deploy/tests/sources_check.py --port $${DSP_PUBLIC_PORT:-3000} $(if $(filter 0,$(NETWORK)),--skip-network)
+
+test-perf:
+	@$(PYTHON) deploy/tests/perf_check.py --port $${DSP_PUBLIC_PORT:-3000} $(if $(ONLY),--only $(ONLY))
 
 test-gate:
 	@bash deploy/tests/gate_check.sh

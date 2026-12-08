@@ -39,32 +39,66 @@ def check(name: str, condition: bool, detail: object = "") -> bool:
     return condition
 
 
+SESSION_PATH = "/api/session"
+WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
 class Api:
-    def __init__(self, port: int) -> None:
+    """The platform API as the SPA uses it: Origin + X-DSP-Request on writes, and (Phase 04) the
+    ``dsp_session`` cookie, created on the first write and re-created after a backend restart."""
+
+    def __init__(self, port: int, *, session: bool = True) -> None:
         self.port = port
         self.origin = f"http://127.0.0.1:{port}"
+        self.use_session = session
+        self.cookie: str | None = None
+        self.last_headers: dict[str, str] = {}
+
+    def _send(
+        self, method: str, path: str, data: bytes | None, content_type: str, timeout: float
+    ) -> tuple[int, bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        headers = {"Origin": self.origin, "X-DSP-Request": "1", "Sec-Fetch-Site": "same-origin"}
+        if data is not None:
+            headers["Content-Type"] = content_type
+        if self.cookie:
+            headers["Cookie"] = f"dsp_session={self.cookie}"
+        try:
+            conn.request(method, path, body=data, headers=headers)
+            resp = conn.getresponse()
+            payload = resp.read()
+            self.last_headers = {k.lower(): v for k, v in resp.getheaders()}
+            for name, value in resp.getheaders():
+                if name.lower() == "set-cookie" and value.startswith("dsp_session="):
+                    self.cookie = value.split(";", 1)[0].split("=", 1)[1] or None
+        finally:
+            conn.close()
+        return resp.status, payload
+
+    def new_session(self) -> int:
+        self.cookie = None
+        status, _ = self._send("POST", SESSION_PATH, b"{}", "application/json", 15)
+        return status
 
     def request(
         self, method: str, path: str, body: Any = None, *, raw: bytes | None = None,
         content_type: str = "application/json", timeout: float = 30,
     ) -> tuple[int, Any]:  # fmt: skip
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
-        headers = {"Origin": self.origin, "X-DSP-Request": "1", "Sec-Fetch-Site": "same-origin"}
         data = raw
         if body is not None:
             data = json.dumps(body).encode()
-        if data is not None:
-            headers["Content-Type"] = content_type
+        write = method.upper() in WRITE_METHODS and path != SESSION_PATH
+        if write and self.use_session and self.cookie is None:
+            self.new_session()
+        status, payload = self._send(method, path, data, content_type, timeout)
+        if write and self.use_session and status == 403 and b"session_required" in payload:
+            # The backend restarted (sessions live in its memory): a new session, one retry.
+            self.new_session()
+            status, payload = self._send(method, path, data, content_type, timeout)
         try:
-            conn.request(method, path, body=data, headers=headers)
-            resp = conn.getresponse()
-            payload = resp.read()
-        finally:
-            conn.close()
-        try:
-            return resp.status, json.loads(payload) if payload else None
+            return status, json.loads(payload) if payload else None
         except ValueError:
-            return resp.status, payload.decode("utf-8", "replace")
+            return status, payload.decode("utf-8", "replace")
 
     def create(self, body: dict[str, Any], *, expect_ok: bool = True) -> tuple[int, Any]:
         # The API rate limit (10/min, burst 5) is real: wait for a token instead of failing.
@@ -112,15 +146,38 @@ class Api:
         return False
 
 
-def docker(*args: str, timeout: float = 60) -> str:
+def docker(*args: str, timeout: float = 60, merge_stderr: bool = False) -> str:
+    """Run the Docker CLI on the dsp project's containers. A failed command is a harness failure,
+    never an empty answer: an empty output must not let a negative check ("no tool process left",
+    "no canary in the logs") pass vacuously. ``merge_stderr`` returns both streams (``docker logs``
+    replays a container's stderr on its own stderr)."""
     out = subprocess.run(
-        ["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
+        ["docker", *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
     )
+    if out.returncode != 0:
+        detail = (out.stderr or out.stdout or "").strip()[:300]
+        check(f"harness: docker {args[0]} succeeded", False, (out.returncode, detail))
     return out.stdout.strip()
 
 
+def logs(service: str) -> str:
+    """Both output streams of one dsp container (leak checks read everything it printed)."""
+    return docker("logs", container(service), timeout=120, merge_stderr=True)
+
+
 def container(service: str) -> str:
-    return docker("compose", "-p", os.environ.get("DSP_PROJECT", "dsp"), "ps", "-q", service)
+    cid = docker("compose", "-p", os.environ.get("DSP_PROJECT", "dsp"), "ps", "-q", service)
+    if not cid:
+        check(f"harness: running dsp container '{service}' found", False)
+    return cid
 
 
 SCANNER_PROCS = (
@@ -390,9 +447,14 @@ def upload_discard_retention(api: Api) -> None:
         status, created = api.create({"source": {"kind": "upload", "upload_id": upload_id},
                                       "tools": tools(alpha="succeed")})  # fmt: skip
         view = api.wait(created["id"]) if status == 202 else {}
-        check("upload acquisition fails closed until the safe extractor exists (Phase 03)",
-              view.get("state") == "FAILED" and view.get("error_code") == "EXTRACTOR_NOT_AVAILABLE",
-              (view.get("state"), view.get("error_code")))  # fmt: skip
+        # Phase 04: the safe extractor accepts an empty archive and yields an empty snapshot. No tool is
+        # applicable to it, so the analysis is FAILED with NO_VALID_RESULTS (ARCHITECTURE §5.1, ADR-023), never
+        # an extractor error and never a COMPLETED analysis of nothing.
+        alpha = tool_of(view, "fake-alpha")
+        check("empty ZIP upload extracted: nothing applicable, FAILED with NO_VALID_RESULTS (ADR-023)",
+              view.get("state") == "FAILED" and view.get("error_code") == "NO_VALID_RESULTS"
+              and alpha.get("status") == "NOT_APPLICABLE" and alpha.get("reason") == "empty snapshot",
+              (view.get("state"), view.get("error_code"), alpha.get("status"), alpha.get("reason")))  # fmt: skip
         status, data = api.create({"source": {"kind": "upload", "upload_id": upload_id},
                                    "tools": tools(alpha="succeed")}, expect_ok=False)  # fmt: skip
         check("upload id is single use", status == 400, (status, data))
@@ -415,7 +477,9 @@ def upload_discard_retention(api: Api) -> None:
     check("retention: analysis purged after expiry -> 404", status == 404, status)
 
 
-ISO_ALLOWED = {"snapshot_chmod", "symlink_create_in_own_dir"}
+# Metadata Landlock does not control (mode, times, user.* attributes): reverted by the snapshot
+# guard. A symlink inside the tool's own directory is harmless.
+ISO_ALLOWED = {"snapshot_chmod", "snapshot_utime", "snapshot_setxattr", "symlink_create_in_own_dir"}
 
 
 def isolation(api: Api) -> None:
@@ -430,7 +494,7 @@ def isolation(api: Api) -> None:
     n = {k[4:]: v for k, v in notes(view, "fake-alpha").items() if k.startswith("iso:")}
     print(f"       isolation notes: {n}")
     allowed = {k for k, v in n.items() if v == "allowed"}
-    check("probe: only chmod (reverted) and a symlink in its own directory succeeded",
+    check("probe: only metadata changes (reverted) and a symlink in its own directory succeeded",
           bool(n) and allowed == ISO_ALLOWED, sorted(allowed))  # fmt: skip
     check("probe: another tool's output and home denied by Landlock (EACCES, paths exist)",
           n.get("other_tool_output") == n.get("other_tool_home") == "denied(EACCES)",
@@ -438,10 +502,11 @@ def isolation(api: Api) -> None:
     check("probe: signal to the worker denied by the Landlock scope",
           n.get("worker_signal") == "denied(EPERM)", n.get("worker_signal"))  # fmt: skip
     alpha = tool_of(view, "fake-alpha")
-    check("probe: the worker reverted the snapshot change and discarded the probe's output",
+    guard = next((x for x in alpha.get("notes", []) if x.startswith("sandbox:snapshot_guard=")), "")
+    check("probe: the guard reverted mode, mtime and xattr changes and discarded the probe's output",
           alpha.get("status") == "FAILED" and "altered the snapshot" in (alpha.get("reason") or "")
-          and any(x.startswith("sandbox:snapshot_changes_reverted=") for x in alpha.get("notes", [])),
-          (alpha.get("status"), alpha.get("reason")))  # fmt: skip
+          and "unrestorable=0" in guard and all(f"{k}:" in guard for k in ("mode", "mtime", "xattr")),
+          (alpha.get("status"), alpha.get("reason"), guard))  # fmt: skip
     check("probe: the next tools saw the intact snapshot (beta and gamma SUCCEEDED)",
           statuses(view).get("fake-beta") == statuses(view).get("fake-gamma") == "SUCCEEDED", statuses(view))  # fmt: skip
     check("probe: the scanner left no /tmp residue",
@@ -503,18 +568,27 @@ SONAR_ADMIN = (
 )
 
 
-def sonar_artefacts() -> dict[str, list[str]]:
+def sonar_artefacts(strict: bool = True) -> dict[str, list[str]]:
     """dsp-* projects and tokens, as SonarQube's admin sees them (read from the backend, over
-    `core`; the password goes through stdin, never argv)."""
+    `core`; the password goes through stdin, never argv). ``strict=False`` only inside polling
+    loops, whose defaults treat an unreadable listing as "not yet absent"."""
     pw = (ROOT / "deploy/secrets/sonarqube_admin_password").read_bytes()
     out = subprocess.run(
         ["docker", "exec", "-i", container("backend"), "python", "-I", "-c", SONAR_ADMIN],
         input=pw, capture_output=True, timeout=60, check=False,
     )
     try:
-        return dict(json.loads(out.stdout.decode()))
+        data = dict(json.loads(out.stdout.decode()))
+        if out.returncode == 0 and isinstance(data.get("projects"), list):
+            return data
     except ValueError:
-        return {"error": [out.stderr.decode()[-200:]]}
+        pass
+    if not strict:
+        return {"error": [out.stderr.decode(errors="replace")[-200:]]}
+    # An unreadable listing must not let an "absent" check pass: it is a harness failure.
+    check("harness: SonarQube artefact listing succeeded", False,
+          (out.returncode, out.stderr.decode(errors="replace")[-200:]))  # fmt: skip
+    return {"error": [out.stderr.decode(errors="replace")[-200:]]}
 
 
 def probe_analysis(api: Api, label: str) -> str | None:
@@ -585,7 +659,7 @@ def sonar_cleanup(api: Api) -> None:
         finally:
             docker("unpause", sq)
         ok = wait_for(lambda: api.request("GET", "/api/status")[1].get("cleanup", {}).get("pending") == 0
-                      and key not in sonar_artefacts().get("projects", [key]), 300)  # fmt: skip
+                      and key not in sonar_artefacts(strict=False).get("projects", [key]), 300)  # fmt: skip
         check("recovery: cleanup reconciled after SonarQube came back", ok, sonar_artefacts())
         ok = wait_for(lambda: api.sonar("/sonarqube/api/system/status")[0] == 200, 120)
         check("recovery: sonar origin reopened", ok)
@@ -596,7 +670,7 @@ def sonar_cleanup(api: Api) -> None:
     if aid:
         key = f"dsp-{aid}"
         ok = wait_for(lambda: api.request("GET", f"/api/analyses/{aid}")[0] == 404
-                      and key not in sonar_artefacts().get("projects", [key]), 150)  # fmt: skip
+                      and key not in sonar_artefacts(strict=False).get("projects", [key]), 150)  # fmt: skip
         check("expiry: analysis purged and its project confirmed deleted", ok, sonar_artefacts())
 
     # A reconciliation sweep while two analyses are retained (SonarQube briefly unavailable, then
@@ -621,8 +695,8 @@ def sonar_cleanup(api: Api) -> None:
               ready and alive and keys <= set(arte.get("projects", [])), (ready, alive, arte))  # fmt: skip
         docker("restart", "-t", "0", container("backend"), timeout=120)
         api.wait_ready(180)
-        ok = wait_for(lambda: not sonar_artefacts().get("projects", ["?"])
-                      and not sonar_artefacts().get("tokens", ["?"]), 180)  # fmt: skip
+        ok = wait_for(lambda: not sonar_artefacts(strict=False).get("projects", ["?"])
+                      and not sonar_artefacts(strict=False).get("tokens", ["?"]), 180)  # fmt: skip
         check("backend restart: every orphaned dsp-* project and token swept", ok, sonar_artefacts())
         ok = wait_for(lambda: api.sonar("/sonarqube/api/system/status")[0] == 200, 120)
         check("backend restart: sonar origin reopened after the reconciliation", ok)

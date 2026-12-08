@@ -53,6 +53,28 @@ else
     block "fs.file-max = $file_max < 131072. See docs/RUNBOOK.md"
 fi
 
+# --- Landlock: tool confinement (ADR-029) ---------------------------------------------------
+# The scanner confines every tool with Landlock and refuses analyses of untrusted code below ABI 6
+# (scanner/engine/sandbox/confine.py, MIN_ABI): filesystem rules, TCP connect/bind rules (ABI 4)
+# and the signal / abstract UNIX socket scopes (ABI 6) are all required. Queried in a throw-away
+# container of the scanner's own base image, under Docker's default seccomp profile.
+landlock_min_abi=6
+python_image="$(sed -n 's/^ARG PYTHON_IMAGE=//p' "$DSP_ROOT/scanner/Dockerfile" | head -n1)"
+if abi="$(docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+    --user 65534:65534 --entrypoint python3 "$python_image" -I -S -c \
+    'import ctypes; c = ctypes.CDLL(None, use_errno=True); c.syscall.restype = ctypes.c_long; r = c.syscall(444, None, ctypes.c_size_t(0), ctypes.c_uint(1)); print(max(r, 0))' \
+    2>/dev/null)" && [[ "$abi" =~ ^[0-9]+$ ]]; then
+    if (( abi >= landlock_min_abi )); then
+        ok "Landlock ABI $abi (>= $landlock_min_abi: tool confinement, ADR-029)"
+    elif (( abi == 0 )); then
+        block "Landlock is not available to containers (kernel, LSM list or seccomp). The scanner refuses every analysis (SANDBOX_UNAVAILABLE). See docs/COMPATIBILITY.md"
+    else
+        block "Landlock ABI $abi < $landlock_min_abi (Linux >= 6.12 needed): the scanner refuses every analysis (SANDBOX_UNAVAILABLE). See docs/COMPATIBILITY.md"
+    fi
+else
+    block "could not run the Landlock probe container ($python_image)"
+fi
+
 # --- Memory against the owner targets (warnings only, P-02) --------------------------------
 mem_total=$((mem_total_kb * 1024)); mem_avail=$((mem_avail_kb * 1024))
 fmt() { awk -v b="$1" 'BEGIN{printf "%.2f GiB", b/1073741824}'; }

@@ -8,6 +8,9 @@
 #   worker_secret             backend -> scanner worker bearer secret (backend only)
 #   worker_secret_sha256      SHA-256 verifier of worker_secret (scanner only). Derived: rewritten
 #                             whenever it does not match worker_secret (correction 1.2)
+#   github_client_secret      GitHub App client secret (backend only). Optional: created empty;
+#   entra_client_secret       Entra application client secret (backend only). The operator
+#                             fills them after registering the applications (RUNBOOK section 9)
 #
 # The Phase 01 file `scanner.env` (a copy of the secret in the scanner's environment) is obsolete:
 # it is deleted when it holds exactly the current worker secret.
@@ -61,6 +64,21 @@ else
     chmod 0444 "$DSP_SECRETS/worker_secret_sha256"
     info "generated deploy/secrets/worker_secret_sha256"
 fi
+
+# Optional provider client secrets: never generated (they come from the provider's
+# registration), never overwritten. Empty = OAuth not configured for that provider.
+optional_secret() {
+    local name="$1" path="$DSP_SECRETS/$1"
+    if [[ -e "$path" ]]; then
+        dim "kept      deploy/secrets/$name"
+        return
+    fi
+    : >"$path"
+    chmod 0644 "$path"
+    info "created   deploy/secrets/$name (empty: OAuth not configured)"
+}
+optional_secret github_client_secret
+optional_secret entra_client_secret
 
 if [[ -f "$DSP_SECRETS/scanner.env" ]]; then
     if grep -qx "DSP_WORKER_SECRET=$(cat "$DSP_SECRETS/worker_secret")" "$DSP_SECRETS/scanner.env"; then

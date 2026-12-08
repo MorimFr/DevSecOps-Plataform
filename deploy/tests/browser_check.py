@@ -190,11 +190,20 @@ class Chromium(Driver):
         ]  # fmt: skip
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = profile / "DevToolsActivePort"
+        words: list[str] = []
         for _ in range(150):
-            if port_file.exists() and len(port_file.read_text().split()) >= 2:
+            # On Windows the browser holds the file open while it writes it: reading it then raises
+            # PermissionError, which only means "not ready yet", like a missing or partial file.
+            try:
+                words = port_file.read_text().split()
+            except OSError:
+                words = []
+            if len(words) >= 2:
                 break
             time.sleep(0.2)
-        port, path = port_file.read_text().split()[:2]
+        if len(words) < 2:
+            raise RuntimeError("the browser did not publish its DevTools port within 30 s")
+        port, path = words[:2]
         self.rpc = Rpc(WebSocket("127.0.0.1", int(port), path))
         target = self.rpc.call("Target.createTarget", {"url": "about:blank"})["targetId"]
         self.session = self.rpc.call(

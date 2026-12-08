@@ -9,6 +9,8 @@ copy or share these files.
 | `sonarqube_admin_password` | backend | SonarQube `admin` password (set by the SonarQube bootstrap) |
 | `worker_secret` | backend | Bearer secret for the scanner worker API |
 | `worker_secret_sha256` | scanner | SHA-256 verifier of `worker_secret` (derived; the scanner never holds the secret) |
+| `github_client_secret` | backend | GitHub App client secret. **Optional**: created empty; fill it after registering the App (RUNBOOK §9) |
+| `entra_client_secret` | backend | Entra application client secret. **Optional**: created empty; fill it after registering the application (RUNBOOK §9) |
 
 `scanner.env` (Phase 01) is obsolete: `make bootstrap` deletes it when it holds exactly the current worker secret.
 
@@ -16,6 +18,7 @@ The directory is mode `0700`: it is the access control on the host. Files are `0
 file secrets with their host ownership and the containers run under other UIDs. On Windows (NTFS) POSIX modes are
 not enforced: rely on the Windows user profile ACLs and full-disk encryption (RR-3).
 
-Rotation: stop the stack, delete the file, run `make bootstrap`, then `make up`. Rotating `postgres_password` or
+Rotation: stop the stack, delete the file, run `make bootstrap`, then `make up`. The two provider client secrets are
+never generated: replace the value written by the operator, then restart the backend. Rotating `postgres_password` or
 `sonarqube_admin_password` on an existing installation also needs `make reset` (the values are stored in the
 SonarQube database).
