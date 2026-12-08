@@ -1,6 +1,7 @@
 # Implementation Plan
 
-> Status: **Phase 02 implementation revision (2026-12-07)**; current phase 02 — Scan Engine (awaiting gate review). For every phase: objectives, dependencies, tasks,
+> Status: **Phase 04 implementation revision (2026-12-08)**; current phase 04 — Source Providers (implemented,
+> awaiting human review; Phase 03 technical gate approved 2026-12-08 under the owner's Phase 03 & 04 brief). For every phase: objectives, dependencies, tasks,
 > deliverables, tests and measurable acceptance criteria. **No phase starts without explicit human approval of the
 > previous gate.** Test IDs refer to [TESTING-STRATEGY.md](TESTING-STRATEGY.md).
 
@@ -56,7 +57,8 @@ hypothesis is resolved.**
 | H-27 | *(Revised with ADR-028 option C.)* Browsers keep the SonarQube origin (`sonar.localhost:<port>`) separate from the platform origin: no shared cookies or `localStorage`, no readable cross-origin `fetch` either way, SonarQube not frameable, COOP severs openers; and the SonarQube UI stays fully usable under the added CSP | 02 / 06 | ADR-028 option B (second loopback port) |
 | H-28 | A container with `cap_drop: ALL` cannot obtain a TCP connection to another container under a third container's source address, so the peer address is a sound identity (ADR-027) | 02 / 07 | Mutual authentication per listener (bearer secret per caller) |
 | H-29 | `*.localhost` host names resolve to loopback in the operator's browsers without host configuration (RFC 6761), including through the SSH tunnel (ADR-028 option C) | before 03 | ADR-028 option B (second loopback port) |
-| H-30 | Every supported host kernel offers Landlock ABI ≥ 6 (filesystem incl. truncate, TCP rules, signal and abstract-socket scopes) to the scanner container under the default seccomp profile (ADR-029) | 02 (Docker Desktop) / 08 (native Linux, VPS, Azure) | Below ABI 6: weaker isolation documented per missing right; below ABI 3 the tools never run (fail closed) |
+| H-30 | Every supported host kernel offers Landlock ABI ≥ 6 (filesystem incl. truncate, TCP rules, signal and abstract-socket scopes) to the scanner container under the default seccomp profile (ADR-029) | 02 (Docker Desktop) / 08 (native Linux, VPS, Azure) | Below ABI 6 the platform refuses every analysis (fail closed: worker `503 SANDBOX_UNAVAILABLE`, preflight blocks; ADR-029 amendment, Phase 03) |
+| H-31 | The pinned SonarJS plugin (14.6.0.46571) uses an already running bridge when `SONARJS_EXISTING_NODE_PROCESS_PORT` is set, and never starts or binds its own Node.js process (ADR-030 option B) | after the owner's ADR-030 decision | Option C stays: JavaScript/TypeScript/CSS `UNAVAILABLE` for SonarQube, reported |
 
 H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: they use named volumes.
 
@@ -83,6 +85,33 @@ H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: t
 | H-28 | **Supported, not proven; validated continuously** (ADR-027 approved on this condition). ST-NET-11 refuses every forged-header request from the scanner and SonarQube; all containers run with `cap_drop: ALL` (ST-HARD-01). Re-run on every `make test-sec`. | `make net-check`, `make harden-check` |
 | H-29 | **Confirmed in the installed browsers:** `sonar.localhost:<port>` resolves to the loopback without host configuration in Edge 158 and Firefox 161, and the SonarQube UI renders with zero CSP violations. Through an SSH tunnel it follows from the same mechanism (browser-side resolution, same forwarded port) but was not exercised. Option B not needed. | `make test-browser` (ST-WEB-10) |
 | H-30 | **Confirmed on Docker Desktop/WSL2:** kernel 6.18.58 offers Landlock ABI 7 to the scanner under the default seccomp profile (filesystem, TCP, signal and abstract-socket scopes). Native Linux, VPS and Azure: Phase 08. | `make test-int` (isolation section), `scanner/tests/test_isolation.py` |
+
+
+### Phase 03 outcomes (2026-12-08, same workstation; evidence in the Phase 03 report)
+
+| ID | Outcome | Evidence |
+|---|---|---|
+| H-06 | **Superseded (ADR-032 item 7, proposed).** Trivy's own downloader is never used: a confined standard-library fetcher pulls `trivy-db:2` through the gateway maintenance window (`mirror.gcr.io`, then `ghcr.io`, whose blobs redirect to `pkg-containers.githubusercontent.com`) and verifies the layer digest and size. It works end to end, so the build-time fallback is not needed. | `make test-tools` (DB section), `scanner/tests/test_vulndb.py` |
+| H-09 | **Confirmed** on Community Build 26.12: public `dsp-*` project, project analysis token (create, revoke, absence by search), Compute Engine task status, issues, hotspots, measures, quality gate, project deletion. Cancelling a CE task is unit-tested only (no CE task was pending when the integration cancel ran). | `make test-tools`, `make test-int` (discard), `backend/tests/test_sonar_analysis.py`, `test_sonar_flow.py` |
+| H-10 | **Confirmed.** `-Dproject.settings=<platform file>` plus `-D` overrides: a repository `sonar-project.properties` with another host, key and `sonar.exclusions=**/*` changed nothing. | `make test-tools` (malicious repository; ST-CFG-01, ST-NET-03) |
+| H-15 | **Confirmed** on the pinned versions: Gitleaks `--redact`, `--exit-code 0`, `--max-target-megabytes`; Checkov `--soft-fail`, `--skip-download`, `--download-external-modules false`; Semgrep `--metrics off`, `--disable-version-check`, `--oss-only`. Findings never fail a tool (FT-CLS-03). | `scanner/tests/test_real_adapters.py`, `make test-tools` |
+| H-16 | **Resolved.** Semgrep coverage follows the pinned rule pack: rule counts per language in COVERAGE-MATRIX §3. C is FULL (verified), C++ is UNAVAILABLE (no C++ rule). | `make test-tools` (coverage probes) |
+| H-16b | **Open.** Trivy's behaviour for unpinned `requirements.txt` entries was not measured. The conservative fallback is applied (REDUCED). | — |
+| H-17 | **Resolved.** Checkov analyses Ansible (FULL, 8 policies) and Azure Pipelines (REDUCED: 4 policies, jobs and stages only). Helm and Kustomize are UNAVAILABLE (no renderer). SonarQube CB analyses Kubernetes manifests but reported nothing on Helm templates or Ansible, so no coverage is claimed for them. | `make test-tools` (coverage probes) |
+| H-21 | **Confirmed for the synthetic fixtures.** With no route out and the gateway closed, every tool finished well within its timeout: vulnerable repository, Gitleaks 1 s, Semgrep 318 s, Trivy 1 s, Checkov 12 s, SonarScanner 25 s. A forced timeout is honoured (`TIMED_OUT`, no process left). | `make test-tools` |
+| H-24 | **Confirmed for the PT-03 fixture on this workstation** (4.73 GiB Docker VM, below the R-27 prerequisite): a 996 MiB snapshot (4 × 248 MiB data files, ~270k lines, IaC) peaked at 1,802 MiB in the scanner (limit 2,816 MiB, snapshot on tmpfs included) and 3,626 MiB for the stack; no OOM kill; `PARTIAL` with reasons (Gitleaks skipped the oversized files, SonarQube JS). PT-02b (~50k lines): 2,695 MiB. A source-only 1 GiB repository and a Linux host: Phase 08. | `make test-perf` |
+| H-31 | **Not tested.** ADR-030 is still Proposed, and option C (SonarJS off, reported) is in force. | — |
+
+### Phase 04 outcomes (2026-12-08, same workstation; evidence in the Phase 04 report)
+
+| ID | Outcome | Evidence |
+|---|---|---|
+| H-05 | **Confirmed.** git clones through the `CONNECT` gateway with `http.proxy` (window token as Basic proxy credentials in `GIT_CONFIG_*`): a public repository cloned with `--depth 500` inside a window opened for `github.com` only, closed with every tunnel terminated before `SCANNING`. | `make test-sources` (Git section), `scanner/tests/test_sources_git.py` |
+| H-11 | **Not tested: needs a real Entra registration and an Azure DevOps organization** (owner action, RUNBOOK §9.6). The bearer path (`http.<origin>.extraHeader` in `GIT_CONFIG_*`) is implemented and unit-tested for its argv and environment only. Fallback ready: Azure DevOps PAT (`Code (Read)`). | `test_sources_git.py`, `backend/tests/test_providers.py` |
+| H-12 | **Not tested: needs a real registration.** The request is verified offline with the real MSAL 1.39.0: scope `499b84ac-1321-427f-aa17-267ca6975798/.default` plus the OIDC scopes only, PKCE S256, one host. What the issued token carries is not verified. | `test_providers.py` (real-MSAL flow) |
+| H-13 | **Not tested: needs a real GitHub App.** The redirect URI the platform sends is `http://127.0.0.1:<port>/api/providers/github/callback`. | — |
+| H-14 | **Not tested: needs a real organization and tenant.** Both outcomes are documented (RUNBOOK §9.6/§9.7: PAT fallback). | — |
+| H-18 | **Confirmed for a small fixture on Docker Desktop/WSL2:** a Windows-path bind mount (read-only) is readable by the non-root scanner UID, and a write fails (`Read-only file system`). Performance on large trees is not measured (Phase 08). | `make test-sources` (local section) |
 
 ---
 
@@ -263,7 +292,8 @@ Engine leaves in `sonarqube_data/temp` after a task and after a restart (SECURIT
 
 ---
 
-## Phase 04 — Source Providers
+## Phase 04 — Source Providers *(implemented 2026-12-08, awaiting human review; report:
+[PHASE-04-IMPLEMENTATION-REPORT.md](reviews/PHASE-04-IMPLEMENTATION-REPORT.md))*
 
 **Objectives:** GitHub, Azure DevOps (Entra), Git URL (public/private), local directory, ZIP.
 **Dependencies:** Phase 02 (Phase 03 for E2E).

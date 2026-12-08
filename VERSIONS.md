@@ -1,6 +1,6 @@
 # Versions and pins
 
-> Phase 01 — Docker Foundation (2026-12-07). ADR-014: every image is referenced as `name:tag@sha256:digest`
+> Phase 01 — Docker Foundation (2026-12-07); scanner tools added in Phase 03 (2026-12-08). ADR-014: every image is referenced as `name:tag@sha256:digest`
 > (multi-arch index digest), Python dependencies are hash-locked, npm dependencies are locked with integrity hashes.
 > Never use `latest`. Updates are a manual, reviewed procedure: change the pin here and in the referencing file, then
 > run `make check` and the Phase 01 validation.
@@ -35,10 +35,11 @@ docker run --rm -e UV_CACHE_DIR=/tmp/uvc -v "$PWD/backend:/src" -w /src \
 # same for scanner/
 ```
 
-## Python dependencies (backend and scanner, identical runtime set)
+## Python dependencies (backend and scanner)
 
 Installed with `pip install --no-deps --require-hashes`. Full hashes in `backend/requirements.lock` and
-`scanner/requirements.lock`.
+`scanner/requirements.lock`. The set below is common to both; the backend adds the provider packages listed after it
+(Phase 04).
 
 | Package | Version | | Package | Version |
 |---|---|---|---|---|
@@ -49,6 +50,23 @@ Installed with `pip install --no-deps --require-hashes`. Full hashes in `backend
 | typing-extensions | 4.16.0 | | typing-inspection | 0.4.5 |
 | annotated-types | 0.8.0 | | annotated-doc | 0.0.7 |
 | opentelemetry-api | 1.46.1 | | | |
+
+Backend only (Phase 04, ADR-010/ADR-020/ADR-033 item 9): **msal 1.39.0** (Microsoft Entra ID sign-in for Azure
+DevOps) and what it requires. Licences as declared in the installed packages' metadata:
+
+| Package | Version | Licence | Why |
+|---|---|---|---|
+| msal | 1.39.0 | MIT | Entra authorization code + PKCE, token refresh |
+| pyjwt | 2.15.1 | MIT | MSAL: ID token handling |
+| cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause | PyJWT / MSAL |
+| cffi | 2.1.1 | MIT-0 | cryptography |
+| pycparser | 3.12 | BSD-3-Clause | cffi |
+| requests | 2.34.2 | Apache-2.0 | imported by MSAL; never used for a request (the platform passes its allowlisted client as `http_client`) |
+| urllib3 | 2.8.0 | MIT | requests |
+| charset-normalizer | 3.5.3 | MIT | requests |
+| certifi | 2026.11.20 | MPL-2.0 (unmodified, file-level copyleft) | requests; the platform's client uses the system CA store |
+
+`idna` 3.21 is already in the common set. The GitHub client uses the standard library only.
 
 `opentelemetry-api` is a transitive dependency of FastAPI 0.165. Without an SDK and exporter it is a no-op: nothing is
 emitted, and the backend has no exporter configured (no telemetry, CLAUDE.md).
@@ -69,11 +87,40 @@ image; pinned with hashes; approved by the owner in the Phase 02 final review, 2
 
 70 packages in the lock; `npm audit`: 0 vulnerabilities (2026-12-07).
 
+## Scanner tools (Phase 03, `scanner/Dockerfile`, `tools` stage)
+
+Downloaded once at image build by `scanner/tools/install_tools.py` (standard library), which verifies the SHA-256
+before extracting. The versions are recorded in `/opt/tools/versions.json` and reported with every result. Nothing is
+updated at run time.
+
+| Tool | Version | Source | Verification |
+|---|---|---|---|
+| Gitleaks | 8.30.1 | GitHub release `gitleaks_8.30.1_linux_x64.tar.gz` | SHA-256 `551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb` |
+| Trivy | 0.76.2 | GitHub release `trivy_0.76.2_Linux-64bit.tar.gz` | SHA-256 `bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf`. 0.69.4–0.69.6 forbidden (GHSA-69fq-xp46-6x23). |
+| SonarScanner CLI | 8.5.0.16571 (bundled JRE, linux-x64) | `binaries.sonarsource.com` | SHA-256 `62a200079f5ed38682e59ce5fb507f75b7a3c8dd672cfaf647be15a2406422cd` |
+| Semgrep CE | 1.187.0 | PyPI, own venv `/opt/tools/semgrep` | `scanner/tools/semgrep/requirements.lock` (67 packages, `--require-hashes`, `--no-deps`) |
+| Semgrep rules | commit `a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2` | `semgrep/semgrep-rules` archive, language directories only | SHA-256 `e5a7ec33035fc7707b87385cb99e1228c76b1604efe5439e92891f3005714cc3`. Semgrep Rules License v1.0 (internal use only). |
+| Checkov | 3.4.11 | PyPI, own venv `/opt/tools/checkov` | `scanner/tools/checkov/requirements.lock` (96 packages, `--require-hashes`, `--no-deps`) |
+
+The Trivy vulnerability DB (`trivy-db:2`) is **data, not a tool**: it is fetched by the maintenance action through the
+egress gateway (ADR-013/021/031), verified against the layer digest and size in its OCI manifest, and its digest and date are shown
+with every Trivy result. The Java index DB is not fetched (ADR-031).
+
+Analyzers bundled in `sonarqube:26.12.0.136340-community` (not separately pinned; they come with the image digest):
+csharp 10.37.0.15768, flex 2.18.0.6281, go 1.49.0.9582, html 3.33.0.9779, iac 2.28.0.24820, jacoco 1.7.0.5925,
+java 9.0.0.60184, javascript 14.6.0.46571 (multi-platform, 128.5 MB), kotlin 3.14.0.11245, php 4.3.0.27406,
+python 5.33.0.48743, text 2.56.0.14025, vbnet 10.37.0.15768, xml 2.20.0.18555.
+
+## Scanner system packages (Phase 04, `scanner/Dockerfile`)
+
+| Package | Version | Source | Notes |
+|---|---|---|---|
+| git | `1:2.47.3-0+deb13u1` (git 2.47.3) | Debian 13 (trixie) archive, `apt-get install git=<version>` | Pinned by `ARG GIT_VERSION`. Runs only as a confined process with the platform configuration (SECURITY §5.2). git-lfs is not installed. Update with Debian security releases; the build fails, rather than drifting, once the archive stops serving this version. |
+
 ## Not yet pinned (later phases)
 
-Scanner tools: Semgrep CE, Trivy (0.69.4–0.69.6 forbidden, GHSA-69fq-xp46-6x23), Gitleaks, Checkov, SonarScanner CLI,
-git: Phase 03 (with SHA-256 checksums and signatures where offered). WeasyPrint/Jinja2: Phase 05. UI libraries
-(Tailwind, shadcn/ui, TanStack Query, react-i18next): Phase 06.
+WeasyPrint/Jinja2: Phase 05. UI libraries (Tailwind, shadcn/ui,
+TanStack Query, react-i18next): Phase 06.
 
 ## References
 

@@ -1,16 +1,21 @@
 # Architecture
 
-> Status: **Phase 02 revision (2026-12-07)**. Implemented so far:
+> Status: **Phase 04 revision (2026-12-08)**. Implemented so far:
 > - **Phase 01** (Docker foundation): containers, networks, storage, hardening (§3).
 > - **Phase 02** (scan engine, on branch `feat/phase-02-scan-engine`):
 >   - worker API, workspaces, sandbox runner, sequential executor, registry and fake adapters;
 >   - backend state machine, classification, SSE, retention and purge;
 >   - egress gateway; upload streaming;
 >   - network identity (ADR-027) and the fail-closed SonarQube gate.
+> - **Phase 03** (scanner integration): the five real tools under Landlock, normalization, dedup, masking, coverage
+>   report, Trivy DB maintenance window.
+> - **Phase 04** (source providers): browser sessions, GitHub App and Microsoft Entra (MSAL) sign-in with a
+>   read-only allowlisted client, Git URL clone through the acquisition window, safe ZIP extractor, read-only local
+>   directories (§4.4, §10, ADR-033).
 >
-> Real tools, acquisition (git, ZIP extraction, local directories), providers, reporting and the UI are not
-> implemented yet. Reports: [Phase 01](reviews/PHASE-01-IMPLEMENTATION-REPORT.md),
-> [Phase 02](reviews/PHASE-02-IMPLEMENTATION-REPORT.md).
+> Reporting and the UI are not implemented yet. Reports: [Phase 01](reviews/PHASE-01-IMPLEMENTATION-REPORT.md),
+> [Phase 02](reviews/PHASE-02-IMPLEMENTATION-REPORT.md), [Phase 03](reviews/PHASE-03-IMPLEMENTATION-REPORT.md),
+> [Phase 04](reviews/PHASE-04-IMPLEMENTATION-REPORT.md).
 > Every control is **designed, not validated**. Statements are marked **[Confirmed]** when backed by official
 > documentation (see §14) or **[Hypothesis H-xx]** when they must be proven during implementation (register in
 > [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md) §"Hypotheses register").
@@ -198,6 +203,15 @@ class SourceProvider(Protocol):
 
 The scanner turns it into the workspace snapshot `src/`. From then on all sources are identical to the engine.
 
+*Implemented (Phase 04, ADR-033):* the backend's `ProviderService` (`backend/app/providers/`) holds the per-session
+tokens, lists through the read-only allowlisted client (GitHub: installations → repositories → branches; Azure
+DevOps: organizations → repositories → branches), and **resolves** every provider source into a `git` source before
+the job exists: `https://github.com/<owner>/<repo>.git` or
+`https://dev.azure.com/<org>/<project>/_git/<repository>`, re-validated against `DSP_EGRESS_GIT_HOSTS`, with the
+session's token as the temporary clone credential (GitHub `x-access-token` Basic, Entra bearer, PAT Basic). The
+scanner never sees a provider kind and never calls a provider API. `local` sources list their aliases from the scanner
+(`GET /local-sources`); `upload` sources are bound to the uploading session.
+
 ## 5. Analysis lifecycle
 
 ### 5.1 States (canonical — ADR-023)
@@ -267,7 +281,9 @@ else:
    during this phase.
 7. Progress: scanner status polled by the backend (~1 s) → SPA via Server-Sent Events.
 8. FINALIZING: the backend waits for the SonarQube Compute Engine task, fetches issues/hotspots/measures, merges, dedups,
-   masks, assembles the coverage report and classifies.
+   masks, assembles the coverage report and classifies. The report's `limitations` lists tool failures, every
+   non-`FULL` row, gaps, ignored repository configuration, a stale vulnerability DB, and the edition limitations of
+   each tool that ran (COVERAGE-MATRIX §1; they never change a status). *(Phase 03: implemented.)*
 9. Terminal state → retention countdown (60 min). The UI shows the countdown and **Discard Analysis**.
 10. Expiry/discard → purge (§5.5).
 
@@ -314,11 +330,12 @@ falls back to that sweep.
 
 | Field | Notes |
 |---|---|
-| `id`, `fingerprint` | Fingerprint = SHA-256(category, normalized rule identity, normalized path, line bucket, masked snippet hash). |
+| `id`, `fingerprint` | Fingerprint = SHA-256(category, kind, tool, tool rule, workspace path, start line, package). *(Phase 03, ADR-032: no snippet is stored, so none is hashed; cross-tool duplicates merge only by correlation.)* |
 | `sources[]` | Every originating `{tool, tool_rule_id, tool_version}` (deduplicated findings keep all origins). |
 | `category`, `severity` | `SAST/SCA/SECRETS/IAC/QUALITY`; `critical/high/medium/low/info` via versioned per-tool mapping tables. |
 | `title`, `description`, `remediation`, `references[]` | Untrusted text, always escaped. Only `https:` links are rendered. |
-| `location` | Workspace-relative POSIX path, lines, optional **masked** snippet. |
+| `kind` | *(Phase 03)* `VULNERABILITY`, `SECURITY_HOTSPOT`, `BUG`, `CODE_SMELL`, `SECRET`, `MISCONFIGURATION`, `VULNERABLE_DEPENDENCY`, `LICENSE` — kept distinct (ADR-032). |
+| `location` | Workspace-relative POSIX path and lines. *(Phase 03: no snippet is stored at all.)* |
 | `cwe[]`, `cve[]`, `package` | Used for correlation and SCA display. |
 | `suppressed_in_source` | Inline suppression detected (`nosemgrep`, `#checkov:skip`, `gitleaks:allow`, `NOSONAR`). |
 
@@ -345,7 +362,9 @@ All tools run with `cwd` in a platform-owned directory, never inside the reposit
   branch is analysed as the project's main branch).
 - Project created via Web API with visibility **public** (required for the anonymous read-only access of Q-01, §8.2).
 - A **project analysis token** (scoped to that project) is generated per analysis by the backend and revoked at purge
-  **[Confirmed: token type exists]**. Exact endpoints are **[H-09]**.
+  **[Confirmed: token type exists]**. Exact endpoints are **[H-09]**. *(Phase 03, ADR-032: the token is created right
+  before `SCANNING`, reaches SonarScanner only through its environment, and is revoked as soon as the scan ends; the
+  purge confirms its absence.)*
 - The SonarQube admin credential is a Compose secret, used only by the backend.
 
 ### 8.2 Native UI access (Q-01, approved; ADR-008)
@@ -397,7 +416,7 @@ All tools run with `cwd` in a platform-owned directory, never inside the reposit
 | `ACQUIRING` (git sources) | via gateway only | CONNECT allowed **only** to the validated `host:443` of this analysis, which must also be on the **operator allowlist** `DSP_EGRESS_GIT_HOSTS` (default `github.com`, `dev.azure.com`; other Git hosts such as `gitlab.com` must be added explicitly). The connection goes to the host's pinned public IP, for ≤ 10 min or until the scanner reports acquisition done. |
 | `ACQUIRING` (ZIP, local) | none | closed |
 | `SCANNING`, `FINALIZING` | none | closed |
-| Maintenance "Update vulnerability databases" (only when no analysis is active) | via gateway only | CONNECT allowed only to the Trivy registries (`mirror.gcr.io`, `ghcr.io`, `pkg-containers.githubusercontent.com`, `googlecode.l.googleusercontent.com` **[Confirmed as Trivy's documented hosts]**) for ≤ 15 min |
+| Maintenance "Update vulnerability databases" (only when no analysis is active) | via gateway only | CONNECT allowed only to the Trivy registries (`mirror.gcr.io`, `ghcr.io`, `pkg-containers.githubusercontent.com`; *Phase 03:* the fetcher uses `trivy-db:2` from `mirror.gcr.io`, then `ghcr.io`, whose blobs redirect to `pkg-containers.githubusercontent.com` **[Confirmed in Phase 03, H-06]**; the Java DB is not fetched, ADR-031) for ≤ 15 min |
 | Always | scanner → `sonarqube:9000` on `core` | n/a (internal) |
 
 **The gateway is not a generic proxy** (owner condition, P-01):
@@ -414,8 +433,9 @@ All tools run with `cwd` in a platform-owned directory, never inside the reposit
 
 The gateway resolves DNS itself, rejects non-public addresses (SSRF classes in SECURITY §5.5) and connects to the IP it
 validated. That pins the IP and defeats DNS rebinding. It never decrypts TLS (CONNECT tunnel). It logs only the
-host, port, decision and byte counts. Git uses `http.proxy` **[H-05]**. Trivy's DB download uses `HTTPS_PROXY`
-**[H-06]** (fallback: refresh the DB at image build time).
+host, port, decision and byte counts. Git uses `http.proxy` **[H-05]**. The Trivy DB is fetched by a confined
+platform fetcher through the gateway window, not by Trivy itself (ADR-032 item 7, Phase 03), so H-06 is superseded
+and the build-time fallback is not needed.
 
 The backend itself keeps direct egress for the provider APIs (GitHub, Microsoft Entra ID, Azure DevOps), using fixed base
 URLs only.
@@ -495,7 +515,7 @@ Validated on 2026-12-07 against official sources. Exact versions are pinned in P
 | Python / FastAPI, Pydantic, Uvicorn, HTTPX / MSAL / Jinja2 / WeasyPrint | PSF / MIT-BSD / MIT / BSD-3 / BSD-3 | Yes | Single Uvicorn worker. WeasyPrint with a deny-all fetcher. |
 | nginx | BSD-2 | Yes | |
 | PostgreSQL | PostgreSQL License | Yes | 15–18 supported by SonarQube CB ≥ 26.8. |
-| SonarQube Community Build, SonarScanner CLI | LGPL-3.0 | Yes (unmodified, separate service) | Single branch per project. 26.10 removed the "Anyone" group. 26.11 removed the Ruby/Rust/Scala analyzers and the advanced Java/Python reliability rules. No C/C++/Obj-C/Swift. Java needs compiled classes. C#/VB.NET need SonarScanner for .NET (build). |
+| SonarQube Community Build, SonarScanner CLI | LGPL-3.0 (server and scanner). The bundled language analyzers released since 2024-11-29 are under the Sonar Source-Available License v1.0 (SSALv1) *(Phase 03 update, 2026-12-08)* | Yes (unmodified, separate service). SSALv1 forbids offering a product or service with the same or substantially similar functionality as SonarQube: internal use only, like R-13 | Single branch per project. 26.10 removed the "Anyone" group. 26.11 removed the Ruby/Rust/Scala analyzers and the advanced Java/Python reliability rules. No C/C++/Obj-C/Swift. Java needs compiled classes. C#/VB.NET need SonarScanner for .NET (build). |
 | Semgrep CE engine | LGPL-2.1 | Yes | Intra-file in CE (cross-file is a commercial feature). |
 | Semgrep-maintained rules | Semgrep Rules License v1.0 | **Internal business use only** | Not compatible with offering the platform as a product/SaaS to third parties. |
 | Trivy | Apache-2.0 | Yes | March 2026 compromise: 0.69.4–0.69.6 and `latest` tags were malicious (GHSA-69fq-xp46-6x23). Pin, verify, never `latest`. |
@@ -510,6 +530,7 @@ SonarQube Community Build:
 - Linux pre-installation (kernel limits): https://docs.sonarsource.com/sonarqube-community-build/server-installation/pre-installation/linux
 - System properties (`sonar.web.context`, telemetry, update centre, JVM options, paths, JDBC): https://docs.sonarsource.com/sonarqube-community-build/server-installation/system-properties/system-properties
 - Database requirements: https://docs.sonarsource.com/sonarqube-community-build/setup-and-upgrade/installation-requirements/database-requirements
+- Analyzer licence (SSALv1): https://community.sonarsource.com/t/a-new-sonar-license-for-sonarqube-analyzers/130731 · https://www.sonarsource.com/license/ssal-1-0-0/
 - Languages overview: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/overview
 - Java: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/java
 - Kotlin: https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/kotlin

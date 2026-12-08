@@ -1,6 +1,6 @@
 # Testing Strategy
 
-> Status: **Phase 02 revision (2026-12-07)**. Test IDs below are referenced by
+> Status: **Phase 04 revision (2026-12-08)**. Test IDs below are referenced by
 > [THREAT-MODEL.md](THREAT-MODEL.md) §5 and by the acceptance criteria in
 > [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md). All tests run **locally** (Q-07). CI/CD for the project is
 > evaluated later.
@@ -32,7 +32,7 @@
 
 | Package | Line (branch reported) |
 |---|---|
-| `backend/egress`, `backend/analyses` (incl. classification), `backend/sessions`, `backend/findings`, `scanner/acquisition`, `scanner/sandbox` | ≥ 90 % |
+| `backend/egress`, `backend/analyses` (incl. classification), `backend/sessions`, `backend/providers`, `backend/findings`, `scanner/sources` (acquisition: extractor, git, local copy), `scanner/sandbox` | ≥ 90 % (enforced in the Dockerfile test stages) |
 | Other Python packages | ≥ 80 % |
 | Frontend | ≥ 70 % (logic hooks/utilities ≥ 85 %) |
 
@@ -143,7 +143,7 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | ID | Test | Pass criterion |
 |---|---|---|
 | **FT-CLS-01** | Table-driven classification: every combination of tool statuses (incl. NOT_SELECTED/NOT_APPLICABLE only, all LIMITED, mixed) | Matches ARCHITECTURE §5.1 exactly |
-| FT-CLS-02 | Integration: the COVERAGE-MATRIX §7 examples | Expected classification for each |
+| FT-CLS-02 | The COVERAGE-MATRIX §7 examples (Phase 03: content → statuses in `scanner/tests/test_coverage_examples.py`, statuses → state in `backend/tests/test_classification.py`; clean, vulnerable and SonarQube-down also with the real tools) | Expected classification for each |
 | FT-CLS-03 | Findings-found exit codes for each tool | `SUCCEEDED`/`LIMITED`, never `FAILED` |
 | **FT-COV-01** | Inventory on fixtures | Expected languages, ecosystems, IaC |
 | FT-COV-02 | Coverage plans per adapter on fixtures | Match COVERAGE-MATRIX |
@@ -163,6 +163,12 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | PT-05 | Cold start until healthy | ≤ 4 min |
 
 Results are recorded per phase. Container limits (ARCHITECTURE §12) are adjusted from them.
+
+Phase 03 implementation: PT-02a (the polyglot vulnerable fixture) in `deploy/tests/tools_check.py`; PT-02b (a
+generated ~50k-line reference repository) and PT-03 (a generated ~1 GiB snapshot: four ~248 MiB data files plus
+~300 source files) in `deploy/tests/perf_check.py` (`make test-perf`). Both sample `docker stats` every ~2 s and
+attribute each sample to the tool running at that moment. They check OOM kills with Docker's `OOMKilled` flag, the
+restart counts, and the scanner cgroup's `oom_kill` counter.
 
 ## 7. Adapter test protocol (per tool and pinned version)
 
@@ -228,13 +234,16 @@ The full per-requirement matrix is produced in Phase 08.
 make lint | test | test-int | test-e2e | test-sec | check      (planned names)
 ```
 
-Implemented in Phase 02:
+Implemented in Phases 02–04:
 
 | Command | What it runs |
 |---|---|
 | `make check` | Compose config (base and test overlay), Hadolint, ShellCheck, backend and scanner test stages (Ruff, `mypy --strict`, pytest, coverage floors of §3), frontend build, `nginx -t` |
 | `make test-sec` | `harden-check`, `net-check` (ST-NET-01/06/07/08/11/12, ST-SQ-05/07, ST-SEC-05 container probes, ST-WEB-01/08 partial, ST-WEB-09), `swap-check` |
 | `make test-int` | `deploy/tests/engine_check.py` against the stack started with the test overlay (`DSP_COMPOSE_TEST=1 make up`): outcomes, concurrency, cancel, SSE, isolation, secret probe, same-UID isolation (ST-ISO-01…03), egress windows (ST-NET-02/06/09/10), upload, discard, retention, crash recovery, SonarQube cleanup reliability (ST-DATA-07; pauses and resumes the dsp SonarQube container) |
+| `make test-tools` | `deploy/tests/tools_check.py` (Phase 03) with the five real tools on generated synthetic repositories: pinned versions and no `sonar.java.binaries`/`libraries` in the image's tool configuration, Trivy DB update through the maintenance window (and no analysis meanwhile), detection, clean and malicious-configuration repositories (ST-CFG-01…05, ST-NET-03; the malicious one also carries execution bait for ST-EXEC-04/05: remote Terraform modules, Helm dependencies, a remote Kustomize base, `package.json` install scripts, an exec plugin in `pom.xml`, `setup.py`, a `Makefile`), inline suppressions, coverage probes (H-16/H-17), canary masking in results and logs (ST-SEC-02), SonarQube project/token lifecycle and residue (ST-SQ-04, SonarQube temp), SonarQube permission probes run inside the backend container (ST-SQ-01/02: anonymous browse of a public `dsp-*` project allowed, anonymous analysis, project creation and admin endpoints refused; ST-SQ-04: a project analysis token refused for another project, cannot delete it, revoked afterwards; probe projects and tokens confirmed removed), per-tool timeout and cancellation, SonarQube unavailable (FT-FAIL-01), no egress during scans (network topology, and the gateway's own log for every analysis: no window opened, no tunnel allowed), memory peaks (PT-02a) |
+| `make test-sources` | `deploy/tests/sources_check.py` (Phase 04): sessions (cookie attributes, writes and uploads refused without a session); OAuth endpoints without a registration (login refused, forged callback and provider error → fixed route, `code`/`state` absent from the nginx and backend logs, ST-WEB-06 partial); ZIP upload analysed end to end with the intake removed (ST-ZIP-06), traversal, ratio bomb and corrupt archive refused by the extractor on the running stack (ST-ZIP-02/03/05), single-use upload; local source listed by alias, analysed, mount read-only, unknown alias and traversal refused (ST-PATH-01/03); Git URL: host outside the allowlist refused before any window (P-01), an unconnected provider refused (401), a public sample repository (`octocat/Hello-World`) cloned with history through the acquisition window, closed before `SCANNING`, gateway quiescent, `git-history` FULL, workspace wiped; a canary credential on a missing repository fails with a stable code and is absent from API responses, logs, scanner processes and tmpfs (ST-SEC-01). `NETWORK=0` (`--skip-network`) leaves out the two clones |
+| `make test-perf` | `deploy/tests/perf_check.py`: PT-02b and PT-03 (§6a) |
 | `make test-gate` | `deploy/tests/gate_check.sh` (ST-SQ-06) on a separate, disposable Compose project |
 | `make test-browser` | `deploy/tests/browser_check.py` (ST-WEB-10, H-27/H-29) in the installed Edge/Chrome (DevTools protocol) and Firefox (WebDriver BiDi), headless, throw-away profiles, standard library only |
 

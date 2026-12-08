@@ -1,8 +1,12 @@
 # Roadmap
 
-> Status: **Phase 00 approved (2026-12-07). Residual risks RR-1…RR-8 decided by the owner. Phase 01 — Docker
-> Foundation authorised** (see [reviews/PHASE-00-FINAL-REVIEW.md](reviews/PHASE-00-FINAL-REVIEW.md)). Each phase ends
-> with a gate that requires explicit human approval. Detailed per-phase content: [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
+> Status (2026-12-08): **Phases 00–02 approved by the owner. Phase 03 — Scanner Integration: technical gate approved**
+> (see [reviews/PHASE-03-IMPLEMENTATION-REPORT.md](reviews/PHASE-03-IMPLEMENTATION-REPORT.md); ADR-030…032 await the
+> owner). **Phase 04 — Source Providers implemented, awaiting human review** under the owner's Phase 03 & 04 brief (see
+> [reviews/PHASE-04-IMPLEMENTATION-REPORT.md](reviews/PHASE-04-IMPLEMENTATION-REPORT.md); ADR-033 and RR-9 await the
+> owner; GitHub/Azure DevOps need real registrations for ST-PRV-03 and H-11…H-14). Phase 05 does not start without
+> explicit approval. Each phase ends with a gate that requires explicit human approval; the owner's brief allowed
+> Phase 04 to start once the Phase 03 technical gate passed. Detailed per-phase content: [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
 
 ## 1. Phases
 
@@ -31,8 +35,8 @@ Security is continuous: each phase implements and tests its own controls. Phase 
 | Milestone | Definition (measurable) |
 |---|---|
 | M1 (end of 01) | `make up` → 5 healthy services ≤ 4 min. ST-HARD-01/02 and ST-NET-01 pass. PT-01 (≤ 3 GiB at rest) measured. Infrastructure hypotheses H-01, H-03, H-04, H-07, H-08, H-22, H-25 resolved. |
-| M2 (end of 03) | A ZIP analysed by all five tools via the API, with correct classification and coverage for all fixtures (FT-CLS-02). |
-| M3 (end of 04) | All five sources work. ST-SEC-01 passes for every credential type. |
+| M2 (end of 03) | A ZIP analysed by all five tools via the API, with correct classification and coverage for all fixtures (FT-CLS-02). *Phase 03:* met with generated synthetic sources through the API (test overlay); the ZIP intake itself is Phase 04 (deviation in the Phase 03 report). |
+| M3 (end of 04) | All five sources work. ST-SEC-01 passes for every credential type. *Phase 04:* ZIP, Git URL and local directory work end to end on the stack; ST-SEC-01 passes for the Git URL credential (stack) and the OAuth/PAT credential path (unit level, fakes). GitHub and Azure DevOps end to end need real registrations (ST-PRV-03, H-11…H-14): **not met yet** (Phase 04 report §10). |
 | M4 (end of 06) | E2E journeys 1–5 pass in both languages and themes. |
 | M5 (end of 08) | All release gates green. Egress capture audit documented. |
 | M6 (end of 09) | v1.0.0 tagged after owner approval. |
@@ -71,8 +75,8 @@ host swap/hibernation/crash-dump protections before sensitive use (RR-7).
 | R-24 | WeasyPrint system libraries | M | L | Browser print fallback | 05 |
 | R-25 | arm64 availability | M | L | Best effort | 08 |
 | R-26 | Windows bind mounts of local directories: performance/permissions (H-18) | M | L | Documentation, limits | 04 |
-| R-27 | **Development workstation memory:** the Docker Desktop VM currently has ~4.7 GiB (WSL default, ~9.8 GiB host), below the 6 GiB analysis target | H | M | Phase 01 targets the at-rest budget (≤ 3 GiB), which fits. Before Phase 03 integration runs, the owner raises the WSL `memory` (e.g. 6–7 GB in `.wslconfig`) or benchmarks run on a separate Linux host. | 01, 03 |
-| R-28 | A 1 GiB snapshot plus tool peaks may not fit the scanner limit (H-24) | M | M | Benchmark PT-03. The owner decides between the repository cap and the scanner limit. | 03 |
+| R-27 | **Development workstation memory:** the Docker Desktop VM currently has ~4.7 GiB (WSL default, ~9.8 GiB host), below the 6 GiB analysis target | H | M | Phase 01 targets the at-rest budget (≤ 3 GiB), which fits. Before Phase 03 integration runs, the owner raises the WSL `memory` (e.g. 6–7 GB in `.wslconfig`) or benchmarks run on a separate Linux host. *Phase 03:* neither was done (WSL settings are not changed without authorization); PT-02/PT-03 ran on the 4.73 GiB VM and passed (peaks ≤ 3.63 GiB, no OOM kill). Linux benchmark: Phase 08. | 01, 03, 08 |
+| R-28 | A 1 GiB snapshot plus tool peaks may not fit the scanner limit (H-24) | M | M | Benchmark PT-03. The owner decides between the repository cap and the scanner limit. *Phase 03:* PT-03 (996 MiB snapshot) peaked at 1,802 of 2,816 MiB in the scanner, 3,626 MiB for the stack, no OOM kill; no change needed. A source-only 1 GiB repository is not measured (Phase 08). | 03, 08 |
 | R-29 | The Git URL host allowlist (P-01) restricts Q-03 to operator-approved hosts | H | L | Clear error `EGRESS_HOST_NOT_ALLOWED`. Documented configuration. | 04 |
 
 ## 4. Change control

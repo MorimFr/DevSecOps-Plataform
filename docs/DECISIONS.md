@@ -4,7 +4,8 @@
 > **Proposed — contingent** (only applies if a hypothesis fails), **Superseded**. Changing an Approved decision
 > requires a new ADR with a justification.
 > Last revision: 2026-12-07 (Phase 01 gate: ADR-025/026 approved. Phase 02 final review: ADR-027 approved,
-> ADR-028 approved as option C and implemented, ADR-029 proposed and implemented for review).
+> ADR-028 approved as option C and implemented, ADR-029 approved at the Phase 02 gate and amended in Phase 03).
+> Phase 03 (2026-12-08): ADR-030, ADR-031 and ADR-032 proposed. Phase 04 (2026-12-08): ADR-033 proposed.
 
 | ID | Title | Status |
 |---|---|---|
@@ -36,7 +37,11 @@
 | ADR-026 | **Frontend runtime image: official nginx run as non-root** | **Approved** (Phase 01 gate, 2026-12-07) |
 | ADR-027 | **Internal authorization by network identity; worker secret verifier** | **Approved** (Phase 02 final review, 2026-12-07; H-28 kept as a continuously validated hypothesis) |
 | ADR-028 | **Separate browser origin for the native SonarQube UI** | **Approved — option C** (`sonar.localhost`, same port; option B only if H-29 fails). Implemented |
-| ADR-029 | **Landlock confinement of tool processes (same-UID isolation)** | **Proposed — implemented for review** (Phase 02 final review, 3.3) |
+| ADR-029 | **Landlock confinement of tool processes (same-UID isolation)** | **Approved** (Phase 02 gate, 2026-12-08). Amended in Phase 03 (owner instruction): minimum ABI 6, guard covers times and xattrs, analysis stopped when the snapshot cannot be restored |
+| ADR-030 | **SonarJS (JavaScript, TypeScript, CSS) under the tool sandbox** | **Proposed** (Phase 03). Implemented as option C (UNAVAILABLE, reported); options A/B need the owner's decision |
+| ADR-031 | **Trivy Java index DB not fetched; Java archives skipped** | **Proposed** (Phase 03; narrows ADR-013) |
+| ADR-032 | **Phase 03 normalization and tool-execution details** | **Proposed** (Phase 03; refines ARCHITECTURE §6–8) |
+| ADR-033 | **Phase 04 source-provider and session details** | **Proposed** (Phase 04; refines ARCHITECTURE §4.4, §10 and SECURITY §4–5) |
 
 ---
 
@@ -224,6 +229,17 @@ exfiltration via `sonar.host.url`.
 
 ## ADR-019 — Gitleaks maintenance status
 **Decision:** Keep Gitleaks for v1.0. Compare with Betterleaks in Phase 03. Any switch needs a new ADR.
+**Phase 03 comparison (note; the decision is unchanged):** Betterleaks is an MIT-licensed secrets scanner announced on
+2026-03-19 by Zach Rice, the original author of Gitleaks, sponsored by Aikido Security. It is presented as a drop-in
+replacement (same CLI shape, reads `.gitleaks.toml` automatically) with faster scanning and new detection features
+([Help Net Security, 2026-03-19](https://www.helpnetsecurity.com/2026/03/19/betterleaks-open-source-secrets-scanner/);
+[Aikido blog](https://www.aikido.dev/blog/betterleaks-gitleaks-successor);
+[Homebrew formula](https://formulae.brew.sh/formula/betterleaks)). It was **not installed or run** here. Gitleaks 8.30.1
+stays: it is pinned and checksum-verified, its flags (`--redact`, `--no-banner`, exit codes, `--max-target-megabytes`)
+are covered by the adapter's tests, and the Phase 03 detection evidence was produced with it. Two points matter for a
+future switch: Betterleaks' automatic reading of repository configuration would need the same ADR-018 neutralisation
+as Gitleaks, and a young project's release cadence and maintainership must be assessed. A switch needs a new ADR, a
+pinned and verified binary, and the Phase 03 detection checks rerun.
 
 ## ADR-020 — Tooling and libraries
 **Backend/scanner:** Python 3.13, FastAPI, Pydantic v2, Uvicorn (1 worker), HTTPX, MSAL, Jinja2, WeasyPrint, uv, Ruff,
@@ -543,7 +559,7 @@ tunnel is unchanged because the port is the same. If a supported browser does no
 loopback (H-29 fails), option B is used: SonarQube on `127.0.0.1:3001`, an additional loopback publish and SSH
 forward, same headers.
 
-## ADR-029 — Landlock confinement of tool processes *(Proposed — implemented for review)*
+## ADR-029 — Landlock confinement of tool processes *(Approved — Phase 02 gate, 2026-12-08; amended in Phase 03)*
 
 **Context:** every tool process runs under the worker's UID: `cap_drop: ALL` and no privileged container forbid a
 second UID, `setuid` helpers or namespaces. Process groups, file modes and `PR_SET_DUMPABLE` do not separate
@@ -578,3 +594,175 @@ default Docker seccomp profile allows the Landlock system calls.
 **Tests:** `scanner/tests/test_isolation.py` (in-process rulesets in forked children, the `isolation-probe`,
 `symlink-output` and `orphan-hang` scenarios against real subprocesses), the isolation section of
 `deploy/tests/engine_check.py`.
+
+**Amendment (Phase 03 preliminary corrections, owner instruction, 2026-12-08).** It replaces the statements above
+where they differ:
+- **Minimum ABI 6** for any analysis of untrusted code (it was 3). Below 6 the worker refuses every job
+  (`503 SANDBOX_UNAVAILABLE`, nothing is acquired), the launcher still exits 125, and `make preflight` blocks.
+  Isolation is never reduced to fit a kernel or a tool. ABI 6 is Linux ≥ 6.12
+  (https://docs.kernel.org/userspace-api/landlock.html, "Previous limitations"). The worker's health reports
+  `sandbox_abi` and `sandbox_min_abi`.
+- **Snapshot guard** (`scanner/engine/sandbox/snapshot.py`): the manifest records type, permission bits, owner,
+  size, inode, modification time, change time and `user.*` extended attributes. After every tool the worker
+  restores permission bits (parents first), extended attributes and modification times, then compares again.
+  The change time cannot be set from user space and serves as tamper evidence (a change undone by the tool
+  itself). Any change fails the tool and discards its output.
+- **Unrestorable snapshot stops the analysis:** an entry added, removed, replaced or resized, a failed repair
+  or an unreadable snapshot means its integrity cannot be proven. The executor runs no further tool (each
+  becomes `FAILED`, "not run: snapshot integrity lost") and the job ends `FAILED` with
+  `SNAPSHOT_INTEGRITY_LOST`.
+- Regression tests: `scanner/tests/test_isolation.py` (`test_snapshot_guard_*`, the `isolation-probe` scenario
+  now also changes times and attributes), `scanner/tests/test_jobs.py` (refusal below ABI 6, lost integrity
+  fails the job), `deploy/tests/engine_check.py` (isolation section).
+
+## ADR-030 — SonarJS (JavaScript, TypeScript, CSS) under the tool sandbox *(Proposed — Phase 03)*
+
+**Context:** SonarQube's JavaScript/TypeScript/CSS analyzer (SonarJS) runs its rules in a Node.js "bridge server" that
+the scanner starts as a child process; the bridge **listens on a local TCP port** and the analyzer talks to it over
+HTTP. Every tool process runs under the ADR-029 Landlock ruleset, which handles TCP bind and grants no bind port. In
+the Phase 03 trial the bridge could not bind and SonarScanner failed the whole analysis. The owner's instruction is
+explicit: isolation is not reduced to fit an incompatible tool.
+**Options:**
+- **A — allow bind on one fixed port for the SonarQube tool.** Smallest change, but it weakens the ruleset of the
+  process that reads the untrusted snapshot (any code path in SonarScanner or its plugins could listen on that port).
+- **B — confined bridge.** The worker starts the SonarJS bridge itself as a **separate** confined process: read-only
+  snapshot, its own temp directory, bind and connect on one fixed loopback port only, no other network. SonarScanner
+  keeps its current ruleset plus `connect` to that one port, and is told to use the existing process (SonarJS reads
+  `SONARJS_EXISTING_NODE_PROCESS_PORT`; exact behaviour on the pinned plugin is **H-31**). The bridge is killed and its
+  directory wiped with the tool. A Node.js runtime must be added to the scanner image (pinned, checksum-verified).
+- **C — keep SonarJS off (implemented).** The adapter points SonarJS at file suffixes that never occur, so the scanner
+  never starts the bridge; JavaScript, TypeScript and CSS are reported **UNAVAILABLE** for SonarQube ("SonarJS needs a
+  Node.js bridge server listening on a TCP port; tool sandboxes deny bind"). Semgrep CE still covers JavaScript and
+  TypeScript (FULL), so they are not a SAST gap, but SonarQube's quality rules for them are missing and every
+  analysis with such files is at best `PARTIAL`.
+**Recommendation:** B, after H-31 is verified, as a separate change with its own negative tests (bind outside the
+port refused, the bridge cannot read outside the snapshot, connect from other tools to the port refused). Until the
+owner decides, C stays: the coverage report states the gap.
+
+## ADR-031 — Trivy Java index DB not fetched; Java archives skipped *(Proposed — Phase 03, narrows ADR-013)*
+
+**Context:** ADR-013 lists the Trivy DB **and** the Java DB in `tool_cache`. Trivy uses the Java index DB only to
+identify JAR/WAR/EAR files by checksum; it is a second large OCI artifact. COVERAGE-MATRIX §5 already marks vendored
+binaries (JAR/WAR, Go binaries) **UNAVAILABLE**: the platform analyses sources and lockfiles, not build outputs.
+**Decision (proposed):**
+- The maintenance window fetches only `trivy-db:2` (`mirror.gcr.io`, then `ghcr.io`). The Java DB is not fetched.
+- Scans pass `--skip-java-db-update` and `--skip-files **/*.jar,**/*.war,**/*.ear`, so Trivy never needs the Java DB
+  and never tries to reach a network for it; detected archives are reported as `java-archives: UNAVAILABLE`.
+- Adding the Java DB later is a change to the fetcher and the coverage table only (same window, same validation); it
+  needs a new ADR revision and a disk/memory measurement.
+**Consequence:** the approved behaviour of ADR-013 is narrowed (one artifact instead of two). Coverage is unchanged
+relative to COVERAGE-MATRIX §5, and the gap is always reported.
+
+## ADR-032 — Phase 03 normalization and tool-execution details *(Proposed — Phase 03)*
+
+Choices made while implementing ARCHITECTURE §6–8 that refine what the approved documents say. None adds a
+component, a dependency, a privilege or a data flow outside the threat model.
+1. **Fingerprint without a snippet.** Fingerprint = SHA-256(category, kind, tool, tool rule, workspace path, start
+   line, package). ARCHITECTURE §6 named a "line bucket" and a "masked snippet hash": the platform stores no snippet at
+   all (adapters never copy matched text), so there is nothing to hash. The tool is part of the fingerprint, so
+   cross-tool duplicates are merged only by the conservative correlation pass (same path and start line, same kind
+   and category, different tools, shared CWE/CVE or both secrets), never by accident.
+2. **Kinds stay distinct.** `VULNERABILITY`, `SECURITY_HOTSPOT` (to review, not confirmed), `BUG`, `CODE_SMELL`,
+   `SECRET`, `MISCONFIGURATION`, `VULNERABLE_DEPENDENCY`, `LICENSE`. SonarQube Community Build 26.x reports rules it
+   formerly raised as hotspots as vulnerabilities (rule tag `former-hotspot`): the platform keeps the tool's type and
+   says so in the description.
+3. **SonarQube token lifetime.** The project analysis token is created right before `SCANNING`, passed to the
+   scanner in the body of `POST /jobs/{id}/scan` (backend → worker, `core` network, ADR-027) and to SonarScanner in its
+   environment (`SONAR_TOKEN`), never in argv, a file or a log. The backend **revokes it as soon as the scan ends**
+   (before results are fetched), not at purge; the purge still confirms that no `dsp-*` token remains.
+4. **Per-tool address-space limits.** `RLIMIT_AS` is set per tool (Gitleaks 6 GiB, Semgrep 16 GiB with `--jobs 1`,
+   Trivy 8 GiB, Checkov 6 GiB, SonarScanner 8 GiB): Go and JVM runtimes reserve address space they never touch and
+   fail below these values. The real memory bound is the scanner's cgroup limit (`mem_limit == memswap_limit`), under
+   which the OOM killer prefers the tool process. `RLIMIT_FSIZE` defaults to the worker's output cap (64 MiB) for
+   every tool except SonarScanner (256 MiB): it downloads the analyzers it needs into the job's tmpfs home, and the
+   pinned SonarJS plugin (128.5 MB) is fetched whenever YAML or HTML is present, even with the JavaScript sensor off
+   (ADR-030). The 64 MiB limit made SonarScanner exit 3 ("File too large") in the Phase 03 run. Files still land only
+   in the job's tmpfs, so the tmpfs size and the container limit stay the bound.
+5. **Maintenance API.** `GET /api/maintenance/vulnerability-db` (DB version, age, staleness; last update) and
+   `POST /api/maintenance/vulnerability-db` (202, rate-limited 2/min; refused while an analysis is active; no analysis
+   starts while it runs). The worker side is `GET /vulndb` and `POST /vulndb/update` on the internal API.
+6. **Semgrep and Gitleaks inline suppressions.** `--disable-nosem` makes Semgrep report every finding; the adapter
+   marks findings on (or right after) a `nosemgrep` line as `suppressed_in_source`. Gitleaks has no option to ignore
+   `gitleaks:allow`; those lines are counted in the inventory and reported as `REDUCED` coverage. Checkov honours
+   `#checkov:skip` and lists the skipped checks in its JSON report, which the adapter reports as
+   `suppressed_in_source`. Checkov runs without `--quiet`, because quiet mode drops skipped checks and parsing errors
+   from the JSON report.
+7. **Trivy DB fetched by a platform fetcher, not by Trivy (H-06 superseded).** The maintenance action runs a
+   standard-library fetcher (`scanner/engine/vulndb_fetch.py`) as a confined tool process: Landlock read-write on its
+   staging and temporary directories only, TCP connect to the gateway port only. It opens one `CONNECT` tunnel per
+   request through the gateway with the window token. It refuses on its own any host outside the three Trivy
+   registries, redirects included, and never forwards a registry credential to another host. It pulls the OCI
+   artifact `trivy-db:2` from `mirror.gcr.io`, then `ghcr.io`, Trivy's own order. It verifies the layer against the
+   manifest digest and size, and extracts only `trivy.db` and `metadata.json` as regular files with size caps. The
+   worker re-validates the files (bolt magic, schema 2) and promotes them by rename. Running Trivy itself for the
+   download would give the full Trivy binary network access and write access to the cache, and would put the window
+   token in a proxy URL in its environment. The fetcher is about 280 lines and is unit-tested (`test_vulndb.py`).
+   H-06 (Trivy honours `HTTPS_PROXY`) is therefore not tested. ADR-013's build-time fallback is not needed: the
+   fetch works end to end in `make test-tools`. When the fetched digest equals the current one, the existing version
+   is kept: `downloaded_at` stays the time of the first download of that artifact, and the DB age, the staleness
+   warning and the date shown with the results come from the DB's own `updated_at`.
+
+## ADR-033 — Phase 04 source-provider and session details *(Proposed — Phase 04)*
+
+Choices made while implementing the Phase 04 source providers (ARCHITECTURE §4.4 and §10, SECURITY §4–5) that refine
+what the approved documents say. None adds a container, a privilege, a network or a data flow outside the threat
+model. Item 9 adds the library approved by ADR-010 and ADR-020 (MSAL) and the packages it requires.
+
+1. **ZIP ratio floor.** The 100:1 ratio (Q-05) applies to the whole archive (bytes written ÷ archive size) and to each
+   entry once that entry has produced more than 1 MiB (`RATIO_FLOOR_BYTES`). Small, repetitive files (generated
+   tables, padding, minified data) can exceed 100:1 and be harmless; a per-entry check from the first byte would reject
+   ordinary archives. The 1 GiB total, the 100 000 entries and the whole-archive ratio still bound every expansion, and
+   extracted bytes are counted while they are written, never taken from the sizes the archive declares (ST-ZIP-03/04).
+2. **Browser session.** Cookie `dsp_session`: a 256-bit ID from the OS CSPRNG, `HttpOnly; SameSite=Lax; Path=/`,
+   without `Secure` because the origin is plain http on loopback (ADR-015). Expiry after 8 h idle or 24 h in total; at
+   most 32 sessions, the least recently used evicted first. Sessions live in memory only: a backend restart drops every
+   session and every provider token. Every JSON write and the upload require a session (`SESSION_REQUIRED`), except
+   creating and deleting it (`POST`/`DELETE /api/session`, rate-limited). With the custom header and the Origin check
+   (ADR-024), this binds provider tokens, uploads (at most 8 pending per session, usable only by the session that made
+   them) and analysis requests to one browser. The ID is rotated after every successful OAuth callback.
+3. **OAuth callback.** `state` is single use, expires after 10 minutes (at most 4 pending flows per session) and is
+   accepted only from the session that started the flow; both providers use PKCE S256. A callback consumes every
+   `state` value it carries, valid or not. It never renders provider data: it answers `303` to a fixed route of the UI
+   (`/#/sources?provider=<id>&result=connected`, or `&error=<CODE>` with the code from a fixed pattern), so `code` and
+   `state` reach neither the page nor a `Referer`. Login is refused unless the request's Host is the canonical
+   `127.0.0.1:<port>` (`CANONICAL_ORIGIN_REQUIRED`): the redirect URIs are registered for that host, and a flow started
+   from `localhost` would return without its cookie.
+4. **Entra response mode.** MSAL runs with `response_mode=query`, so the callback is a top-level `GET` that carries the
+   `SameSite=Lax` cookie. `form_post`, which MSAL recommends, is a cross-site `POST` from `login.microsoftonline.com`:
+   a `Lax` cookie does not accompany it, so the session binding of item 3 could not work, and the callback would need a
+   CSRF exception. MSAL's warning about this is filtered for this one message (module filter and pytest setting). The
+   authorization code travels once in a URL to the loopback listener, as with GitHub. It is single use, bound to the
+   PKCE verifier and never logged: the backend logs no query string (SECURITY §7).
+5. **Provider API path and allowlist.** The backend calls the provider APIs directly over its `egress` network
+   (ARCHITECTURE §3.2 and §9), not through the scanner's gateway. It uses a standard-library HTTPS client that checks
+   every request against a fixed `(method, host, path)` list before connecting: `GET` on the listed GitHub and Azure
+   DevOps API paths, `POST` only to the two token endpoints. The client follows no redirect, takes no proxy from the
+   environment, verifies certificates and bounds size and time (ST-PRV-01/02). MSAL receives that client as its
+   `http_client`, so the Entra flow cannot reach another host or method either. Configured this way, MSAL makes two
+   calls: the OpenID configuration and the token endpoint (verified with the real MSAL in `test_providers.py`).
+6. **Disconnect forgets, it does not revoke.** Disconnecting, deleting the session or its expiry drops the tokens from
+   memory and from the redacting logger. The platform does not revoke them at the provider. GitHub revokes a single
+   token only through `DELETE /applications/{client_id}/token` with the client secret
+   ([GitHub Docs](https://docs.github.com/en/rest/apps/oauth-applications)), a write call that the read-only
+   allowlist excludes by design. Microsoft Graph's `revokeSignInSessions` revokes every refresh token of the user, not
+   one application's, and needs an extra permission; it does not cancel access tokens already issued
+   ([Microsoft Learn](https://learn.microsoft.com/en-us/graph/api/user-revokesigninsessions?view=graph-rest-1.0)). A
+   forgotten token therefore stays valid at the provider until it expires (GitHub user access token 8 h, Entra
+   access token about 1 h, refresh tokens longer), but no copy of it exists anywhere in the platform. Users can revoke
+   the authorization in their GitHub settings or their Microsoft account. Registered as RR-9.
+7. **Clone size limit.** The clone runs with `RLIMIT_FSIZE` at twice the workspace quota and a watchdog that kills it
+   as soon as the snapshot plus the git directory exceed the quota; the size is checked again at the end
+   (`WORKSPACE_CAPACITY_EXCEEDED`). git writes a received pack as one file, which can briefly pass the quota before the
+   watchdog sees it; the tmpfs size remains the hard limit. A history clone uses `--depth 500` (Q-02) and a truncated
+   history is reported as such.
+8. **Gitleaks history and attributes.** `gitleaks git` runs `git log -p`. A repository `.gitattributes` could mark
+   files `binary` or `-diff` to hide their content from the diff. The history scan sets `GIT_ATTR_SOURCE` to the
+   empty tree, with an empty work tree and index, so only the platform's git configuration applies.
+9. **Dependencies.** Backend: `msal` 1.39.0 (MIT; ADR-010/ADR-020) and the packages it requires: `requests`,
+   `urllib3`, `certifi`, `charset-normalizer`, `pyjwt`, `cryptography`, `cffi`, `pycparser` (VERSIONS.md). MSAL never
+   sends a request through `requests` here (item 5). Scanner: git, pinned as the Debian trixie package
+   `1:2.47.3-0+deb13u1`. It runs only as a confined process (SECURITY §5.2).
+10. **Local sources.** Directories are exposed only through an operator-written overlay
+    (`deploy/compose.local-sources.yaml`, from the committed example) as read-only binds under `/mnt/sources/<alias>`.
+    The platform mounts nothing by default. The test overlay mounts one committed synthetic fixture. The scanner lists
+    the aliases (`GET /local-sources`), and the user chooses an alias and a relative path, never a host path.

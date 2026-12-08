@@ -8,15 +8,20 @@ A private, self-hosted, Docker-first DevSecOps platform. It runs SonarQube Commu
 and Checkov on demand and consolidates the results in a React UI. Read [README.md](README.md), then
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).
 
-**Current phase: 02 — Scan Engine** (Phase 01 gate approved 2026-12-07 with ADR-025/026 and F-05; Phase 02 implemented;
-final review: ADR-027 and ADR-028 option C approved, ADR-029 proposed; awaiting the owner's gate decision). See [docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md)
-and [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
+**Current phase: 04 — Source Providers, implemented and awaiting human review** (Phase 02 approved with ADR-028
+option C and ADR-029; Phase 03 technical gate approved 2026-12-08 under the owner's Phase 03 & 04 brief; ADR-030…033
+proposed; RR-9 awaits the owner). Phase 05 needs explicit approval. See
+[docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md),
+[docs/reviews/PHASE-03-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-03-IMPLEMENTATION-REPORT.md) and
+[docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
 
 ## Process rules (non-negotiable)
 
 1. **Phase gates.** Work only within the current phase ([docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md)).
    Never start the next phase without explicit human approval in the conversation.
-2. **No commit, push, merge, tag or release** unless the user explicitly asks for that specific action.
+2. **Commits and pushes only on the current phase's branch**, following "Development and CI workflow" below (standing
+   authorization from the owner, 2026-12-08). It also covers opening and updating that branch's draft PR. **Never
+   push to `main`, force-push, merge, tag or release** unless the user explicitly asks for that specific action.
 3. **Do not install tools or start containers** unless the current phase and the user allow it.
 4. **Approved decisions are fixed.** Do not change Approved ADRs ([docs/DECISIONS.md](docs/DECISIONS.md)) or the
    constraints in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) §5. Propose a new ADR with a justification instead. New
@@ -26,6 +31,40 @@ and [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
 6. Validate technical claims against official documentation, and cite it.
 7. Keep docs in sync with behaviour. New decisions → ADR. New data flows → THREAT-MODEL.md (with control and test
    mapping).
+
+## Development and CI workflow
+
+The phase gates and the other process rules still apply. This workflow never authorizes starting the next phase.
+
+**CI status:** the repository has no GitHub Actions workflow yet, and Q-07 defers the project's own CI/CD. Before
+creating one, propose the ADR that revises Q-07 / NFR-MNT-07 and wait for the owner's approval. Until then, follow the
+steps below with the local `make` targets and skip the GitHub Actions ones. CI only validates this project. It is never
+the platform's analysis engine.
+
+1. **One branch per phase.** Open the PR as a draft on the first push, so the fast CI runs from the start. The owner
+   decides the merge.
+2. **Before every commit**, run `make check` (without make: `bash deploy/scripts/check.sh`). Never commit with a
+   failure. Review the staged diff: the repository is public, so no secrets, local data or reports with sensitive
+   content.
+3. **One commit per subject.** Do not mix unrelated changes.
+4. **Accumulate local commits and push once per round.** While a heavy test run is in progress, keep working locally
+   and do not push until its result has been read.
+5. **Fast CI** (lint, types, unit tests, secret scan) runs on every PR update. **Heavy tests** (`test-sec`, `test-int`,
+   `test-tools`, `test-gate`) run only by manual dispatch (`workflow_dispatch`): the affected group first, then all of
+   them. `test-browser` needs the installed browsers and stays local.
+6. **After dispatching**, follow the run in the background with `gh run watch <id> --exit-status`. When it ends, resume
+   the work without waiting for the user.
+7. **On failure**, read the log (`gh run view <id> --log-failed`) and the artifacts. List every failure before fixing
+   anything, and classify each one: product, test or environment.
+8. **Fix the cause, not the symptom.** Never remove, skip or weaken a test or a security control to get a green run.
+   For a product defect, add a test that fails before the fix and passes after it.
+9. **If the cause is a hypothesis, say so** and collect the diagnostics in the next round.
+10. **Stop and ask** if the same failure persists after 3 attempts, or if the fix changes scope, architecture, an
+    Approved ADR or a security control.
+11. **Ready** means the fast CI and all heavy tests are green on the same commit. Then mark the PR as ready and report:
+    commit, result per group, what was not tested and the remaining risks. Do not merge.
+
+Workflows use minimal `permissions`, actions pinned by commit SHA and no repository secrets.
 
 ## Architecture invariants
 
@@ -90,7 +129,7 @@ and [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
 - Tests accompany every change ([docs/TESTING-STRATEGY.md](docs/TESTING-STRATEGY.md)). Security controls need negative
   tests with their `ST-*` IDs.
 - Technical documentation in English. User guide also in pt-BR at release.
-- Commit messages (only when asked to commit): Conventional Commits.
+- Commit messages: Conventional Commits. The body states the problem, the cause and the fix.
 
 ## Commands (planned, from Phase 01)
 
