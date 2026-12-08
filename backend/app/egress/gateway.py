@@ -11,10 +11,16 @@
   it itself, refuses if any answer is not a public address, and connects to the validated
   address (pinning: a DNS rebinding after the check cannot redirect the tunnel).
 * No TLS interception. Per-tunnel byte and duration caps. Logs host, port, decision and bytes.
-* ``close_window`` terminates every tunnel of the window (both sockets) and returns only when
-  none is left (RR-1 condition, ST-NET-10). The analysis enters ``SCANNING`` only after that.
-* While an analysis is ``SCANNING``/``FINALIZING`` no window can be opened and every
-  ``CONNECT`` is refused, whatever the window state (condition 4).
+* Every tunnel is tracked by the gateway itself (``live``) from the moment it is admitted until
+  its task has ended **and** both of its sockets are confirmed closed, independently of the
+  window it belonged to. A window that is ``None`` therefore does not mean "closed": only
+  :meth:`EgressGateway.quiescent` (no window and no live tunnel) does.
+* ``close_window`` aborts every live tunnel and waits for that confirmation (RR-1, ST-NET-10).
+  If it cannot confirm within ``close_timeout`` it raises ``EGRESS_CLOSE_UNCONFIRMED`` and the
+  gateway stays fail closed: no window can be opened and the analysis never enters
+  ``SCANNING`` until every remaining tunnel has settled.
+* While an analysis is ``SCANNING``/``FINALIZING`` (or has sealed its acquisition) no window
+  can be opened and every ``CONNECT`` is refused, whatever the window state (condition 4).
 """
 
 from __future__ import annotations
@@ -57,6 +63,7 @@ MAX_TUNNELS_PER_WINDOW: Final = 8
 DEFAULT_DOWN_CAP: Final = 1024 * 1024 * 1024 + 64 * 1024 * 1024  # repository cap + protocol
 DEFAULT_UP_CAP: Final = 64 * 1024 * 1024
 LOG_SIZE: Final = 200
+CLOSE_TIMEOUT: Final = 5.0
 
 
 class GatewayStateError(Exception):
@@ -120,6 +127,7 @@ class EgressGateway:
         monotonic: Callable[[], float] = time.monotonic,
         up_cap: int = DEFAULT_UP_CAP,
         down_cap: int = DEFAULT_DOWN_CAP,
+        close_timeout: float = CLOSE_TIMEOUT,
     ) -> None:
         self.scanner = scanner
         self.state_blocks_egress = state_blocks_egress
@@ -128,7 +136,10 @@ class EgressGateway:
         self.monotonic = monotonic
         self.up_cap = up_cap
         self.down_cap = down_cap
+        self.close_timeout = close_timeout
         self.window: Window | None = None
+        # Every admitted tunnel until its task ended and both sockets are confirmed closed.
+        self.live: set[Tunnel] = set()
         self.connections = 0
         self.decisions: deque[Decision] = deque(maxlen=LOG_SIZE)
         # Window closures with the number of tunnels cut (RR-1 / ST-NET-10 evidence).
@@ -140,7 +151,12 @@ class EgressGateway:
     # ------------------------------------------------------------------ windows
     @property
     def open_tunnels(self) -> int:
-        return 0 if self.window is None else len(self.window.tunnels)
+        """Tunnels not yet confirmed closed, whatever window they belonged to."""
+        return len(self.live)
+
+    def quiescent(self) -> bool:
+        """True only when no window is open and every tunnel is confirmed closed."""
+        return self.window is None and not self.live
 
     async def open_window(self, purpose: Purpose, target: str | None, seconds: int) -> Window:
         async with self._lock:
@@ -148,6 +164,9 @@ class EgressGateway:
                 raise GatewayStateError("EGRESS_FORBIDDEN_IN_STATE")
             if self.window is not None:
                 raise GatewayStateError("WINDOW_ALREADY_OPEN")
+            # A previous close could not be confirmed: stay closed until it settles.
+            if self.live and await self._settle(list(self.live), 0.5):
+                raise GatewayStateError("EGRESS_NOT_SETTLED")
             if purpose == "acquisition":
                 if target is None:
                     raise GatewayStateError("TARGET_REQUIRED")
@@ -176,43 +195,107 @@ class EgressGateway:
         await asyncio.sleep(seconds)
         if self.window is window:
             log.info("egress window %s expired", window.id)
-            await self.close_window(reason="expired")
+            # An unconfirmed close is logged at error level by close_window and leaves the
+            # gateway fail closed; the expiry task has nothing more to do.
+            with contextlib.suppress(GatewayStateError):
+                await self.close_window(reason="expired")
 
     async def close_window(self, reason: str = "closed") -> int:
-        """Close the window and terminate every tunnel. Returns the number terminated."""
+        """Close the window and terminate every live tunnel; return the number terminated.
+
+        Returns only once every tunnel's task has ended and both its sockets are confirmed
+        closed. Raises ``GatewayStateError("EGRESS_CLOSE_UNCONFIRMED")`` otherwise.
+        """
         async with self._lock:
             window = self.window
             self.window = None
             expiry, self._expiry = self._expiry, None
             if expiry is not None and expiry is not asyncio.current_task():
                 expiry.cancel()
-            if window is None:
+            tunnels = list(self.live)
+            if window is None and not tunnels:
                 return 0
-            tunnels = list(window.tunnels)
             for tunnel in tunnels:
                 self._abort(tunnel)
-            for tunnel in tunnels:
-                if tunnel.task is not None and tunnel.task is not asyncio.current_task():
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await asyncio.wait_for(asyncio.shield(tunnel.task), timeout=5)
-            window.tunnels.clear()
+            unconfirmed = await self._settle(tunnels, self.close_timeout)
+            if window is not None:
+                window.tunnels.clear()
             self.closures.append(
-                {"ts": time.time(), "window": window.id, "purpose": window.purpose,
-                 "reason": reason, "terminated": len(tunnels)}
+                {"ts": time.time(), "window": window.id if window else None,
+                 "purpose": window.purpose if window else None, "reason": reason,
+                 "terminated": len(tunnels), "unconfirmed": len(unconfirmed)}
             )  # fmt: skip
+            if unconfirmed:
+                log.error(
+                    "egress close (%s): %d of %d tunnel(s) not confirmed closed: gateway stays "
+                    "fail closed", reason, len(unconfirmed), len(tunnels),
+                )  # fmt: skip
+                raise GatewayStateError("EGRESS_CLOSE_UNCONFIRMED")
             log.info(
                 "egress window %s closed (%s): %d tunnel(s) terminated",
-                window.id, reason, len(tunnels),
+                window.id if window else "-", reason, len(tunnels),
             )  # fmt: skip
             return len(tunnels)
 
+    async def _settle(self, tunnels: list[Tunnel], timeout: float) -> list[Tunnel]:
+        """Wait until each tunnel's task ended and its sockets closed; return the unconfirmed."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        unconfirmed: list[Tunnel] = []
+        for tunnel in tunnels:
+            if await self._settled(tunnel, max(deadline - loop.time(), 0.0)):
+                self.live.discard(tunnel)
+            else:
+                unconfirmed.append(tunnel)
+        return unconfirmed
+
     @staticmethod
-    def _abort(tunnel: Tunnel) -> None:
+    async def _settled(tunnel: Tunnel, timeout: float) -> bool:
+        task = tunnel.task
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            # asyncio.wait never raises the task's exception or cancellation into the caller.
+            await asyncio.wait({task}, timeout=timeout)
+            if not task.done():
+                return False
+        for writer in (tunnel.client, tunnel.upstream):
+            if writer is None:
+                continue
+            if not writer.transport.is_closing():
+                return False
+            try:
+                # Completes when the transport has closed its socket (connection_lost).
+                await asyncio.wait_for(writer.wait_closed(), timeout=max(timeout, 0.1))
+            except TimeoutError:
+                return False
+            except OSError:
+                pass  # the socket closed with an error: it is closed
+        return True
+
+    @staticmethod
+    def _abort_sockets(tunnel: Tunnel) -> None:
         for writer in (tunnel.client, tunnel.upstream):
             if writer is not None:
                 writer.transport.abort()
+
+    def _abort(self, tunnel: Tunnel) -> None:
+        self._abort_sockets(tunnel)
         if tunnel.task is not None and not tunnel.task.done():
             tunnel.task.cancel()
+
+    @staticmethod
+    async def _sockets_closed(tunnel: Tunnel) -> bool:
+        for writer in (tunnel.client, tunnel.upstream):
+            if writer is None:
+                continue
+            try:
+                await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
+            except TimeoutError:
+                return False
+            except OSError:
+                pass
+            except asyncio.CancelledError:
+                return False
+        return True
 
     # ------------------------------------------------------------------ server
     async def start(self, host: str = "0.0.0.0", port: int = 3128) -> None:  # noqa: S104 - core only
@@ -225,7 +308,10 @@ class EgressGateway:
         return int(self._server.sockets[0].getsockname()[1])
 
     async def stop(self) -> None:
-        await self.close_window(reason="shutdown")
+        try:
+            await self.close_window(reason="shutdown")
+        except GatewayStateError:
+            log.error("egress gateway stopped with unconfirmed tunnels")
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
@@ -321,11 +407,17 @@ class EgressGateway:
             return
         tunnel = Tunnel(window.id, host, writer)
         tunnel.task = asyncio.current_task()
+        # No await since the window and state checks above: admission is atomic.
         window.tunnels.add(tunnel)
+        self.live.add(tunnel)
         try:
             await self._open(peer, window, tunnel, reader, host, port)
         finally:
             window.tunnels.discard(tunnel)
+            self._abort_sockets(tunnel)
+            # The tunnel leaves `live` only after confirmation (close_window or the next open).
+            if await self._sockets_closed(tunnel):
+                self.live.discard(tunnel)
 
     @staticmethod
     def _authorized(header_lines: list[str], window: Window) -> bool:
@@ -366,7 +458,7 @@ class EgressGateway:
             await self._reply(writer, "502 Bad Gateway")
             return
         tunnel.upstream = up_writer
-        if self.window is not window:
+        if self.window is not window or self.state_blocks_egress():
             # The window closed while connecting: never hand out a tunnel from a closed window.
             up_writer.transport.abort()
             self._record(peer, host, port, "denied:window_closed")
@@ -431,6 +523,7 @@ class EgressGateway:
                 "expires_in": round(max(window.expires_at - self.monotonic(), 0), 1),
             },
             "open_tunnels": self.open_tunnels,
+            "quiescent": self.quiescent(),
             "decisions": [
                 {"ts": d.ts, "host": d.host, "port": d.port, "decision": d.decision,
                  "up": d.up, "down": d.down}

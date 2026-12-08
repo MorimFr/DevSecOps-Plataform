@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from engine import workspace as workspace_module
 from engine.inventory import build_inventory
 from engine.workspace import (
     WorkspaceCapacityExceededError,
     WorkspaceError,
     WorkspaceManager,
+    WorkspaceWipeError,
     validate_relative_path,
 )
 
@@ -145,3 +147,74 @@ def test_inventory_counts_regular_files_only(workspaces: WorkspaceManager) -> No
     assert inv.subjects == {"python": 1, "terraform": 1, "other": 1}
     assert inv.has_extension(frozenset({".tf"}))
     assert not inv.has_extension(frozenset({".go"}))
+
+
+# ---------------------------------------------------------------- confirmed wipe (3.4)
+
+
+def test_wipe_failure_is_reported_never_ignored(
+    workspaces: WorkspaceManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = workspaces.create(JOB)
+    ws.write_file("a/b.py", b"x")
+    monkeypatch.setattr(workspace_module.shutil, "rmtree", lambda *_a, **_k: None)
+    with pytest.raises(WorkspaceWipeError) as exc:
+        workspaces.wipe(JOB)
+    assert exc.value.code == "WORKSPACE_WIPE_FAILED"
+    assert exc.value.residual >= 3
+    assert workspaces.leftovers(keep=set()) == [ws.root]
+
+
+def test_wipe_errors_carry_no_file_names(
+    workspaces: WorkspaceManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = workspaces.create(JOB)
+    ws.write_file("secret-name-of-a-repository-file.py", b"x")
+    real = os.unlink
+
+    def refuse(path: str | os.PathLike[str], *args: object, **kwargs: object) -> None:
+        raise PermissionError(13, "denied", str(path))
+
+    monkeypatch.setattr(os, "unlink", refuse)
+    with pytest.raises(WorkspaceWipeError) as exc:
+        workspaces.wipe(JOB)
+    monkeypatch.setattr(os, "unlink", real)
+    assert "secret-name" not in str(exc.value)
+    assert workspaces.wipe(JOB)
+
+
+def test_untraversable_tree_is_removed(workspaces: WorkspaceManager) -> None:
+    ws = workspaces.create(JOB)
+    ws.write_file("d/e/f.py", b"x")
+    (ws.out / "tool").mkdir()
+    (ws.out / "tool" / "x").write_bytes(b"1")
+    os.chmod(ws.out / "tool" / "x", 0)
+    os.chmod(ws.out / "tool", 0)
+    os.chmod(ws.src / "d", 0)
+    assert workspaces.wipe(JOB)
+    assert not os.path.lexists(ws.root)
+
+
+def test_symlinked_workspace_is_unlinked_not_followed(
+    workspaces: WorkspaceManager, tmp_path: Path
+) -> None:
+    outside = tmp_path / "target"
+    outside.mkdir()
+    (outside / "precious").write_text("keep")
+    (workspaces.root / JOB).symlink_to(outside)
+    assert workspaces.exists(JOB)
+    assert workspaces.wipe(JOB)
+    assert not os.path.lexists(workspaces.root / JOB)
+    assert (outside / "precious").read_text() == "keep"
+    (workspaces.root / JOB).symlink_to(tmp_path / "dangling")
+    assert workspaces.wipe(JOB)
+
+
+def test_leftovers_keep_live_jobs_and_uploads(workspaces: WorkspaceManager) -> None:
+    live = workspaces.create(JOB)
+    stale = workspaces.create("d" * 32)
+    (workspaces.uploads_dir() / "u.bin").write_bytes(b"1")
+    (workspaces.root / "stray").write_bytes(b"1")
+    assert workspaces.leftovers(keep={JOB}) == sorted([stale.root, workspaces.root / "stray"])
+    assert workspaces.wipe_leftovers(keep={JOB}) == 2
+    assert live.root.is_dir() and (workspaces.root / ".uploads" / "u.bin").exists()

@@ -210,3 +210,20 @@ async def test_lifespan_sweeps_and_purges(
     await asyncio.wait_for(task, 5)
     assert "lifespan.shutdown.complete" in sent
     assert manager.health().active_job is None
+
+
+@pytest.mark.anyio
+async def test_unconfirmed_purge_answers_500(
+    app: Any, manager: JobManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from engine import workspace as workspace_module
+
+    manager.workspaces.create(JOB)
+    monkeypatch.setattr(workspace_module.shutil, "rmtree", lambda *_a, **_k: None)
+    async with client(app) as c:
+        resp = await c.post(f"/jobs/{JOB}/purge", headers=AUTH)
+        assert resp.status_code == 500
+        assert resp.json()["error"] == "WORKSPACE_WIPE_FAILED"
+        health = (await c.get("/health", headers=AUTH)).json()
+        assert health["residual_workspaces"] == 1
+        assert health["sandbox_abi"] >= 3

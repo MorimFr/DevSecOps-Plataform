@@ -61,7 +61,10 @@
         "output-flood",
         "memory-hog",
         "egress-attempt",
-        "secret-probe"
+        "secret-probe",
+        "isolation-probe",
+        "symlink-output",
+        "orphan-hang"
       ],
       "title": "FakeScenario",
       "type": "string"

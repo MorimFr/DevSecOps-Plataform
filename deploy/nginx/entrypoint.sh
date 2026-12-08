@@ -2,9 +2,12 @@
 # Frontend entrypoint: renders the per-start nginx includes into tmpfs, then runs nginx.
 # The official image's /docker-entrypoint.sh is not used (it writes into /etc/nginx).
 #
-#   /tmp/nginx/allowed_hosts.conf  Host allowlist from DSP_PUBLIC_PORT (ST-WEB-01)
-#   /tmp/nginx/listen.conf         listen only on the `public` network address (T-25, ST-NET-11)
-#   /tmp/nginx/sonar-csp.conf      CSP for /sonarqube/ scoped to the published origin (1.4)
+#   /tmp/nginx/vhosts.conf          Host (with port) -> virtual host, from DSP_PUBLIC_PORT
+#                                   (ST-WEB-01): platform = 127.0.0.1 / localhost,
+#                                   sonar = sonar.localhost (ADR-028 option C)
+#   /tmp/nginx/listen.conf          listen only on the `public` network address (T-25, ST-NET-11)
+#   /tmp/nginx/listen-default.conf  the same, for the catch-all server that refuses other Hosts
+#   /tmp/nginx/sonar-redirect.conf  platform /sonarqube/ -> the SonarQube origin
 #
 # Any doubt about the listen address stops the container (fail closed).
 set -eu
@@ -41,20 +44,18 @@ for dir in client_body proxy fastcgi uwsgi scgi; do
     mkdir -p "/tmp/nginx/$dir"
 done
 
-cat > /tmp/nginx/allowed_hosts.conf <<EOF
-map \$http_host \$dsp_host_ok {
-    default 0;
-    "127.0.0.1:${port}" 1;
-    "localhost:${port}" 1;
+cat > /tmp/nginx/vhosts.conf <<EOF
+map \$http_host \$dsp_vhost {
+    default "";
+    "127.0.0.1:${port}" platform;
+    "localhost:${port}" platform;
+    "sonar.localhost:${port}" sonar;
 }
 EOF
 
-printf 'listen %s:8080 default_server;\n' "$addrs" > /tmp/nginx/listen.conf
+printf 'listen %s:8080;\n' "$addrs" > /tmp/nginx/listen.conf
+printf 'listen %s:8080 default_server;\n' "$addrs" > /tmp/nginx/listen-default.conf
+printf 'return 302 http://sonar.localhost:%s/sonarqube/;\n' "$port" > /tmp/nginx/sonar-redirect.conf
 
-sonar="http://127.0.0.1:${port}/sonarqube/ http://localhost:${port}/sonarqube/"
-cat > /tmp/nginx/sonar-csp.conf <<EOF
-add_header Content-Security-Policy "connect-src ${sonar}; form-action ${sonar}; frame-ancestors 'none'; object-src 'none'; base-uri 'self'" always;
-EOF
-
-echo "listening on ${addrs}:8080 (public network); published origin port ${port}" >&2
+echo "listening on ${addrs}:8080 (public network); origins 127.0.0.1:${port} and sonar.localhost:${port}" >&2
 exec nginx -c /etc/nginx/nginx.conf -g 'daemon off;'

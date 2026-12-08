@@ -50,11 +50,16 @@ make up            # = bash deploy/scripts/up.sh
 The backend runs the SonarQube bootstrap itself: it replaces the default `admin` password, sets
 `sonar.forceAuthentication=false`, makes project visibility private by default, and verifies that anonymous users are
 read-only. It runs again at every SonarQube start and re-verifies every 5 minutes. Until the running instance is
-verified, `http://127.0.0.1:3000/sonarqube/` answers **503** ("not available yet"). This holds for a bare
+verified, `http://sonar.localhost:3000/sonarqube/` answers **503** ("not available yet"). It also answers 503 while a
+discarded analysis' SonarQube project still awaits confirmed deletion. This holds for a bare
 `docker compose up`, restarts and an interrupted bootstrap too (fail-closed gate, Phase 02), so the default
 password is never reachable through the published port.
 
-Open `http://127.0.0.1:3000`. SonarQube: `http://127.0.0.1:3000/sonarqube/` (anonymous, read-only).
+Open `http://127.0.0.1:3000`. SonarQube has its own origin on the same port (ADR-028):
+`http://sonar.localhost:3000/sonarqube/` (anonymous, read-only). Browsers resolve `*.localhost` to the loopback
+themselves (no hosts-file entry; validated in Edge and Firefox, H-29). Old links to
+`http://127.0.0.1:3000/sonarqube/` redirect there. Remotely, the same single SSH forward works
+(`ssh -L 3000:127.0.0.1:3000 …`, then open `http://sonar.localhost:3000/sonarqube/` locally).
 
 Without `make` (e.g. Git Bash on Windows): `bash deploy/scripts/up.sh`, and likewise for the other scripts.
 
@@ -77,9 +82,10 @@ The first start initialises the SonarQube database and indices and takes several
 | Start with the test overlay (synthetic analyses, 20 s retention) | `make up-test` — test/validation only |
 | Engine integration checks | `make test-int` (needs `make up-test`; restarts the dsp scanner and backend containers once each) |
 | Startup gate checks | `make test-gate` (separate disposable project `dspgate` on port 3101; removed at the end) |
+| Browser origin checks | `make test-browser` (H-27/H-29 in the installed Edge/Chrome and Firefox, headless, throw-away profiles) |
 
-Port: `DSP_PUBLIC_PORT` (default 3000) sets the published loopback port. The nginx Host allowlist, the SonarQube CSP,
-the backend's allowed origins and the OAuth redirect URIs (`http://127.0.0.1:<port>/api/providers/<p>/callback`)
+Port: `DSP_PUBLIC_PORT` (default 3000) sets the published loopback port. The nginx Host allowlist (platform and
+`sonar.localhost`), the SonarQube origin and redirect, the backend's allowed origins and the OAuth redirect URIs (`http://127.0.0.1:<port>/api/providers/<p>/callback`)
 all follow it. Register the matching redirect URIs at the providers (Phase 04).
 
 ## 5. Reset (destructive)
@@ -133,7 +139,11 @@ setting does not persist), plus the `.wslconfig` memory/swap notes above. No Doc
 | Symptom | Cause | Action |
 |---|---|---|
 | Preflight: port 3000 already published | Another container or process uses it | Stop it, or set `DSP_PUBLIC_PORT` (every origin-dependent setting follows it, see §4) |
-| `/sonarqube/` answers 503 | SonarQube starting, restarting, or the backend has not verified the bootstrap yet | Wait; `make logs SERVICE=backend` shows `sonarqube verified: gate open` or the verification failure |
+| `http://sonar.localhost:<port>/sonarqube/` answers 503 | SonarQube starting, restarting, the backend has not verified the bootstrap yet, or a discarded project awaits confirmed deletion | Wait; `/api/status` shows `sonarqube.state` and `cleanup.pending`; `make logs SERVICE=backend` shows the verification or cleanup failure |
+| `sonar.localhost` does not resolve in the browser | Browser or proxy policy that does not map `*.localhost` to the loopback (H-29) | Use a supported browser without a proxy for `*.localhost`; if none is possible, ADR-028 option B (port 3001) is the approved fallback |
+| Discard answers 202 `PENDING`/`FAILED` | SonarQube unavailable, or the scanner could not confirm the workspace wipe | Nothing to do: cleanups are retried in the background (the analysis answers 410 meanwhile); `FAILED` after 8 attempts is logged as an error and still retried |
+| New analysis refused with `WORKSPACE_RESIDUAL` (503) | A previous workspace could not be confirmed deleted | The scanner retries every maintenance pass; if it persists, `make logs SERVICE=scanner` and restart the scanner (its tmpfs is discarded) |
+| Scanner log: `Landlock ABI … below` / tools fail with exit 125 | Kernel without Landlock ABI ≥ 3 (ADR-029, H-30) | Use a kernel ≥ 6.12 (Docker Desktop's WSL2 kernel qualifies); tools never run unconfined |
 | Backend log: `sonarqube verification failed` repeatedly | The SonarQube admin password differs from `deploy/secrets/sonarqube_admin_password` (changed outside the platform) | Restore the password, or `make reset` (destroys SonarQube data) |
 | Frontend exits: `expected exactly one default route (the public network)` | The `public` network is missing or another non-internal network was attached to the frontend | Restore `deploy/compose.yaml` networks (ADR-025/027) |
 | Preflight: `vm.max_map_count` too low | Host/VM kernel setting | §6 (the platform never changes host settings) |

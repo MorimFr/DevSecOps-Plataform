@@ -8,6 +8,10 @@
   to scan; ``SCANNING`` is entered only when the gateway reports zero tunnels (ST-NET-10).
 * Everything lives in memory (ADR-002). Purge is idempotent and retried; the startup
   reconciliation wipes whatever a previous run left in the scanner (FR-RET-05).
+* Discard and expiry drop the results at once, then clean the SonarQube artefacts and the
+  scanner's copy. The analysis is reported as completely discarded only when both are
+  confirmed; until then it stays in ``discarded`` (410 ``ANALYSIS_DISCARDED`` with the cleanup
+  state, never its data) and the cleanup is retried (Phase 02 review, 3.1).
 """
 
 from __future__ import annotations
@@ -16,9 +20,9 @@ import asyncio
 import contextlib
 import logging
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, Protocol
 
 from app.analyses.classification import LIMITATION_NOTICE, classify
 from app.core.clock import Clock
@@ -49,6 +53,8 @@ from dsp_common.contracts import (
 log = logging.getLogger("dsp.backend.analyses")
 
 UPLOAD_TTL_SECONDS: Final = 900
+ENDED_JOB_PHASES: Final = frozenset({JobPhase.DONE, JobPhase.CANCELLED, JobPhase.FAILED})
+SCANNER_PURGE_FAILED_AFTER: Final = 8
 MAX_SSE_SUBSCRIBERS: Final = 8
 SSE_HEARTBEAT_SECONDS: Final = 15.0
 MAX_TIMELINE: Final = 64
@@ -89,10 +95,40 @@ class Analysis:
     # Scanner acquisition notes already copied to the timeline (kept across polls: the notes
     # list of a job only grows, and both the acquisition and the scan phase poll it).
     notes_seen: int = 0
+    # Set (synchronously) when acquisition ends: from then on the gateway refuses every CONNECT
+    # for this analysis, before and while the window is being closed (ADR-021 condition 4).
+    egress_sealed: bool = False
     task: asyncio.Task[None] | None = None
 
 
-SonarCleanup = Callable[[str], Awaitable[None]]
+class SonarCleaner(Protocol):
+    """The SonarQube side of discard/expiry (implemented by :class:`app.sonar.gate.SonarGate`)."""
+
+    async def cleanup_analysis(self, analysis_id: str) -> bool: ...
+
+    def is_pending(self, analysis_id: str) -> bool: ...
+
+    def has_failed(self, analysis_id: str) -> bool: ...
+
+    async def create_probe(self, analysis_id: str) -> None: ...
+
+
+@dataclass(slots=True)
+class Discarded:
+    reason: str
+    since: float
+    failure_logged: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class CleanupOutcome:
+    complete: bool
+    pending: tuple[str, ...] = ()
+    failed: bool = False
+
+    @property
+    def label(self) -> str:
+        return "COMPLETE" if self.complete else ("FAILED" if self.failed else "PENDING")
 
 
 class AnalysisManager:
@@ -102,18 +138,21 @@ class AnalysisManager:
         scanner: ScannerClient,
         gateway: EgressGateway | None,
         clock: Clock,
-        sonar_cleanup: SonarCleanup | None = None,
+        sonar: SonarCleaner | None = None,
     ) -> None:
         self.settings = settings
         self.scanner = scanner
         self.gateway = gateway
         self.clock = clock
-        self.sonar_cleanup = sonar_cleanup
+        self.sonar = sonar
         self.analyses: dict[str, Analysis] = {}
         self.adapters: list[AdapterInfo] = []
         self.ready = False
         self.uploads: dict[str, float] = {}
-        self.pending_scanner_purges: set[str] = set()
+        # Scanner purges not confirmed yet, with their attempt count.
+        self.pending_scanner_purges: dict[str, int] = {}
+        # Discarded/expired analyses whose cleanup is not confirmed yet (no data kept).
+        self.discarded: dict[str, Discarded] = {}
         self.subscribers = 0
         self._changed = asyncio.Condition()
         self._create_lock = asyncio.Lock()
@@ -124,13 +163,45 @@ class AnalysisManager:
 
     def blocks_egress(self) -> bool:
         """Gateway hook (ADR-021 condition 4)."""
-        return any(a.state in NO_EGRESS_STATES for a in self.analyses.values())
+        return any(
+            a.state in NO_EGRESS_STATES or (a.egress_sealed and a.state in ACTIVE_STATES)
+            for a in self.analyses.values()
+        )
+
+    def live_ids(self) -> set[str]:
+        """Analyses whose SonarQube artefacts must survive a sweep."""
+        return {a.id for a in self.analyses.values() if not a.purging}
 
     def get(self, analysis_id: str) -> Analysis:
         analysis = self.analyses.get(analysis_id)
         if analysis is None or analysis.purging:
+            if analysis_id in self.discarded:
+                outcome = self.cleanup_outcome(analysis_id)
+                raise ApiError(
+                    410, "ANALYSIS_DISCARDED",
+                    f"cleanup {outcome.label}: {','.join(outcome.pending) or '-'}",
+                )  # fmt: skip
             raise ApiError(404, "ANALYSIS_NOT_FOUND")
         return analysis
+
+    def cleanup_outcome(self, analysis_id: str) -> CleanupOutcome:
+        pending: list[str] = []
+        failed = False
+        if self.sonar is not None and self.sonar.is_pending(analysis_id):
+            pending.append("sonarqube")
+            failed = self.sonar.has_failed(analysis_id)
+        attempts = self.pending_scanner_purges.get(analysis_id)
+        if attempts is not None:
+            pending.append("scanner")
+            failed = failed or attempts >= SCANNER_PURGE_FAILED_AFTER
+        return CleanupOutcome(complete=not pending, pending=tuple(pending), failed=failed)
+
+    def cleanup_summary(self) -> dict[str, int]:
+        outcomes = [self.cleanup_outcome(i) for i in self.discarded]
+        return {
+            "pending": sum(1 for o in outcomes if not o.complete),
+            "failed": sum(1 for o in outcomes if o.failed),
+        }
 
     def view(self, a: Analysis) -> AnalysisView:
         left = None
@@ -242,6 +313,8 @@ class AnalysisManager:
                 raise ApiError(409, "ANALYSIS_ACTIVE")
             if req.source.kind == "synthetic" and not self.settings.test_mode:
                 raise ApiError(400, "SOURCE_NOT_AVAILABLE")
+            if req.sonar_probe and (not self.settings.test_mode or self.sonar is None):
+                raise ApiError(400, "TEST_MODE_ONLY")
             if req.egress_probe_host is not None:
                 if not self.settings.test_mode or self.gateway is None:
                     raise ApiError(400, "TEST_MODE_ONLY")
@@ -306,7 +379,9 @@ class AnalysisManager:
             status = await self._poll(
                 a, {JobPhase.ACQUIRED, JobPhase.FAILED, JobPhase.CANCELLED}, 900
             )
-            # RR-1 / ST-NET-10: the window closes, with every tunnel terminated, before any tool.
+            # RR-1 / ST-NET-10: no new tunnel from here on, then the window closes with every
+            # tunnel confirmed terminated (sockets closed, tasks ended) before any tool runs.
+            a.egress_sealed = True
             await self._close_egress(a, "acquisition finished")
             if status.phase is JobPhase.FAILED:
                 acquisition_failed = True
@@ -316,9 +391,12 @@ class AnalysisManager:
             if status.phase is JobPhase.CANCELLED or a.cancel_requested:
                 self._merge_tools(a, status.tools)
                 return
-            if self.gateway is not None and (self.gateway.window or self.gateway.open_tunnels):
+            if self.gateway is not None and not self.gateway.quiescent():
+                # Fail closed: a window or an unconfirmed tunnel remains (it never happens when
+                # close_window returned normally; checked again right before SCANNING).
                 acquisition_failed = True
                 a.error_code = "EGRESS_NOT_CLOSED"
+                log.error("analysis %s: egress not quiescent before SCANNING", a.id)
                 return
             await self._set_state(a, AnalysisState.SCANNING)
             await self.scanner.scan(a.id)
@@ -334,6 +412,7 @@ class AnalysisManager:
             self._merge_tools(a, results.tools)
             a.findings = list(results.findings)
             a.truncated = results.truncated
+            await self._sonar_probe(a)
         except asyncio.CancelledError:
             raise
         except ScannerRestartedError:
@@ -355,6 +434,16 @@ class AnalysisManager:
         finally:
             await self._finish(a, acquisition_failed, finalize_failed)
 
+    async def _sonar_probe(self, a: Analysis) -> None:
+        """Test mode only: create the artefacts Phase 03 will create, to test their cleanup."""
+        if not (a.request.sonar_probe and self.settings.test_mode and self.sonar is not None):
+            return
+        try:
+            await self.sonar.create_probe(a.id)
+            self._timeline(a, "sonarqube probe project created")
+        except Exception as exc:  # noqa: BLE001 - reported in the timeline, never fatal
+            self._timeline(a, f"sonarqube probe project failed ({type(exc).__name__})")
+
     async def _open_egress(self, a: Analysis) -> EgressGrant | None:
         host = a.request.egress_probe_host
         if host is None or self.gateway is None:
@@ -366,7 +455,11 @@ class AnalysisManager:
         )
 
     async def _close_egress(self, a: Analysis, reason: str) -> None:
-        if self.gateway is None or self.gateway.window is None:
+        """Close the window (if any) and confirm every tunnel closed, even without a window.
+
+        Raises ``GatewayStateError("EGRESS_CLOSE_UNCONFIRMED")`` when the gateway cannot confirm.
+        """
+        if self.gateway is None or self.gateway.quiescent():
             return
         terminated = await self.gateway.close_window(reason)
         self._timeline(
@@ -391,6 +484,8 @@ class AnalysisManager:
             if self._merge_tools(a, status.tools):
                 await self._notify(a)
             if status.phase in phases:
+                if status.phase in ENDED_JOB_PHASES and not status.workspace_wiped:
+                    self._timeline(a, "scanner workspace wipe NOT confirmed (purge retried)")
                 return status
             if self.clock.monotonic() > deadline:
                 await self._cancel_in_scanner(a)
@@ -410,8 +505,15 @@ class AnalysisManager:
             await self.scanner.cancel(a.id)
 
     async def _finish(self, a: Analysis, acquisition_failed: bool, finalize_failed: bool) -> None:
-        with contextlib.suppress(Exception):
+        a.egress_sealed = True
+        try:
             await self._close_egress(a, "analysis ended")
+        except GatewayStateError as exc:
+            # Never silent: the analysis cannot be trusted and the gateway stays fail closed.
+            log.error("analysis %s: %s at the end of the analysis", a.id, exc.code)
+            a.error_code = a.error_code or exc.code
+            acquisition_failed = acquisition_failed or a.state is AnalysisState.ACQUIRING
+            finalize_failed = finalize_failed or not acquisition_failed
         cancelled = a.cancel_requested
         for tool in a.tools:
             if tool.status in (ToolStatus.PENDING, ToolStatus.RUNNING):
@@ -434,12 +536,21 @@ class AnalysisManager:
         # The normalized results now live in the backend: free the scanner's copy at once.
         await self._purge_scanner(a.id)
 
-    async def _purge_scanner(self, job_id: str) -> None:
+    async def _purge_scanner(self, job_id: str) -> bool:
+        """Ask the scanner to drop the job; 204 means its workspace is confirmed wiped."""
         try:
             await self.scanner.purge(job_id)
-            self.pending_scanner_purges.discard(job_id)
-        except (ScannerError, InternalHttpError):
-            self.pending_scanner_purges.add(job_id)
+        except (ScannerError, InternalHttpError) as exc:
+            attempts = self.pending_scanner_purges.get(job_id, 0) + 1
+            self.pending_scanner_purges[job_id] = attempts
+            code = exc.code if isinstance(exc, ScannerError) else "SCANNER_UNAVAILABLE"
+            if attempts == SCANNER_PURGE_FAILED_AFTER:
+                log.error("scanner purge of %s FAILED %d times (%s)", job_id, attempts, code)
+            else:
+                log.warning("scanner purge of %s not confirmed (%s); retried", job_id, code)
+            return False
+        self.pending_scanner_purges.pop(job_id, None)
+        return True
 
     # ------------------------------------------------------------------ user actions
     async def cancel(self, analysis_id: str) -> Analysis:
@@ -447,37 +558,68 @@ class AnalysisManager:
         if a.state in TERMINAL_STATES or a.cancel_requested:
             return a
         a.cancel_requested = True
+        a.egress_sealed = True
         self._timeline(a, "cancel requested")
-        await self._close_egress(a, "cancelled")
+        try:
+            await self._close_egress(a, "cancelled")
+        except GatewayStateError as exc:
+            log.error("analysis %s: %s while cancelling", a.id, exc.code)
+            a.error_code = a.error_code or exc.code
         await self._cancel_in_scanner(a)
         await self._notify(a)
         return a
 
-    async def discard(self, analysis_id: str) -> None:
+    async def discard(self, analysis_id: str) -> CleanupOutcome:
         a = self.get(analysis_id)
         if a.state not in TERMINAL_STATES:
             raise ApiError(409, "ANALYSIS_ACTIVE", "cancel the analysis before discarding it")
-        await self.purge(a.id, "discarded")
+        outcome = await self.purge(a.id, "discarded")
+        assert outcome is not None
+        return outcome
 
-    async def purge(self, analysis_id: str, reason: str) -> bool:
-        """Idempotent ordered purge (ARCHITECTURE section 5.5)."""
+    async def purge(self, analysis_id: str, reason: str) -> CleanupOutcome | None:
+        """Ordered purge (ARCHITECTURE section 5.5): data first, then confirmed cleanup.
+
+        Returns ``None`` if the analysis is unknown (idempotent), otherwise whether the
+        SonarQube artefacts and the scanner copy are confirmed removed.
+        """
         a = self.analyses.get(analysis_id)
         if a is None:
-            return False
+            return None
         a.purging = True
-        await self._notify(a)
-        if self.sonar_cleanup is not None:
-            try:
-                await self.sonar_cleanup(a.id)
-            except Exception:  # noqa: BLE001 - retried by the SonarQube sweep
-                log.warning("sonarqube cleanup failed for %s; left to the sweep", a.id)
-        await self._purge_scanner(a.id)
+        # Results leave memory first: nothing of the analysis is served from now on.
         a.findings = []
+        self.discarded[a.id] = Discarded(reason=reason, since=self.clock.now())
         del self.analyses[a.id]
         async with self._changed:
             self._changed.notify_all()
-        log.info("analysis %s purged (%s)", a.id, reason)
-        return True
+        if self.sonar is not None:
+            try:
+                await self.sonar.cleanup_analysis(a.id)
+            except Exception:  # registered in the gate before the attempt, retried there
+                log.exception("sonarqube cleanup of %s raised; retried by the gate", a.id)
+        await self._purge_scanner(a.id)
+        return self._settle_discard(a.id)
+
+    def _settle_discard(self, analysis_id: str) -> CleanupOutcome:
+        outcome = self.cleanup_outcome(analysis_id)
+        record = self.discarded.get(analysis_id)
+        if outcome.complete:
+            if record is not None:
+                del self.discarded[analysis_id]
+                log.info("analysis %s purged (%s): cleanup confirmed", analysis_id, record.reason)
+        elif record is not None and outcome.failed and not record.failure_logged:
+            record.failure_logged = True
+            log.error(
+                "analysis %s (%s): cleanup FAILED for %s; retried in the background",
+                analysis_id, record.reason, ",".join(outcome.pending),
+            )  # fmt: skip
+        elif record is not None:
+            log.warning(
+                "analysis %s (%s): cleanup pending for %s",
+                analysis_id, record.reason, ",".join(outcome.pending),
+            )  # fmt: skip
+        return outcome
 
     # ------------------------------------------------------------------ background
     async def expire_due(self) -> list[str]:
@@ -492,6 +634,8 @@ class AnalysisManager:
             await self.purge(analysis_id, "expired")
         for job_id in list(self.pending_scanner_purges):
             await self._purge_scanner(job_id)
+        for analysis_id in list(self.discarded):
+            self._settle_discard(analysis_id)
         self.expire_uploads()
         return due
 

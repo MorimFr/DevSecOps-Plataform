@@ -75,9 +75,10 @@ Compose service name), never request headers:
 - Python cannot guarantee memory scrubbing. Tokens are dereferenced on logout (RR-4).
 - SonarQube's default admin password is replaced during bootstrap before the UI becomes reachable.
   *Implemented (Phase 02, correction 1.1):* the backend runs the bootstrap itself and re-verifies it on every
-  SonarQube (re)start, instance change and every 5 minutes; nginx serves `/sonarqube/` only through an
-  `auth_request` to the backend's gate, which is closed (503 page) while SonarQube is unavailable, unverified, failed
-  verification or its status poll is stale. A direct `docker compose up`, restarts and an interrupted bootstrap are
+  SonarQube (re)start, instance change and every 5 minutes; nginx serves SonarQube (on its own origin
+  `sonar.localhost:<port>`, ADR-028) only through an `auth_request` to the backend's gate, which is closed (503 page)
+  while SonarQube is unavailable, unverified, failed verification, its status poll is stale, or a discarded project
+  still awaits deletion (*Phase 02 final review, 3.1*). A direct `docker compose up`, restarts and an interrupted bootstrap are
   covered (ST-SQ-06). The proxy also strips `Authorization`, so no password is usable through the published port.
 - The worker secret never enters the scanner (*implemented, Phase 02, correction 1.2*): verifier only, no
   environment copy, worker non-dumpable, tools get an allowlisted environment (ST-SEC-05, ST-NET-12).
@@ -88,7 +89,7 @@ Compose service name), never request headers:
 **Upload (backend):**
 - Multipart route per ADR-024. nginx `client_max_body_size 1m` for every route except `POST /api/uploads`, which
   gets `201m`: the 200 MiB file plus the multipart envelope. The exact 200 MiB file cap is enforced on the stream by
-  the backend and again by the scanner. *(Implemented, Phase 02.)*
+  the backend and again by the scanner. *(Implemented, Phase 02; approved by the owner, 2026-12-07.)*
 - The backend parses the stream (exactly one part, field `file`, client file name ignored) and forwards the file
   bytes in chunks to the scanner worker (`PUT /uploads/{upload_id}`, into the scanner tmpfs), counting them and
   aborting above 200 MiB. Nothing is stored in the backend. The `upload_id` is single use and expires after 15 min.
@@ -135,6 +136,24 @@ Compose service name), never request headers:
     15 min.
   - Global: 60 min.
 - `cwd` outside the repository (ADR-018). The source tree is read-only for the tools.
+- **Same-UID isolation (ADR-029, *implemented, Phase 02 final review*):** process groups, file modes and
+  `PR_SET_DUMPABLE` are not treated as isolation between processes of the same UID. Each tool runs under a Landlock
+  ruleset applied by a standard-library launcher between `fork` and `exec`:
+  - filesystem allow-list: system paths read/execute, the snapshot and engine code read-only, the tool's own
+    `out`/`work`/`home`/`tmp` read-write, `/dev/null|zero|random|urandom`; nothing else (other tools, other jobs,
+    uploads, `/run/secrets`, `/tmp`). No hard link or move out of the snapshot, no FIFO/socket/device creation;
+  - TCP `connect`/`bind` denied except the adapter's declared ports (ABI ≥ 4): the worker API is unreachable;
+  - signals and abstract UNIX sockets scoped to the tool's own domain (ABI ≥ 6); ptrace toward the worker denied;
+  - fail closed: below ABI 3 or on any refused rule the tool never runs (exit 125).
+  Not covered by Landlock: `chmod`/`utimes`/xattrs on readable files — the worker restores the snapshot's
+  permission bits after each tool and fails that tool (output discarded) on any change; UDP — no route out.
+  Tool output files are opened with `O_NOFOLLOW | O_NONBLOCK` and must be regular files. Orphans are killed after
+  every tool, timeout and cancel.
+- **Workspace deletion is confirmed** (*Phase 02 final review, 3.4*): `remove_tree` retries (3 attempts), unlinks
+  symlinks without following them, and confirms with `lexists`; a failure raises `WORKSPACE_WIPE_FAILED` (counts and
+  exception type names only, never paths). While a residual workspace exists the worker refuses new jobs
+  (`503 WORKSPACE_RESIDUAL`), reports it in health and retries in its maintenance loop; the backend never reports a
+  discard as complete before the scanner confirms.
 - **No execution of repository code**: no builds, package installs, lifecycle scripts, hooks, Helm/Kustomize
   rendering, CDK synthesis or Terraform module downloads.
 
@@ -162,7 +181,10 @@ Compose service name), never request headers:
 
 ## 6. Web application security
 
-- **Host allowlist:** `127.0.0.1:3000`, `localhost:3000` (nginx and FastAPI). This defends against DNS rebinding.
+- **Host allowlist:** `127.0.0.1:<port>`, `localhost:<port>` for the platform and `sonar.localhost:<port>` for the
+  SonarQube virtual host only (nginx); the backend accepts only the platform values. Any other value, a missing or
+  different port, or an absolute-form request line that disagrees with `Host` is refused (400). This defends against
+  DNS rebinding.
 - **CSRF and request types:** ADR-024 (JSON writes, the upload exception, the OAuth callback treatment, side-effect-free
   GETs). No CORS.
 - **XSS:** React text rendering only. `dangerouslySetInnerHTML` is lint-forbidden.
@@ -172,12 +194,17 @@ Compose service name), never request headers:
   `Cross-Origin-Opener-Policy: same-origin`. API responses also send `Content-Security-Policy: default-src 'none';
   frame-ancestors 'none'; sandbox`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin`
   *(implemented, Phase 02)*.
-- **SonarQube under the same origin** *(implemented mitigations, Phase 02; ADR-028 proposes a separate origin)*:
-  `/sonarqube/` is GET/HEAD only. Login, account, admin, user-token, user and permission paths are not served.
-  `Authorization` and `Cookie` are stripped and `Set-Cookie` is hidden. An extra CSP limits `connect-src` and
-  `form-action` to `/sonarqube/` on the published origin, plus `frame-ancestors 'none'`. COOP is
-  `same-origin-allow-popups`, so a SPA window opened from SonarQube is isolated by its own `same-origin` COOP (H-27).
-  Residual risk: T-27.
+- **SonarQube on its own origin** *(ADR-028 option C, approved and implemented)*: `http://sonar.localhost:<port>/sonarqube/`,
+  same published port, separate host, so cookies, `localStorage` and same-origin requests are not shared with the
+  platform. The platform origin answers `/sonarqube*` with a fixed 302 to that origin; the SonarQube origin serves
+  only `/sonarqube/*` (everything else, including `/api/*`, is 404). On the SonarQube origin: GET/HEAD only; login,
+  account, admin, user-token, user and permission paths (v1 and `api/v2/users-management`, `api/v2/authorizations`)
+  are not served, except `api/users/current` (anonymous answer `isLoggedIn: false`; the UI cannot start without it); `Authorization`, `Cookie` and
+  `X-DSP-Request` are stripped; `Set-Cookie`, SonarQube's COOP and any `Access-Control-Allow-*` are hidden;
+  `Content-Security-Policy: connect-src 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none';
+  base-uri 'self'` (with SonarQube's own CSP), `Cross-Origin-Opener-Policy: same-origin`,
+  `Cross-Origin-Resource-Policy: same-origin`, `Referrer-Policy: no-referrer`. Browser behaviour: H-27/H-29,
+  ST-WEB-10.
 - **Caching:** `Cache-Control: no-store` on API responses and exports.
 - **Rate limits:** in-memory, on auth initiation, analysis creation and uploads.
 - **Errors:** generic messages to the client; details only in redacted logs.
@@ -225,7 +252,7 @@ Compose service name), never request headers:
 | Source snapshot, intake ZIP, raw tool output | Scanner **tmpfs** | Discard, expiry, cancel, failure (immediate), startup sweep | **Yes**, once the tmpfs pages are freed. Exceptions: pages swapped before deletion (prevented by `memswap_limit`, H-03); host hibernation or crash dumps (RR-7). |
 | Normalized results, sessions, tokens | Backend memory | Discard, expiry, logout, restart | Memory freed but not scrubbed (RR-4). No swap (`memswap_limit`). |
 | Exports | Streamed, never stored | n/a | Copies downloaded by the user are the user's responsibility. |
-| SonarQube project data (issues, measures, **source files**) | PostgreSQL + Elasticsearch on **named volumes** (P-02) | Project deletion via Web API at purge and by the sweep (**logical**) | **Not guaranteed (RR-3).** PostgreSQL MVCC keeps dead tuples until (auto)VACUUM. Freed pages and **WAL segments** retain data until overwritten. **Elasticsearch** marks documents deleted until segment merges. Beyond that, filesystem/SSD remanence. On Docker Desktop the volumes live inside the WSL2 virtual disk (VHDX) on the Windows drive. |
+| SonarQube project data (issues, measures, **source files**) | PostgreSQL + Elasticsearch on **named volumes** (P-02) | Project and token deletion via Web API at purge, **confirmed by a search**; retried with backoff while SonarQube is unavailable (in-memory registry, gate closed meanwhile, discard reported as `PENDING`/`FAILED`), and by the reconciliation sweep at every (re)verification, which never touches live or retained analyses (**logical**) | **Not guaranteed (RR-3).** PostgreSQL MVCC keeps dead tuples until (auto)VACUUM. Freed pages and **WAL segments** retain data until overwritten. **Elasticsearch** marks documents deleted until segment merges. Beyond that, filesystem/SSD remanence. On Docker Desktop the volumes live inside the WSL2 virtual disk (VHDX) on the Windows drive. |
 | SonarQube temp directory (Compute Engine work files, incl. the extracted analysis report with **source files**; exploded plugins) | `sonarqube_data/temp` (named volume, Phase 01: tmpfs was too small, see the Phase 01 report) | Managed by SonarQube. When CE work files are removed (per task, at start) is **not yet verified**: Phase 03 test with the first analyses. `make reset` removes it | **Not guaranteed (RR-3)**, same class as the row above. |
 | SonarQube configuration (admin password hash, settings, permissions) | Named volumes | Persistent by design | Not user data. |
 | Container logs | Docker logging driver storage on host/VM disk | Rotation | Rotated files are deleted, not erased. Our logs contain no code or secrets by design. SonarQube logs may contain file paths. |

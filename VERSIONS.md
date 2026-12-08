@@ -55,7 +55,7 @@ emitted, and the backend has no exporter configured (no telemetry, CLAUDE.md).
 
 Development set (`requirements-dev.lock`): pytest 9.2.0, httpx 0.29.0, ruff 0.17.6, mypy 2.4.1, **coverage 7.18.0**
 (added in Phase 02 to enforce the coverage floors of TESTING-STRATEGY §3; dev/test stage only, never in a runtime
-image; pinned with hashes) and their dependencies.
+image; pinned with hashes; approved by the owner in the Phase 02 final review, 2026-12-07) and their dependencies.
 
 ## Frontend dependencies (npm, `frontend/package-lock.json`, `npm ci --ignore-scripts`)
 

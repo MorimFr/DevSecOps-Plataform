@@ -6,6 +6,7 @@
 #   ST-NET-11  scanner and SonarQube cannot use the browser API, whatever headers they forge
 #   worker     worker API: backend identity + bearer verifier; no secret in the scanner (1.2)
 #   H-01       SonarQube under /sonarqube behind nginx; read-only proxy hardening (1.4)
+#   ADR-028    SonarQube on its own origin sonar.localhost:<port>; vhost separation, no CORS
 #   ST-WEB-01/08 (partial) Host allowlist, headers and body limits at nginx
 # A positive control (backend egress) proves that a refused connection is isolation, not a host
 # without internet. Exit 1 if any assertion fails.
@@ -213,14 +214,20 @@ cmdline_leak="$(docker exec "$SCAN" sh -c 'cat /proc/1/cmdline | tr "\0" " "' 2>
 pass_if "worker command line carries no secret" ok "$(grep_secret <<<"$cmdline_leak")"
 pass_if "backend container metadata carries no secret" ok "$(docker inspect "$BACK" | grep_secret)"
 
-# --- H-01, ST-WEB-01/08 via the published entry point ------------------------------------------
-info "H-01: SonarQube under /sonarqube behind nginx"
-pass_if "GET /sonarqube/api/system/status = UP" ok \
-    "$(curl -s --max-time 10 "$BASE/sonarqube/api/system/status" | grep -q '"status":"UP"' && echo ok || echo fail)"
-redir="$(curl -s -o "$DSP_NULL" -w '%{http_code} %{redirect_url}' --max-time 10 "$BASE/sonarqube")"
-pass_if "GET /sonarqube redirects to /sonarqube/ ($redir)" ok "$([[ "$redir" == 301\ */sonarqube/ ]] && echo ok || echo fail)"
-html="$(curl -s --max-time 10 "$BASE/sonarqube/")"
-pass_if "GET /sonarqube/ returns the SonarQube web app" ok "$([[ -n "$html" ]] && grep -qi 'sonarqube' <<<"$html" && echo ok || echo fail)"
+# --- H-01, ADR-028 option C: SonarQube on its own origin (sonar.localhost:<port>) ---------------
+# curl is pointed at the loopback for sonar.localhost explicitly (browsers do it themselves:
+# RFC 6761 section 6.3; H-29 is checked in real browsers by browser-check).
+SBASE="http://sonar.localhost:${DSP_PUBLIC_PORT}"
+SRES=(--resolve "sonar.localhost:${DSP_PUBLIC_PORT}:127.0.0.1")
+info "H-01 / ADR-028: SonarQube under /sonarqube on the sonar.localhost origin"
+pass_if "GET $SBASE/sonarqube/api/system/status = UP" ok \
+    "$(curl -s --max-time 10 "${SRES[@]}" "$SBASE/sonarqube/api/system/status" | grep -q '"status":"UP"' && echo ok || echo fail)"
+redir="$(curl -s -o "$DSP_NULL" -w '%{http_code} %{redirect_url}' --max-time 10 "${SRES[@]}" "$SBASE/")"
+pass_if "sonar origin / -> 302 /sonarqube/ ($redir)" ok "$([[ "$redir" == 302\ */sonarqube/ ]] && echo ok || echo fail)"
+redir="$(curl -s -o "$DSP_NULL" -w '%{http_code} %{redirect_url}' --max-time 10 "${SRES[@]}" "$SBASE/sonarqube")"
+pass_if "sonar origin /sonarqube -> 301 /sonarqube/ ($redir)" ok "$([[ "$redir" == 301\ */sonarqube/ ]] && echo ok || echo fail)"
+html="$(curl -s --max-time 10 "${SRES[@]}" "$SBASE/sonarqube/")"
+pass_if "sonar origin /sonarqube/ returns the SonarQube web app" ok "$([[ -n "$html" ]] && grep -qi 'sonarqube' <<<"$html" && echo ok || echo fail)"
 assets="$(grep -oE '(src|href)="[^"]+\.(js|css)"' <<<"$html" | sed -E 's/^(src|href)="//; s/"$//' | sort -u)"
 bad_assets="$(grep -vE '^/sonarqube/' <<<"$assets" | sed '/^$/d' || true)"
 pass_if "all SonarQube page assets are under /sonarqube/ ($(wc -l <<<"$assets" | tr -d ' ') assets)" ok \
@@ -228,29 +235,65 @@ pass_if "all SonarQube page assets are under /sonarqube/ ($(wc -l <<<"$assets" |
 asset_fail=0
 while read -r a; do
     [[ -z "$a" ]] && continue
-    [[ "$(http_code "$BASE$a")" == "200" ]] || asset_fail=$((asset_fail + 1))
+    [[ "$(http_code "$SBASE$a" "${SRES[@]}")" == "200" ]] || asset_fail=$((asset_fail + 1))
 done <<<"$assets"
 pass_if "every referenced SonarQube asset loads (HTTP 200)" ok "$([[ $asset_fail -eq 0 ]] && echo ok || echo fail)"
-anon="$(http_code "$BASE/sonarqube/api/system/info")"
+anon="$(http_code "$SBASE/sonarqube/api/system/info" "${SRES[@]}")"
 pass_if "anonymous /sonarqube/api/system/info refused ($anon)" ok "$([[ "$anon" == 401 || "$anon" == 403 ]] && echo ok || echo fail)"
 
+info "ADR-028: the two virtual hosts do not serve each other's content"
+for p in /sonarqube /sonarqube/ /sonarqube/api/system/status /sonarqube/dashboard?id=x; do
+    out="$(curl -s -o "$DSP_NULL" -w '%{http_code} %{redirect_url}' --max-time 10 "$BASE$p")"
+    pass_if "platform $p -> 302 $SBASE/sonarqube/ ($out)" ok \
+        "$([[ "$out" == "302 $SBASE/sonarqube/" ]] && echo ok || echo fail)"
+done
+for p in /api/health /api/config /api/status /api/analyses /index.html /assets/x.js /_dsp/sonar-gate /internal/sonar-gate; do
+    code="$(http_code "$SBASE$p" "${SRES[@]}")"
+    pass_if "sonar origin $p not served ($code)" ok "$([[ "$code" == 404 ]] && echo ok || echo fail)"
+done
+code="$(http_code "$SBASE/api/analyses" "${SRES[@]}" -X POST -H 'Content-Type: application/json' \
+    -H "Origin: $SBASE" -H 'X-DSP-Request: 1' --data '{}')"
+pass_if "sonar origin POST /api/analyses never reaches the backend ($code)" ok "$([[ "$code" == 404 ]] && echo ok || echo fail)"
+code="$(http_code "$BASE/api/config" -H "Host: sonar.localhost:${DSP_PUBLIC_PORT}")"
+pass_if "Host sonar.localhost on /api/config -> 404 (sonar vhost, no API)" ok "$([[ "$code" == 404 ]] && echo ok || echo fail)"
+code="$(http_code "$BASE/api/analyses" -X POST -H 'Content-Type: application/json' -H "Origin: $SBASE" \
+    -H 'X-DSP-Request: 1' -H 'Sec-Fetch-Site: same-site' --data '{}')"
+pass_if "platform JSON write with Origin $SBASE refused ($code)" ok "$([[ "$code" == 403 ]] && echo ok || echo fail)"
+code="$(http_code "$SBASE/sonarqube/" "${SRES[@]}" -H "Host: sonar.localhost")"
+pass_if "Host sonar.localhost without the port -> 400 ($code)" ok "$([[ "$code" == 400 ]] && echo ok || echo fail)"
+code="$(http_code "$SBASE/sonarqube/" "${SRES[@]}" -H "Host: sonar.localhost:1")"
+pass_if "Host sonar.localhost with another port -> 400 ($code)" ok "$([[ "$code" == 400 ]] && echo ok || echo fail)"
+code="$(http_code "$BASE/" --request-target "$SBASE/sonarqube/api/system/status")"
+pass_if "absolute-form sonar target with platform Host -> 400 ($code)" ok "$([[ "$code" == 400 ]] && echo ok || echo fail)"
+code="$(http_code "$SBASE/" "${SRES[@]}" --request-target "$BASE/api/health")"
+pass_if "absolute-form platform target with sonar Host -> 400 ($code)" ok "$([[ "$code" == 400 ]] && echo ok || echo fail)"
+
 info "SonarQube proxy hardening (correction 1.4: anonymous, read-only, no credentials)"
-for p in sessions/new api/authentication/login oauth2/callback/github account admin/users api/user_tokens/search; do
-    code="$(http_code "$BASE/sonarqube/$p")"
+for p in sessions/new api/authentication/login oauth2/callback/github account admin/users api/user_tokens/search api/users/search api/users/current/x api/permissions/groups api/v2/users-management/users api/v2/authorizations/groups; do
+    code="$(http_code "$SBASE/sonarqube/$p" "${SRES[@]}")"
     pass_if "/sonarqube/$p not served ($code)" ok "$([[ "$code" == 404 ]] && echo ok || echo fail)"
 done
-code="$(http_code "$BASE/sonarqube/api/projects/create" -X POST -d 'name=x&project=x')"
+cur="$(curl -s --max-time 10 "${SRES[@]}" "$SBASE/sonarqube/api/users/current")"
+pass_if "/sonarqube/api/users/current served anonymously (the UI needs it)" ok     "$(grep -q '"isLoggedIn":false' <<<"$cur" && echo ok || echo fail)"
+code="$(http_code "$SBASE/sonarqube/api/projects/create" "${SRES[@]}" -X POST -d 'name=x&project=x')"
 pass_if "POST through /sonarqube/ -> 405 ($code)" ok "$([[ "$code" == 405 ]] && echo ok || echo fail)"
 admin_pw="$(cat "$DSP_SECRETS/sonarqube_admin_password")"
-code="$(http_code "$BASE/sonarqube/api/system/info" -u "admin:$admin_pw")"
+code="$(http_code "$SBASE/sonarqube/api/system/info" "${SRES[@]}" -u "admin:$admin_pw")"
 pass_if "Authorization header stripped (admin credentials via the proxy -> refused, $code)" ok \
     "$([[ "$code" == 401 || "$code" == 403 ]] && echo ok || echo fail)"
-sq_hdrs="$(curl -s -D - -o "$DSP_NULL" --max-time 10 "$BASE/sonarqube/" | tr -d '\r')"
-pass_if "no Set-Cookie from /sonarqube/" ok "$(grep -qi '^set-cookie' <<<"$sq_hdrs" && echo fail || echo ok)"
-pass_if "/sonarqube/ CSP connect-src scoped to /sonarqube/ on port ${DSP_PUBLIC_PORT}" ok \
-    "$(grep -qi "^content-security-policy: connect-src http://127.0.0.1:${DSP_PUBLIC_PORT}/sonarqube/ " <<<"$sq_hdrs" && echo ok || echo fail)"
-pass_if "/sonarqube/ COOP same-origin-allow-popups" ok \
-    "$(grep -qi '^cross-origin-opener-policy: same-origin-allow-popups' <<<"$sq_hdrs" && echo ok || echo fail)"
+sq_hdrs="$(curl -s -D - -o "$DSP_NULL" --max-time 10 "${SRES[@]}" -H "Origin: $BASE" "$SBASE/sonarqube/" | tr -d '\r')"
+sq_api_hdrs="$(curl -s -D - -o "$DSP_NULL" --max-time 10 "${SRES[@]}" -H "Origin: $BASE" "$SBASE/sonarqube/api/system/status" | tr -d '\r')"
+pass_if "no Set-Cookie from the sonar origin" ok "$(grep -qi '^set-cookie' <<<"$sq_hdrs$sq_api_hdrs" && echo fail || echo ok)"
+pass_if "no Access-Control-Allow-* from the sonar origin (Origin: $BASE)" ok \
+    "$(grep -qi '^access-control-allow' <<<"$sq_hdrs$sq_api_hdrs" && echo fail || echo ok)"
+pass_if "sonar CSP: connect-src 'self', frame-ancestors 'none'" ok \
+    "$(grep -qi "^content-security-policy: connect-src 'self'; form-action 'self'; frame-ancestors 'none'" <<<"$sq_hdrs" && echo ok || echo fail)"
+pass_if "sonar COOP same-origin" ok "$(grep -qi '^cross-origin-opener-policy: same-origin$' <<<"$sq_hdrs" && echo ok || echo fail)"
+pass_if "sonar CORP same-origin" ok "$(grep -qi '^cross-origin-resource-policy: same-origin$' <<<"$sq_hdrs" && echo ok || echo fail)"
+pass_if "sonar Referrer-Policy no-referrer" ok "$(grep -qi '^referrer-policy: no-referrer' <<<"$sq_hdrs" && echo ok || echo fail)"
+cfg="$(curl -s --max-time 10 "$BASE/api/config")"
+pass_if "/api/config links the SonarQube origin ($SBASE/sonarqube/)" ok \
+    "$(grep -q "\"sonarqube_url\":\"$SBASE/sonarqube/\"" <<<"$cfg" && echo ok || echo fail)"
 
 info "ST-WEB-01/08 (partial): nginx Host allowlist and headers"
 pass_if "Host evil.example -> 400" ok "$([[ "$(http_code "$BASE/" -H 'Host: evil.example')" == 400 ]] && echo ok || echo fail)"

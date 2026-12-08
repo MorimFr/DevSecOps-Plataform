@@ -3,7 +3,7 @@
 SHELL := bash
 SCRIPTS := deploy/scripts
 
-.PHONY: help preflight bootstrap up up-test down logs ps reset check harden-check net-check swap-check measure test-sec test-int test-gate
+.PHONY: help preflight bootstrap up up-test down logs ps reset check harden-check net-check swap-check measure test-sec test-int test-gate test-browser
 
 help:
 	@echo "preflight     read-only host checks (Docker >= 26, kernel, memory, port)"
@@ -22,6 +22,7 @@ help:
 	@echo "measure       resource snapshot (PT-01)"
 	@echo "test-int      engine integration checks (needs 'make up-test')"
 	@echo "test-gate     fail-closed SonarQube gate (ST-SQ-06) on a disposable project"
+	@echo "test-browser  H-27/H-29: SonarQube origin separation in the installed browsers"
 
 preflight:
 	@bash $(SCRIPTS)/preflight.sh
@@ -72,3 +73,6 @@ test-int:
 
 test-gate:
 	@bash deploy/tests/gate_check.sh
+
+test-browser:
+	@$(PYTHON) deploy/tests/browser_check.py --port $${DSP_PUBLIC_PORT:-3000}

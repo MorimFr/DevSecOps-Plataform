@@ -4,8 +4,12 @@ Secrets are never read from environment variables here: they come from Compose s
 (``/run/secrets/*``), see :func:`read_secret`.
 
 The public port is the single source for every origin-derived value (correction 1.5): the Host
-allowlist, the allowed Origins, the SonarQube CSP (nginx renders the same values from the same
+allowlist, the allowed Origins, the SonarQube origin (nginx renders the same values from the same
 variable) and the future OAuth redirect URIs.
+
+Two origins share the published port (ADR-028 option C): the platform (``127.0.0.1``/
+``localhost``) and the native SonarQube UI (``sonar.localhost``). The backend accepts only the
+platform's Host and Origin values; the SonarQube origin never reaches the API.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from typing import Final
 SECRETS_DIR = Path("/run/secrets")
 DEFAULT_GIT_HOSTS: Final = ("github.com", "dev.azure.com")
 OAUTH_PROVIDERS: Final = ("github", "azure-devops")
+_ANALYSIS_ID_RE: Final = re.compile(r"^[0-9a-f]{32}$")
 _HOST_RE: Final = re.compile(
     r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
 )
@@ -52,6 +57,21 @@ class Settings:
     def public_origin(self) -> str:
         """Canonical origin; the one registered with identity providers (ADR-015)."""
         return f"http://127.0.0.1:{self.public_port}"
+
+    @property
+    def sonar_origin(self) -> str:
+        """The SonarQube UI's own origin (ADR-028 option C): never in the allowed Origins."""
+        return f"http://sonar.localhost:{self.public_port}"
+
+    @property
+    def sonar_public_url(self) -> str:
+        return f"{self.sonar_origin}/sonarqube/"
+
+    def sonar_project_url(self, analysis_id: str) -> str:
+        """Link to an analysis' SonarQube project (ADR-007 key ``dsp-<id>``), on its origin."""
+        if not _ANALYSIS_ID_RE.match(analysis_id):
+            raise ValueError("invalid analysis id")
+        return f"{self.sonar_origin}/sonarqube/dashboard?id=dsp-{analysis_id}"
 
     def oauth_redirect_uri(self, provider: str) -> str:
         if provider not in OAUTH_PROVIDERS:

@@ -114,6 +114,7 @@ class FakeScanner:
     events: list[str] = field(default_factory=list)
     on_scan: Any = None
     hold_acquiring: asyncio.Event | None = None
+    wipe_unconfirmed: bool = False
 
     def _check(self) -> None:
         if self.unavailable:
@@ -134,6 +135,8 @@ class FakeScanner:
             workspace_bytes=0,
             acquisition_notes=list(job.notes),
             updated_at=0.0,
+            workspace_wiped=job.phase in (JobPhase.DONE, JobPhase.CANCELLED, JobPhase.FAILED)
+            and not self.wipe_unconfirmed,
         )
 
     async def health(self) -> Any:
@@ -246,6 +249,44 @@ class FakeScanner:
 
     async def delete_upload(self, upload_id: str) -> None:
         self.deleted_uploads.append(upload_id)
+
+
+@dataclass
+class FakeSonarCleaner:
+    """Stand-in for the gate's cleanup side: ``down`` or ``fail`` attempts keep it pending."""
+
+    down: bool = False
+    fail: int = 0
+    failed_after: int = 3
+    removed: list[str] = field(default_factory=list)
+    attempts: dict[str, int] = field(default_factory=dict)
+    probes: list[str] = field(default_factory=list)
+
+    async def cleanup_analysis(self, analysis_id: str) -> bool:
+        self.attempts.setdefault(analysis_id, 0)
+        if self.down or self.fail > 0:
+            if not self.down:
+                self.fail -= 1
+            self.attempts[analysis_id] += 1
+            return False
+        del self.attempts[analysis_id]
+        self.removed.append(analysis_id)
+        return True
+
+    async def retry(self) -> None:
+        for analysis_id in list(self.attempts):
+            await self.cleanup_analysis(analysis_id)
+
+    def is_pending(self, analysis_id: str) -> bool:
+        return analysis_id in self.attempts
+
+    def has_failed(self, analysis_id: str) -> bool:
+        return self.attempts.get(analysis_id, 0) >= self.failed_after
+
+    async def create_probe(self, analysis_id: str) -> None:
+        if self.down:
+            raise OSError("sonarqube down")
+        self.probes.append(analysis_id)
 
 
 @pytest.fixture

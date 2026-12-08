@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -32,6 +31,8 @@ from engine.adapters.base import (
     ParsedResult,
     ToolContext,
     fingerprint,
+    read_regular_file,
+    tool_policy,
 )
 from engine.inventory import Inventory
 from engine.sandbox.runner import RunOutcome, SandboxRunner
@@ -40,6 +41,7 @@ FAKE_TOOL: Final = Path(__file__).with_name("fake_tool.py")
 RESULT_FILE: Final = "result.json"
 MAX_RESULT_BYTES: Final = 16 * 1024 * 1024
 FINDINGS_EXIT_CODES: Final = frozenset({0, 1})
+GATEWAY_PORT: Final = 3128
 
 
 class FakeAdapter:
@@ -93,7 +95,14 @@ class FakeAdapter:
             "--",
             str(ctx.src),
         ]
-        return Command(argv=argv, env_extra={"HOME": str(ctx.home), "TMPDIR": str(ctx.tmp)})
+        # The egress scenario may open TCP to the gateway and to 443: what it then reaches is
+        # decided by the network (no route) and the gateway (refused while scanning).
+        ports = (GATEWAY_PORT, 443) if ctx.scenario is FakeScenario.EGRESS_ATTEMPT else ()
+        return Command(
+            argv=argv,
+            env_extra={"HOME": str(ctx.home), "TMPDIR": str(ctx.tmp)},
+            connect_ports=ports,
+        )
 
     async def run(
         self, ctx: ToolContext, runner: SandboxRunner, env: Mapping[str, str], cancel: asyncio.Event
@@ -108,17 +117,14 @@ class FakeAdapter:
             stdout=ctx.out_dir / "stdout.log",
             stderr=ctx.out_dir / "stderr.log",
             cancel=cancel,
+            policy=tool_policy(ctx, command.connect_ports),
         )
 
     def parse(self, ctx: ToolContext, outcome: RunOutcome, max_findings: int) -> ParsedResult:
         if outcome.returncode not in FINDINGS_EXIT_CODES:
             return ParsedResult(valid=False, reason=f"tool exited with {outcome.returncode}")
-        path = ctx.out_dir / RESULT_FILE
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-            with os.fdopen(fd, "rb") as handle:
-                raw = handle.read(MAX_RESULT_BYTES + 1)
-        except OSError:
+        raw = read_regular_file(ctx.out_dir / RESULT_FILE, MAX_RESULT_BYTES)
+        if raw is None:
             return ParsedResult(valid=False, reason="no output file")
         if len(raw) > MAX_RESULT_BYTES:
             return ParsedResult(valid=False, reason="output too large")

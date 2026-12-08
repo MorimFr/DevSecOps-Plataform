@@ -21,6 +21,7 @@ from dsp_common.contracts import CoverageLevel, Finding, ToolState, ToolStatus
 from engine.adapters.base import ParsedResult, ScannerAdapter, ToolContext
 from engine.process_security import scrubbed_env
 from engine.sandbox.runner import RunOutcome, SandboxRunner
+from engine.sandbox.snapshot import SnapshotGuard
 
 log = logging.getLogger("dsp.scanner.executor")
 
@@ -45,6 +46,7 @@ class Executor(Protocol):
         cancel: asyncio.Event,
         deadline: float,
         on_update: Callable[[], None],
+        guard: SnapshotGuard | None = None,
     ) -> ExecutionResult: ...
 
 
@@ -81,6 +83,7 @@ class SequentialExecutor:
         cancel: asyncio.Event,
         deadline: float,
         on_update: Callable[[], None],
+        guard: SnapshotGuard | None = None,
     ) -> ExecutionResult:
         result = ExecutionResult()
         for item in plan:
@@ -102,15 +105,20 @@ class SequentialExecutor:
             state.status = ToolStatus.RUNNING
             state.started_at = self.clock()
             on_update()
-            await self._run_one(item, cancel, result)
+            await self._run_one(item, cancel, result, guard)
             on_update()
         return result
 
     async def _run_one(
-        self, item: PlannedTool, cancel: asyncio.Event, result: ExecutionResult
+        self,
+        item: PlannedTool,
+        cancel: asyncio.Event,
+        result: ExecutionResult,
+        guard: SnapshotGuard | None,
     ) -> None:
         state = item.state
         parsed: ParsedResult | None = None
+        tampered = 0
         try:
             outcome = await item.adapter.run(item.context, self.runner, scrubbed_env(), cancel)
             if not (outcome.cancelled or outcome.timed_out):
@@ -124,6 +132,18 @@ class SequentialExecutor:
                 item.adapter.cleanup(item.context)
             except Exception:  # noqa: BLE001 - cleanup errors are logged, never fatal
                 log.warning("cleanup of %s failed", state.id)
+            if guard is not None:
+                # The next tool must see the snapshot exactly as acquired.
+                tampered = await asyncio.to_thread(guard.check)
+        if tampered:
+            log.warning("tool %s altered the snapshot: %d change(s) reverted", state.id, tampered)
+            state.notes.append(f"sandbox:snapshot_changes_reverted={tampered}")
+            if parsed is not None:
+                state.notes.extend(parsed.notes[: 32 - len(state.notes)])
+            self._finish(
+                state, ToolStatus.FAILED, "the tool altered the snapshot: its output is discarded"
+            )
+            return
 
         status = status_from(outcome, parsed)
         reason = None

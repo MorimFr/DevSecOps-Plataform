@@ -3,9 +3,10 @@
 A private, lightweight, modular, **self-hosted** and **Docker-first** platform that runs security and code-quality
 analyses on demand and consolidates the results of several tools in one web interface.
 
-> **Status: Phase 02 — Scan Engine implemented, awaiting owner review** (branch `feat/phase-02-scan-engine`). The
-> engine, its API, the egress gateway and the Phase 01 security corrections run. Analyses are synthetic only (fake
-> adapters, test mode); real scanners and source providers come in Phases 03–04. See
+> **Status: Phase 02 — Scan Engine, final review implemented, awaiting the owner's gate decision** (branch
+> `feat/phase-02-scan-engine`). The engine, its API, the egress gateway, the Phase 01 security corrections, the
+> separate SonarQube origin (ADR-028), Landlock tool isolation (ADR-029) and confirmed cleanups run. Analyses are
+> synthetic only (fake adapters, test mode); real scanners and source providers come in Phases 03–04. See
 > [docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md).
 
 ## What it does
@@ -69,9 +70,11 @@ out: outbound traffic goes only through short, purpose-bound windows of the back
 ```bash
 make preflight   # read-only checks: Docker version, kernel settings, memory, port
 make up          # secrets (first run), build, start, wait for the verified SonarQube gate → http://127.0.0.1:3000
+                 #   SonarQube (read-only, its own origin): http://sonar.localhost:3000/sonarqube/
 make check       # static checks, unit tests and coverage floors (in containers)
 make test-sec    # hardening, network isolation, internal identity and swap checks
 make up-test && make test-int   # test overlay + engine integration checks (synthetic data only)
+make test-browser               # SonarQube origin separation in the installed browsers (H-27/H-29)
 make down        # stop (data kept); `make reset` removes the dsp project's data
 ```
 
@@ -80,7 +83,8 @@ Without `make` (e.g. Git Bash on Windows): `bash deploy/scripts/up.sh`. Details:
 ## Remote use
 
 VPS and Azure (Linux VM) deployments expose **only SSH**. Users reach the UI through an SSH tunnel
-(`ssh -N -L 3000:127.0.0.1:3000 user@host`). The application has no login of its own. See
+(`ssh -N -L 3000:127.0.0.1:3000 user@host`); the same forward serves `http://sonar.localhost:3000/sonarqube/`.
+The application has no login of its own. See
 [docs/SECURITY.md §12](docs/SECURITY.md).
 
 ## Licence

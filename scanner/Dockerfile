@@ -35,6 +35,7 @@ RUN ruff check engine dsp_common tests \
  && ruff format --check engine dsp_common tests \
  && mypy \
  && coverage run -m pytest \
+ && coverage combine -q \
  && coverage report --include='engine/sandbox/*' --fail-under=90 \
  && coverage report --fail-under=80
 

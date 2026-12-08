@@ -8,10 +8,12 @@ Capacity is accounted on bytes actually written; exceeding the quota fails the a
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
 import stat
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Final
 
@@ -47,6 +49,14 @@ def validate_relative_path(raw: str) -> PurePosixPath:
     return PurePosixPath(raw)
 
 
+@dataclass(frozen=True, slots=True)
+class ToolDirs:
+    out: Path
+    work: Path
+    home: Path
+    tmp: Path
+
+
 class Workspace:
     def __init__(self, root: Path, quota_bytes: int) -> None:
         self.root = root
@@ -70,12 +80,18 @@ class Workspace:
             )
         self.used_bytes += size
 
-    def tool_dirs(self, tool_id: str) -> tuple[Path, Path]:
-        out = self.out / tool_id
-        work = self.work / tool_id
-        out.mkdir(mode=0o700, exist_ok=True)
-        work.mkdir(mode=0o700, exist_ok=True)
-        return out, work
+    def tool_dirs(self, tool_id: str) -> ToolDirs:
+        """Per-tool directories: a tool can write only these (Landlock), never another tool's
+        (no shared HOME/TMPDIR through which one tool could plant configuration for the next)."""
+        dirs = ToolDirs(
+            out=self.out / tool_id,
+            work=self.work / tool_id,
+            home=self.home / tool_id,
+            tmp=self.tmp / tool_id,
+        )
+        for directory in (dirs.out, dirs.work, dirs.home, dirs.tmp):
+            directory.mkdir(mode=0o700, exist_ok=True)
+        return dirs
 
     def write_file(self, relative: str, content: bytes, repeat: int = 1) -> int:
         """Create ``src/<relative>`` (never following symlinks), charging the quota per chunk."""
@@ -108,19 +124,63 @@ class Workspace:
         return written
 
 
-def _on_rmtree_error(function: object, path: str, exc: BaseException) -> None:
-    # Restore owner permissions on directories a tool made read-only, then retry once.
-    del function, exc
-    try:
-        parent = os.path.dirname(path)
-        os.chmod(parent, 0o700)
-        if os.path.isdir(path) and not os.path.islink(path):
-            os.chmod(path, 0o700)
-            shutil.rmtree(path, ignore_errors=True)
-        else:
-            os.unlink(path)
-    except OSError:
-        pass
+class WorkspaceWipeError(RuntimeError):
+    """A workspace (or a startup leftover) could not be confirmed removed."""
+
+    code = "WORKSPACE_WIPE_FAILED"
+
+    def __init__(self, path: Path, residual: int, errors: list[str]) -> None:
+        super().__init__(f"{path.name}: {residual} entr(ies) left after wipe ({'; '.join(errors)})")
+        self.residual = residual
+
+
+WIPE_ATTEMPTS: Final = 3
+
+
+def _count_entries(path: Path) -> int:
+    """Entries left under ``path`` (without following symlinks); 0 when it is gone."""
+    if not os.path.lexists(path):
+        return 0
+    if path.is_symlink() or not path.is_dir():
+        return 1
+    count = 1
+    for _, dirnames, filenames in os.walk(path, followlinks=False):
+        count += len(dirnames) + len(filenames)
+    return count
+
+
+def remove_tree(path: Path, attempts: int = WIPE_ATTEMPTS) -> bool:
+    """Remove ``path`` and confirm it is gone. Returns False if it did not exist.
+
+    Never follows symlinks: a symlink (even as ``path`` itself) is unlinked, not its target
+    (``shutil.rmtree`` uses ``openat``/``unlinkat`` on Linux, ``avoids_symlink_attacks``).
+    Directories a tool made read-only or untraversable get their owner bits back before a
+    retry. Raises :class:`WorkspaceWipeError` when entries remain after every attempt; errors
+    are collected, never silently ignored.
+    """
+    if not os.path.lexists(path):
+        return False
+    errors: list[str] = []
+
+    def on_error(function: object, failed: str, exc: BaseException) -> None:
+        del function
+        # Exception types only: file names come from the repository and are never logged.
+        errors.append(type(exc).__name__)
+        with contextlib.suppress(OSError):
+            os.chmod(os.path.dirname(failed), 0o700, follow_symlinks=False)
+        with contextlib.suppress(OSError):
+            if os.path.isdir(failed) and not os.path.islink(failed):
+                os.chmod(failed, 0o700)
+
+    for _ in range(attempts):
+        if path.is_symlink() or (os.path.lexists(path) and not path.is_dir()):
+            with contextlib.suppress(OSError):
+                path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path, onexc=on_error)
+        if not os.path.lexists(path):
+            return True
+    raise WorkspaceWipeError(path, _count_entries(path), errors[-5:])
 
 
 class WorkspaceManager:
@@ -139,26 +199,42 @@ class WorkspaceManager:
         return workspace
 
     def exists(self, job_id: str) -> bool:
-        return self.path_for(job_id).exists()
+        return os.path.lexists(self.path_for(job_id))
 
     def wipe(self, job_id: str) -> bool:
-        """Delete a workspace. ``shutil.rmtree`` never follows symlinks on Linux."""
-        path = self.path_for(job_id)
-        if not path.exists():
-            return False
-        shutil.rmtree(path, onexc=_on_rmtree_error)
-        return not path.exists()
+        """Delete a workspace and confirm it is gone (raises :class:`WorkspaceWipeError`)."""
+        return remove_tree(self.path_for(job_id))
+
+    def leftovers(self, keep: set[str]) -> list[Path]:
+        """Entries under the root that belong to no live job (``.uploads`` excepted)."""
+        if not self.root.is_dir():
+            return []
+        return sorted(
+            entry
+            for entry in self.root.iterdir()
+            if entry.name != UPLOADS_DIR and entry.name not in keep
+        )
+
+    def wipe_leftovers(self, keep: set[str]) -> int:
+        """Remove every leftover; raises if any cannot be confirmed removed."""
+        removed = 0
+        failures: list[WorkspaceWipeError] = []
+        for entry in self.leftovers(keep):
+            try:
+                remove_tree(entry)
+                removed += 1
+            except WorkspaceWipeError as exc:
+                failures.append(exc)
+        if failures:
+            raise failures[0]
+        return removed
 
     def wipe_all(self) -> int:
-        """Startup sweep / purge-all: remove every workspace and pending upload."""
-        removed = 0
-        if not self.root.is_dir():
-            return 0
-        for entry in self.root.iterdir():
-            if entry.is_symlink() or entry.is_file():
-                entry.unlink(missing_ok=True)
-            else:
-                shutil.rmtree(entry, onexc=_on_rmtree_error)
+        """Startup sweep / purge-all: remove every workspace and pending upload, confirmed."""
+        removed = self.wipe_leftovers(keep=set())
+        uploads = self.root / UPLOADS_DIR
+        if os.path.lexists(uploads):
+            remove_tree(uploads)
             removed += 1
         return removed
 

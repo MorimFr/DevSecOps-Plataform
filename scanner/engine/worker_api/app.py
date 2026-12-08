@@ -37,6 +37,7 @@ from dsp_common.netid import PeerIdentity, is_loopback
 from engine.jobs import JobError, JobManager
 from engine.process_security import verify_bearer
 from engine.uploads import UploadError, UploadStore
+from engine.workspace import WorkspaceWipeError
 
 log = logging.getLogger("dsp.scanner.api")
 
@@ -125,9 +126,13 @@ def create_app(
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if startup_sweep:
-            # Startup reconciliation (FR-ANL-11): nothing from a previous run survives.
-            removed = await asyncio.to_thread(manager.workspaces.wipe_all)
-            log.info("startup sweep removed %d workspace entr(ies)", removed)
+            # Startup reconciliation (FR-ANL-11): nothing from a previous run survives. A
+            # leftover that cannot be removed is reported (health) and blocks new jobs.
+            try:
+                removed = await asyncio.to_thread(manager.workspaces.wipe_all)
+                log.info("startup sweep removed %d workspace entr(ies)", removed)
+            except WorkspaceWipeError as exc:
+                log.error("startup sweep incomplete: %s; new jobs refused until removed", exc)
         task = asyncio.create_task(_maintenance(manager, uploads))
         try:
             yield
@@ -148,6 +153,12 @@ def create_app(
     @app.exception_handler(JobError)
     async def job_error(_: Request, exc: JobError) -> JSONResponse:
         return JSONResponse({"error": exc.code, "detail": str(exc)}, status_code=exc.status_code)
+
+    @app.exception_handler(WorkspaceWipeError)
+    async def wipe_error(_: Request, exc: WorkspaceWipeError) -> JSONResponse:
+        # Never report a purge as done without evidence: 500 and the backend retries.
+        log.error("workspace wipe not confirmed: %s", exc)
+        return JSONResponse({"error": exc.code, "residual": exc.residual}, status_code=500)
 
     @app.exception_handler(UploadError)
     async def upload_error(_: Request, exc: UploadError) -> JSONResponse:
@@ -222,5 +233,10 @@ async def _maintenance(manager: JobManager, uploads: UploadStore) -> None:
         try:
             procs.reap_zombies(exclude=manager.runner.active)
             uploads.expire()
+            if manager.residual_count():
+                removed = await asyncio.to_thread(manager.wipe_residuals)
+                log.warning("maintenance removed %d residual workspace entr(ies)", removed)
+        except WorkspaceWipeError as exc:
+            log.error("residual workspace still present: %s", exc)
         except Exception:  # noqa: BLE001 - maintenance must never stop
             log.warning("maintenance pass failed")

@@ -53,9 +53,10 @@ hypothesis is resolved.**
 | H-24 | With a 1 GiB snapshot in tmpfs, the tool peaks fit the scanner memory limit and the stack peak stays ≤ 6 GiB | 03 | Owner decision: lower repository cap or higher scanner limit |
 | H-25 | SonarQube runs stably within 2.5 GiB with tuned heaps, and the whole stack idles at ≤ 3 GiB | 01 | Re-tune heaps. Report the deviation to the owner. |
 | H-26 | On native Linux Engine, a non-internal bridge with `enable_ip_masquerade=false` gives the frontend no outbound connectivity while the published port keeps working (ADR-025) | 01 (Linux host) / 08 | Host firewall rule (DOCKER-USER) documented in the RUNBOOK, or accept the configuration-level control |
-| H-27 | Browsers enforce the extra `/sonarqube/` CSP (path-scoped `connect-src`/`form-action`) and the COOP split (SPA `same-origin`, SonarQube `same-origin-allow-popups`) as specified, and the SonarQube UI stays fully usable under them (ADR-028 mitigations) | 02 (manual) / 06 | Separate origin (ADR-028 option B/C) |
+| H-27 | *(Revised with ADR-028 option C.)* Browsers keep the SonarQube origin (`sonar.localhost:<port>`) separate from the platform origin: no shared cookies or `localStorage`, no readable cross-origin `fetch` either way, SonarQube not frameable, COOP severs openers; and the SonarQube UI stays fully usable under the added CSP | 02 / 06 | ADR-028 option B (second loopback port) |
 | H-28 | A container with `cap_drop: ALL` cannot obtain a TCP connection to another container under a third container's source address, so the peer address is a sound identity (ADR-027) | 02 / 07 | Mutual authentication per listener (bearer secret per caller) |
 | H-29 | `*.localhost` host names resolve to loopback in the operator's browsers without host configuration (RFC 6761), including through the SSH tunnel (ADR-028 option C) | before 03 | ADR-028 option B (second loopback port) |
+| H-30 | Every supported host kernel offers Landlock ABI ≥ 6 (filesystem incl. truncate, TCP rules, signal and abstract-socket scopes) to the scanner container under the default seccomp profile (ADR-029) | 02 (Docker Desktop) / 08 (native Linux, VPS, Azure) | Below ABI 6: weaker isolation documented per missing right; below ABI 3 the tools never run (fail closed) |
 
 H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: they use named volumes.
 
@@ -73,14 +74,15 @@ H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: t
 | H-25 | **Confirmed at rest:** SonarQube 1.49 GiB of 2.5 GiB, stack 1.70 GiB (≤ 3 GiB). Behaviour during analyses: Phase 03 (H-24). | `make measure` (PT-01) |
 | H-26 | **Open.** Docker Desktop gives the `public` network a route out regardless of the masquerade option. Native Linux test pending. | `make net-check` (WARN) |
 
-### Phase 02 outcomes (2026-12-07, same workstation; evidence in the Phase 02 report)
+### Phase 02 outcomes (2026-12-07/08, same workstation; evidence in the Phase 02 report)
 
 | ID | Outcome | Evidence |
 |---|---|---|
 | H-23 | **Superseded by ADR-027 (correction 1.2).** The scanner no longer holds the secret in any form it could use: only its SHA-256 verifier is mounted; no secret in the environment, the container metadata or files; the worker API also requires the backend's address. A tool process (`secret-probe` scenario) cannot read `/proc/1/environ` or `/proc/1/mem`, finds no secret and is refused by the worker API. | `make net-check` (worker section), `engine_check.py` |
-| H-27 | **Open.** Headers verified at the HTTP level only; browser enforcement and SonarQube UI usability need a manual browser check. | `make net-check` (SonarQube proxy section) |
-| H-28 | **Supported, not proven.** ST-NET-11 refuses every forged-header request from the scanner and SonarQube; all containers run with `cap_drop: ALL` (ST-HARD-01). | `make net-check`, `make harden-check` |
-| H-29 | **Open** (only relevant if the owner chooses ADR-028 option C). | — |
+| H-27 | **Confirmed (ADR-028 option C)** in Microsoft Edge 158 (Chromium) and Firefox 161. Cookies and `localStorage` are not shared in either direction, `fetch` is blocked both ways, the SonarQube origin is not frameable (CSP `frame-ancestors`), COOP severs the opener, and the platform `/sonarqube/` lands on the SonarQube origin. Other browsers (Safari) not tested. | `make test-browser` (ST-WEB-10), `make net-check` (ST-WEB-09) |
+| H-28 | **Supported, not proven; validated continuously** (ADR-027 approved on this condition). ST-NET-11 refuses every forged-header request from the scanner and SonarQube; all containers run with `cap_drop: ALL` (ST-HARD-01). Re-run on every `make test-sec`. | `make net-check`, `make harden-check` |
+| H-29 | **Confirmed in the installed browsers:** `sonar.localhost:<port>` resolves to the loopback without host configuration in Edge 158 and Firefox 161, and the SonarQube UI renders with zero CSP violations. Through an SSH tunnel it follows from the same mechanism (browser-side resolution, same forwarded port) but was not exercised. Option B not needed. | `make test-browser` (ST-WEB-10) |
+| H-30 | **Confirmed on Docker Desktop/WSL2:** kernel 6.18.58 offers Landlock ABI 7 to the scanner under the default seccomp profile (filesystem, TCP, signal and abstract-socket scopes). Native Linux, VPS and Azure: Phase 08. | `make test-int` (isolation section), `scanner/tests/test_isolation.py` |
 
 ---
 
@@ -195,6 +197,25 @@ cap), unit coverage floors.
 - No workspace survives discard, expiry, cancel, failure or restart.
 - Gateway: 100 % of the ST-NET matrix refused outside windows.
 - Coverage ≥ 90 % on `egress`, `analyses`, `sandbox`.
+
+**Final review (owner's "Phase 02 Final Review & Gate Validation", 2026-12-07/08):**
+- *Approved by the owner:*
+  - ADR-027, with H-28 kept as a continuously validated hypothesis;
+  - ADR-028 option C, with option B only as the fallback if H-29 fails;
+  - `coverage` 7.18.0 as a dev-only dependency;
+  - the nginx 201 MiB limit on `POST /api/uploads` (the per-file limit stays 200 MiB);
+  - the internal route changes (worker `/uploads/{id}`, `/internal/sonar-gate`, `/livez`);
+  - the deletion of `scanner.env`;
+  - the Trivy registry list changes.
+- *Added tasks:*
+  8. ADR-028 option C: SonarQube on `sonar.localhost:<port>`, same published port; browser validation (H-27, H-29).
+  9. SonarQube cleanup reliability: in-memory registry, retries with backoff, confirmation by search,
+     reconciliation sweep, explicit discard outcome, gate closed while a cleanup is pending.
+  10. Egress gateway closure confirmed per tunnel; fail closed on an unconfirmed close.
+  11. Same-UID isolation of tool processes: Landlock (ADR-029, proposed), snapshot guard.
+  12. Workspace wipe confirmation; a residual workspace blocks new jobs.
+- *Added tests:* ST-NET-13, ST-WEB-09/10, ST-SQ-07 (SonarQube origin), ST-DATA-07/08, ST-ISO-01…04.
+- *Results:* `docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md`.
 
 ---
 

@@ -17,6 +17,7 @@ from dsp_common.contracts import (
     ToolSelection,
     ToolStatus,
 )
+from engine import workspace as workspace_module
 from engine.config import WorkerConfig
 from engine.jobs import (
     JobBusyError,
@@ -24,7 +25,9 @@ from engine.jobs import (
     JobError,
     JobManager,
     JobNotFoundError,
+    WorkspaceResidualError,
 )
+from engine.workspace import WorkspaceWipeError
 
 JOB = "f0" * 16
 OTHER = "f1" * 16
@@ -264,3 +267,53 @@ async def test_acquisition_timeout(manager: JobManager, config: WorkerConfig) ->
     manager.config = WorkerConfig(**{**_fields(config), "acquisition_timeout_seconds": 0})
     await run_to_end(manager, request())
     assert manager.status(JOB).error_code == "ACQUISITION_TIMEOUT"
+
+
+# ---------------------------------------------------------------- confirmed wipe (3.4)
+
+
+@pytest.mark.anyio
+async def test_failed_wipe_is_reported_and_blocks_new_jobs(
+    manager: JobManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = workspace_module.shutil.rmtree
+    monkeypatch.setattr(workspace_module.shutil, "rmtree", lambda *_a, **_k: None)
+    await run_to_end(manager, request())
+    status = manager.status(JOB)
+    assert status.phase is JobPhase.DONE
+    assert status.workspace_wiped is False, "never reported as wiped without evidence"
+    assert manager.health().residual_workspaces == 1
+    # Purge cannot confirm either: it raises (the API answers 500) and keeps the job.
+    with pytest.raises(WorkspaceWipeError):
+        await manager.purge(JOB)
+    assert JOB in manager.jobs
+    # A new job is refused while the residual workspace exists (fail closed).
+    with pytest.raises(WorkspaceResidualError) as exc:
+        await manager.create(request(job_id=OTHER))
+    assert (exc.value.status_code, exc.value.code) == (503, "WORKSPACE_RESIDUAL")
+    monkeypatch.setattr(workspace_module.shutil, "rmtree", real)
+    assert await manager.purge(JOB)
+    assert manager.health().residual_workspaces == 0
+    await run_to_end(manager, request(job_id=OTHER))
+    assert manager.status(OTHER).workspace_wiped is True
+
+
+@pytest.mark.anyio
+async def test_leftover_from_a_crash_is_removed_before_a_new_job(manager: JobManager) -> None:
+    stale = manager.workspaces.create("d" * 32)
+    stale.write_file("left.py", b"x")
+    assert manager.residual_count() == 1
+    await run_to_end(manager, request())
+    assert not stale.root.exists()
+    assert manager.status(JOB).workspace_wiped is True
+
+
+@pytest.mark.anyio
+async def test_purge_all_reports_unconfirmed_wipes(
+    manager: JobManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await run_to_end(manager, request())
+    manager.workspaces.create("d" * 32)
+    monkeypatch.setattr(workspace_module.shutil, "rmtree", lambda *_a, **_k: None)
+    with pytest.raises(WorkspaceWipeError):
+        await manager.purge_all()

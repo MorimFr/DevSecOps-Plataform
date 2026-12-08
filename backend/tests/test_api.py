@@ -13,7 +13,14 @@ from app.analyses.manager import AnalysisManager
 from app.core.ratelimit import RateLimiter
 from app.main import Components, create_app, default_limiter
 from dsp_common.netid import PeerIdentity
-from tests.conftest import FRONTEND_IP, SCANNER_IP, FakeClock, FakeScanner, settings
+from tests.conftest import (
+    FRONTEND_IP,
+    SCANNER_IP,
+    FakeClock,
+    FakeScanner,
+    FakeSonarCleaner,
+    settings,
+)
 
 HOST = "127.0.0.1:3000"
 WRITE = {
@@ -135,6 +142,8 @@ async def test_config_follows_the_public_port(scanner: FakeScanner, clock: FakeC
         data = (await c.get("/api/config", headers={"Host": "localhost:3100"})).json()
         gate = await c.get("/internal/sonar-gate")
     assert data["public_origin"] == "http://127.0.0.1:3100"
+    assert data["sonarqube_url"] == "http://sonar.localhost:3100/sonarqube/"
+    assert "sonarqube_path" not in data
     assert data["oauth_redirect_uris"]["github"] == (
         "http://127.0.0.1:3100/api/providers/github/callback"
     )
@@ -168,6 +177,56 @@ async def test_analysis_flow_over_http(stack: dict[str, Any]) -> None:
         assert discard.status_code == 204
         gone = await c.get(f"/api/analyses/{analysis_id}", headers={"Host": HOST})
         assert gone.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_sonarqube_origin_never_reaches_the_api(stack: dict[str, Any]) -> None:  # ADR-028
+    async with client(stack) as c:
+        host = await c.get("/api/config", headers={"Host": "sonar.localhost:3000"})
+        assert host.status_code == 400
+        origin = await c.post(
+            "/api/analyses", headers={**WRITE, "Origin": "http://sonar.localhost:3000"}, json=BODY
+        )
+        assert origin.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_unconfirmed_discard_is_202_then_410(
+    scanner: FakeScanner, clock: FakeClock
+) -> None:  # review 3.1
+    cfg = settings()
+    sonar = FakeSonarCleaner(down=True)
+    manager = AnalysisManager(cfg, scanner, None, clock, sonar)  # type: ignore[arg-type]
+    await manager.reconcile()
+    components = Components(manager, OpenGate(), None,  # type: ignore[arg-type]
+                            PeerIdentity(["frontend"], resolver=frontend_only),
+                            default_limiter(), run_background=False)  # fmt: skip
+    app = create_app(cfg, components)
+    stack = {"app": app}
+    try:
+        async with client(stack) as c:
+            created = await c.post("/api/analyses", headers=WRITE, json=BODY)
+            analysis_id = created.json()["id"]
+            async with asyncio.timeout(10):
+                while (await c.get(f"/api/analyses/{analysis_id}", headers={"Host": HOST})).json()[
+                    "state"
+                ] != "COMPLETED":
+                    await asyncio.sleep(0.02)
+            discard = await c.post(f"/api/analyses/{analysis_id}/discard", headers=WRITE, json={})
+            assert discard.status_code == 202
+            assert discard.json() == {"cleanup": "PENDING", "pending": ["sonarqube"]}
+            gone = await c.get(f"/api/analyses/{analysis_id}", headers={"Host": HOST})
+            assert gone.status_code == 410
+            assert gone.json()["error"] == "ANALYSIS_DISCARDED"
+            status = (await c.get("/api/status", headers={"Host": HOST})).json()
+            assert status["cleanup"]["pending"] == 1
+            sonar.down = False
+            await sonar.retry()
+            assert sonar.removed == [analysis_id]
+            status = (await c.get("/api/status", headers={"Host": HOST})).json()
+            assert status["cleanup"]["pending"] == 0
+    finally:
+        await manager.shutdown()
 
 
 @pytest.mark.anyio

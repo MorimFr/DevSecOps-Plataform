@@ -83,3 +83,21 @@ def test_rate_limiter() -> None:
     assert limiter.allow("unconfigured")
     bucket = TokenBucket(1, 1, clock=lambda: now[0])
     assert bucket.take() and not bucket.take()
+
+
+def test_sonarqube_has_its_own_origin(monkeypatch: pytest.MonkeyPatch) -> None:  # ADR-028 C
+    monkeypatch.setenv("DSP_PUBLIC_PORT", "3100")
+    s = load_settings()
+    assert s.sonar_origin == "http://sonar.localhost:3100"
+    assert s.sonar_public_url == "http://sonar.localhost:3100/sonarqube/"
+    # The SonarQube origin is never accepted by the platform API (Host or Origin).
+    assert not any("sonar" in h for h in s.allowed_hosts)
+    assert s.sonar_origin not in s.allowed_origins
+    assert s.sonar_url == "http://sonarqube:9000/sonarqube", "internal URL unchanged"
+    project = "ab" * 16
+    assert s.sonar_project_url(project) == (
+        f"http://sonar.localhost:3100/sonarqube/dashboard?id=dsp-{project}"
+    )
+    for bad in ("", "AB" * 16, "ab" * 15, "../x", "ab" * 16 + "&x=1"):
+        with pytest.raises(ValueError, match="invalid analysis id"):
+            s.sonar_project_url(bad)

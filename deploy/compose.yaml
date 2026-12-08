@@ -1,7 +1,7 @@
 # DevSecOps Platform: exactly five containers (ADR-001). Phase 02 — Scan Engine.
 # Start with `make up` (or deploy/scripts/up.sh): preflight, secrets on first run, build, start.
-# A plain `docker compose up` is also safe: /sonarqube/ stays closed (503) until the backend has
-# verified the SonarQube bootstrap for the running instance (fail-closed gate, correction 1.1).
+# A plain `docker compose up` is also safe: SonarQube (http://sonar.localhost:<port>/sonarqube/)
+# stays closed (503) until the backend has verified the SonarQube bootstrap for the running instance (fail-closed gate, correction 1.1).
 # Test overlay (synthetic analyses, short retention): deploy/compose.test.yaml.
 # Pins: VERSIONS.md. Topology: ARCHITECTURE section 3. Hardening: SECURITY section 3.
 

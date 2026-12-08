@@ -18,6 +18,16 @@
       "title": "Instance Id",
       "type": "string"
     },
+    "residual_workspaces": {
+      "default": 0,
+      "title": "Residual Workspaces",
+      "type": "integer"
+    },
+    "sandbox_abi": {
+      "default": 0,
+      "title": "Sandbox Abi",
+      "type": "integer"
+    },
     "service": {
       "const": "scanner",
       "title": "Service",

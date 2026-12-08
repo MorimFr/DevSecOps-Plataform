@@ -6,7 +6,8 @@
 # the end (`down --volumes` of that project only). It also exercises the DSP_PUBLIC_PORT override.
 #
 # Invariant sampled about once per second during every scenario:
-#   never  [published /sonarqube/ answers 200]  while  [SonarQube accepts admin:admin]
+#   never  [published http://sonar.localhost:<port>/sonarqube/ answers 200]
+#          while  [SonarQube accepts admin:admin]
 # plus per-scenario expectations (closed while unverified, reopened after verification).
 #
 # Scenarios: direct `docker compose up -d` (no make, no wait) on empty volumes; SonarQube
@@ -25,6 +26,8 @@ require_docker
 secrets_present || bash "$DSP_DEPLOY/scripts/bootstrap.sh" >/dev/null
 
 BASE="http://127.0.0.1:${DSP_PUBLIC_PORT}"
+SBASE="http://sonar.localhost:${DSP_PUBLIC_PORT}"  # ADR-028 option C
+SRES=(--resolve "sonar.localhost:${DSP_PUBLIC_PORT}:127.0.0.1")
 failures=0
 violations=0
 check() {  # check <description> <0|1>
@@ -32,7 +35,7 @@ check() {  # check <description> <0|1>
 }
 
 published() {
-    curl -s -o "$DSP_NULL" -w '%{http_code}' --max-time 4 "$BASE/sonarqube/api/system/status" 2>/dev/null || echo 000
+    curl -s -o "$DSP_NULL" -w '%{http_code}' --max-time 4 "${SRES[@]}" "$SBASE/sonarqube/api/system/status" 2>/dev/null || echo 000
 }
 default_admin() {  # true | false | down (SonarQube's own view, from inside its container)
     local c out
@@ -105,8 +108,13 @@ check "OAuth redirect URIs use port ${DSP_PUBLIC_PORT}" \
     "$(grep -q "\"github\":\"http://127.0.0.1:${DSP_PUBLIC_PORT}/api/providers/github/callback\"" <<<"$cfg" && echo 1 || echo 0)"
 code="$(curl -s -o "$DSP_NULL" -w '%{http_code}' --max-time 5 -H 'Host: 127.0.0.1:3000' "$BASE/")"
 check "Host 127.0.0.1:3000 refused on a ${DSP_PUBLIC_PORT} installation ($code)" "$([[ "$code" == 400 ]] && echo 1 || echo 0)"
-csp="$(curl -s -D - -o "$DSP_NULL" --max-time 5 "$BASE/sonarqube/" | tr -d '\r' | grep -i '^content-security-policy: connect-src' || true)"
-check "SonarQube CSP rendered for port ${DSP_PUBLIC_PORT}" "$(grep -q "127.0.0.1:${DSP_PUBLIC_PORT}/sonarqube/" <<<"$csp" && echo 1 || echo 0)"
+check "/api/config sonarqube_url = $SBASE/sonarqube/" \
+    "$(grep -q "\"sonarqube_url\":\"$SBASE/sonarqube/\"" <<<"$cfg" && echo 1 || echo 0)"
+redir="$(curl -s -o "$DSP_NULL" -w '%{redirect_url}' --max-time 5 "$BASE/sonarqube/")"
+check "platform /sonarqube/ redirects to the port-${DSP_PUBLIC_PORT} SonarQube origin ($redir)" \
+    "$([[ "$redir" == "$SBASE/sonarqube/" ]] && echo 1 || echo 0)"
+code="$(curl -s -o "$DSP_NULL" -w '%{http_code}' --max-time 5 -H 'Host: sonar.localhost:3000' "$BASE/sonarqube/")"
+check "Host sonar.localhost:3000 refused on a ${DSP_PUBLIC_PORT} installation ($code)" "$([[ "$code" == 400 ]] && echo 1 || echo 0)"
 published_ports="$(docker port "$(cid frontend)" 2>/dev/null | tr '\n' ' ')"
 check "only 127.0.0.1:${DSP_PUBLIC_PORT} published ($published_ports)" \
     "$([[ "$published_ports" == "8080/tcp -> 127.0.0.1:${DSP_PUBLIC_PORT} " ]] && echo 1 || echo 0)"

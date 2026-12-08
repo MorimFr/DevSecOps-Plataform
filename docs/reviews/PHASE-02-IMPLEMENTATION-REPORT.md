@@ -1,550 +1,547 @@
 # Phase 02 — Scan Engine: Implementation Report
 
 > **Context**
-> - Date: 2026-12-07.
-> - Branch: `feat/phase-02-scan-engine`. Nothing is committed, as instructed.
+> - Dates: Phase 02 implemented on 2026-12-07 (Appendix A). Final review and gate validation on 2026-12-08 (§1–§12).
+> - Branch `feat/phase-02-scan-engine`: HEAD `4e42993` plus the uncommitted final-review changes. Nothing was
+>   committed, pushed or merged.
 > - Author: AI assistant, for owner review.
-> - Scope: the Phase 01 corrections 1.1–1.5 and IMPLEMENTATION-PLAN "Phase 02". Nothing from Phase 03 was started:
->   no real scanner, no acquisition (git, ZIP extraction, local directories), no provider, no UI work.
+> - Scope: the owner's "Phase 02 Final Review & Gate Validation", items 1–6. Phase 03 was not started: no real
+>   scanner, no acquisition (git, ZIP extraction, local directories), no provider.
 >
 > **How the results were produced**
-> - Every result below comes from a command run on the development workstation: Windows 11, Docker Desktop with
->   Engine 29.7.2 on WSL2.
-> - The raw logs are in `reports/local/phase02/`, which is git-ignored and stays on the workstation.
+> - Every result in §5–§9 comes from **one consolidated run on one build of the final code**. Results from other
+>   builds are not used to approve anything.
+> - A code fingerprint was taken at the start and at the end of the run: SHA-256 over every file of `backend`,
+>   `scanner`, `frontend`, `shared`, `deploy` and the `Makefile`, excluding `deploy/secrets`. It was `ebb5bd8a7b33ec05` both times.
+> - Workstation: Windows 11, Docker Desktop with Engine 29.7.2, WSL2 kernel `6.18.58.1-microsoft-standard-WSL2`.
+> - Raw logs: `reports/local/phase02/final/` (git-ignored, kept on the workstation).
 > - Only synthetic data and fake adapters were used. No real credentials and no real repositories.
 >
 > **Shared host**
-> - The `azure-cloudops` containers hold port 3000, so the main stack was tested on `DSP_PUBLIC_PORT=3100`, and the
->   gate test used a disposable project on port 3101.
-> - No foreign container was stopped or changed by this work.
+> - The `azure-cloudops` containers hold port 3000. The main stack therefore ran on `DSP_PUBLIC_PORT=3100`, and the
+>   gate test used a disposable project, `dspgate`, on port 3101.
+> - No foreign container was stopped, restarted or changed.
+> - Two earlier integration attempts were cut short when every `dsp` container stopped at once. The owner confirmed
+>   the cause: RAM pressure from tests of another project. Nothing from those attempts is used here.
 
 ## 1. Executive summary
 
-**Phase 01 corrections.** All five are implemented and tested.
+**Decision: GO for Phase 03**, subject to the owner's gate approval, which includes a decision on ADR-029 (Landlock) (§12).
 
-| # | Correction | Mechanism | Tests |
-|---|---|---|---|
-| 1.1 | Fail-closed SonarQube startup | The backend owns the SonarQube bootstrap. nginx serves `/sonarqube/` only through an `auth_request` to the backend's gate. | Six scenarios on a fresh installation, with a sampled invariant: zero violations in every sample. |
-| 1.2 | Worker secret isolation | The scanner now holds only the secret's SHA-256 verifier, and the worker API also checks the caller's network identity. | Probed from `docker exec` and from inside an analysis subprocess: the secret is found nowhere. |
-| 1.3 | Backend API isolation (F-03/T-25, ST-NET-11) | Network identity (ADR-027), never headers. nginx no longer listens on the internal networks. | All forged-header requests from the scanner and SonarQube are refused. |
-| 1.4 | SonarQube trust boundary | The proxy to SonarQube is read-only and credential-free, with a path-scoped CSP and a COOP split. The native UI stays available anonymously. | Proxy behaviour verified at HTTP level. The strong fix, a separate origin, is **proposed** as ADR-028: it changes the approved architecture (see §11). |
-| 1.5 | `DSP_PUBLIC_PORT` | Default `127.0.0.1:3000`, override consistent across Compose, nginx (Host allowlist and CSP), the backend (origins) and the OAuth redirect URIs. | Port 3101 (gate project) and 3100 (main stack). |
-
-**Phase 02 scope.** All of it is implemented with the FakeAdapter:
-- worker API and shared contracts with JSON Schemas;
-- Workspace Manager on tmpfs;
-- ScannerAdapter, Registry, Executor and SequentialExecutor;
-- the secure subprocess runner;
-- the backend state machine with ADR-023 classification;
-- per-tool progress over SSE;
-- cancel, timeouts and failure isolation;
-- 60-minute retention, Discard, startup reconciliation, and memory and result limits;
-- the streaming upload path;
-- the egress gateway per ADR-021.
-
-**Verification results.**
-
-| Check | Result |
-|---|---|
-| `make check` (static checks, unit tests, coverage floors) | Green on the final code. |
-| Unit tests | 254 in the backend, 160 in the scanner. |
-| Coverage | `egress` 96 %, `analyses` 93 %, `sandbox` 97 %. Backend total 90 %, scanner total 95 %. |
-| `harden-check` | PASS. |
-| `net-check` | 90 assertions PASS, plus 1 known WARN (H-26). |
-| `swap-check` | PASS. |
-| `gate_check.sh` | All scenarios PASS. |
-| Engine integration (`engine_check.py`) | 81/81 PASS on the build before the last backend fix. Later runs: see §7.3. |
-
-The resource targets are respected:
-
-| Measure | Target | Measured |
+| Review item | Status | Where |
 |---|---|---|
-| Memory at rest | ≤ 3 GiB | 1.69–1.72 GiB |
-| Memory peak during the synthetic analyses, which include a deliberate memory-hog tool | ≤ 6 GiB | 3.06 GiB |
+| 1. Approved decisions recorded | Done | §2 |
+| 2. ADR-028 option C: SonarQube on `sonar.localhost`, same port | Implemented. Server checks, unit tests and real-browser tests pass. | §3, §7 |
+| H-27, H-29 in Chromium and Firefox | **Confirmed** in Edge 158 (Chromium) and Firefox 161: 26/26 browser checks PASS | §7 |
+| 3.1 SonarQube cleanup reliability | Implemented and validated against a real SonarQube: pause, recovery, expiry, retention boundary, backend restart | §4.1, §6.2 |
+| 3.2 Confirmed closure of the egress gateway | Implemented. Negative and concurrency unit tests, plus ST-NET-10 at integration. | §4.2, §6.4 |
+| 3.3 Same-UID isolation of tool processes | Implemented with Landlock. **ADR-029 is Proposed and needs owner approval.** | §4.3, §6.1 |
+| 3.4 Workspace cleanup | Wipes are confirmed and retried, and a residual workspace blocks new jobs | §4.4, §6.3 |
+| 4. Consolidated validation of the final code | **PASS**: 10/10 steps on one build, code fingerprint unchanged | §5 |
+| Coverage floors | Met: `egress` 95 %, `analyses` 93 %, `sandbox` 98 %. Totals: backend 90 %, scanner 95 %. | §8 |
+| Resource targets | Met: 1.98 GiB at rest (≤ 3 GiB); peak 3.07 GiB during the integration run (≤ 6 GiB) | §9 |
 
-**Found and fixed during validation.**
-- Product bugs: the uvicorn access log was re-enabled by our logging setup, and scanner notes were duplicated in the
-  analysis timeline.
-- Test and script defects: a `pipefail` race that could turn a secret hit into a PASS in `net-check`, and
-  timing-sensitive tests.
+**Defects found during the review**, all fixed (§4.5):
+- **Product bug.** nginx blocked `api/users/current`, so the SonarQube UI could not start ("Application failed to
+  start"). The HTTP-level checks had passed. Only the real-browser test exposed it.
+- **Gaps in the SonarQube block-list.** The `api/v2` user-management and authorization APIs were not blocked.
+- **Test defects.** A timing-dependent gateway unit test, and an isolation probe whose targets did not exist. The probe
+  defect meant a "denied" result proved nothing.
 
-**Open items.**
+## 2. Approved decisions (review item 1)
 
-1. **ADR-027** (network identity) is implemented and needs owner approval.
-2. **ADR-028** (separate SonarQube origin) needs a decision before Phase 03 analyses untrusted repositories.
-3. **`coverage` 7.18.0** was added as a dev-only dependency and needs approval.
-4. **H-27** needs a manual browser check.
-5. **Consolidated integration run.** The last run was interrupted by an external stop of every container on the
-   host (§7.3). One clean `make up-test && make test-int` run (about 3 min) is still needed.
+| Decision | Recorded in |
+|---|---|
+| **ADR-027** Approved: internal authorization by network identity, worker-secret verifier. **H-28** stays a hypothesis, validated continuously by `net-check` (ST-NET-11) and `harden-check`. | DECISIONS ADR-027, IMPLEMENTATION-PLAN (H-28) |
+| **ADR-028** Approved as **option C**: `sonar.localhost` on the platform's published port. **Option B** (second loopback port) is approved only as the fallback if H-29 fails. | DECISIONS ADR-028, ADR-012 amendment |
+| **`coverage` 7.18.0** approved as a dev-only dependency, pinned with version and hashes | VERSIONS.md, `requirements-dev.lock` |
+| **nginx 201 MiB** body limit approved on `POST /api/uploads` only. The effective per-file limit stays 200 MiB, enforced exactly on the stream. | SECURITY §5.1 |
+| Internal route changes approved: worker `/uploads/{id}`, `/internal/sonar-gate`, `/livez` | ARCHITECTURE, IMPLEMENTATION-PLAN (Phase 02 approvals) |
+| Deletion of `scanner.env` approved | RUNBOOK, IMPLEMENTATION-PLAN (Phase 02 approvals) |
+| Trivy registry list changes approved | ARCHITECTURE §9, IMPLEMENTATION-PLAN (Phase 02 approvals) |
 
-**Recommendation:** conditional GO for Phase 03 (§13).
+**New proposals for the owner:**
+- **ADR-029**, Landlock confinement of tool processes (§4.3). It is implemented, tested and part of this run's
+  evidence, but still **Proposed**. It adds no container, privilege, capability or dependency.
+- **H-30**: every supported host kernel offers Landlock ABI ≥ 6 (§10).
 
-## 2. Phase 01 corrections (final)
+## 3. ADR-028 option C implementation (review item 2)
 
-### 2.1 Secure startup (1.1)
+| Requirement | Implementation | Evidence |
+|---|---|---|
+| Platform on `127.0.0.1:3000` by default, `DSP_PUBLIC_PORT` compatible | Only `127.0.0.1:<port>` is published. The nginx entrypoint renders every host and port value from `DSP_PUBLIC_PORT`. | `harden-check`, `net-check` (3100), `gate_check` S1b (3101) |
+| SonarQube on `sonar.localhost` on the same port | nginx maps the exact `Host` (with its port) to a virtual host: `127.0.0.1:<port>` and `localhost:<port>` → platform, `sonar.localhost:<port>` → SonarQube | `net-check`, browsers (§7) |
+| Five containers | Unchanged: no proxy or container added | `containers.txt`, `harden-check` |
+| Anonymous read-only SonarQube | GET/HEAD only (other methods → 405). Login, account, admin, token, user and permission paths → 404, v1 and `api/v2` alike. Exception: `api/users/current`, the anonymous "who am I" call the UI needs to start. | `net-check` (ST-SQ-07), browsers (UI renders) |
+| Fail-closed startup | The SonarQube virtual host is behind the backend gate (`auth_request`). The gate is also closed while any cleanup is pending (§4.1). | `gate_check` S1–S6 sampled on the SonarQube origin, `engine_check` |
+| SonarQube virtual host never forwards to the platform API | Only `/sonarqube/*` is proxied. `/api/*`, `/internal/*`, `/_dsp/*`, the SPA, `index.html` and `assets` → 404. | `net-check` (ST-WEB-09) |
+| Platform virtual host never serves the native UI | `/sonarqube` and `/sonarqube/*` → fixed `302 http://sonar.localhost:<port>/sonarqube/`. No user-controlled part, so no open redirect. | `net-check`, browsers |
+| Cookies and credentials not shared | A different host means a separate cookie jar and storage. `Cookie`, `Authorization` and `X-DSP-Request` are stripped toward SonarQube, and SonarQube's `Set-Cookie` is hidden. | `net-check`, browsers (cookies and `localStorage`, both directions) |
+| No permissive CORS | No `Access-Control-Allow-*` from any virtual host; SonarQube's own are hidden. The backend never sends CORS headers. | `net-check`, browsers (`fetch` blocked in both directions) |
+| Host validation kept | An unknown host, a missing port or another port → 400. An absolute-form request line whose host differs from `Host` → 400. The backend accepts only the platform's `Host`/`Origin` (ADR-024), so a request from the SonarQube origin is refused even if it reached the backend. | `net-check`, `test_guards.py`, `test_api.py` |
+| SonarQube origin hardening | CSP `connect-src 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'`, COOP and CORP `same-origin`, `Referrer-Policy: no-referrer`, `nosniff` | `net-check`, browsers (no CSP violation, framing blocked, opener severed) |
+| Separation in a real browser | `deploy/tests/browser_check.py`, standard library only: Chromium through the DevTools protocol, Firefox through WebDriver BiDi, headless, with throw-away profiles | §7 |
+| Correct origin for project links | `/api/config` returns `sonarqube_url`. The SPA links only to an `http:` URL whose host is `sonar.localhost`. Phase 03 project links use `Settings.sonar_project_url(id)`, which validates the id and builds `http://sonar.localhost:<port>/sonarqube/dashboard?id=dsp-<id>`. | `test_config.py`, `net-check`, browsers (SPA link) |
+
+**Files changed:**
+- nginx: `deploy/nginx/nginx.conf` and `entrypoint.sh`, which render `vhosts.conf`, `listen*.conf` and
+  `sonar-redirect.conf`.
+- Backend: `core/config.py` (`sonar_origin`, `sonar_public_url`, `sonar_project_url`) and `api/routes.py`.
+- Frontend: `App.tsx` (SonarQube link).
+- Checks: `net-check.sh`, `gate_check.sh`, `check.sh` (`nginx -t` includes), and the new `browser_check.py`.
+- Makefile: `test-browser`.
+
+The interim same-origin mitigations of Phase 02 are gone: the path-scoped CSP and the COOP split. T-27 is closed by
+the separate origin.
+
+## 4. Additional corrections (review item 3)
+
+### 4.1 SonarQube cleanup reliability (3.1)
+
+**Design.** The backend's `SonarGate` owns the SonarQube side of discard and expiry. Everything is held in memory; no
+database is added (ADR-002).
+
+- **Registry before attempt.** Each cleanup is registered in an in-memory registry *before* it is attempted. It
+  leaves the registry only when a **search confirms** that both the token and the project are absent. A DELETE that
+  answers 204 while the project still exists is not success.
+- **Retries.** Failed attempts are retried with backoff of 2, 5, 10, 30 and 60 s. After 8 attempts the cleanup is
+  reported as `FAILED` and still retried. The scanner-side purge has the same threshold.
+- **Explicit discard outcome.**
+  - `204` only when both sides are confirmed.
+  - Otherwise `202 {"cleanup": "PENDING" | "FAILED", "pending": [...]}`.
+  - Until confirmation, the analysis view and results answer `410 ANALYSIS_DISCARDED` with the cleanup state, never
+    the data.
+  - `/api/status` reports the `pending`/`failed` counts.
+- **No browsing of discarded projects.** While any cleanup is pending, the gate is closed and the SonarQube origin
+  answers 503. A discarded or expired project that still exists cannot be browsed.
+- **Reconciliation.** Each time the instance is (re)verified, before the gate opens, a sweep deletes every `dsp-*`
+  project and token that does not belong to a live analysis, then retries the registry. Active and retained analyses
+  are kept, so the sweep never deletes their projects. After a backend restart the registry is empty and no analysis
+  is live, so everything `dsp-*` is swept.
+
+**Tests:**
+- `test_gate.py`: confirmed and idempotent cleanup; pending while unavailable, then reconciled; gate closed while
+  pending; an unconfirmed delete is not success; a backend restart sweeps everything not live; a failed sweep keeps
+  the gate closed.
+- `test_manager.py`: discard while SonarQube is down; expiry with a pending cleanup; scanner purge failure threshold.
+- `test_api.py`: 202 then 410.
+- At integration, against the real SonarQube: §6.2.
+
+### 4.2 Egress gateway closure (3.2)
 
 **Design.**
-- The backend's `SonarGate` polls `api/system/status` every 5 s and runs the bootstrap in three cases:
-  - the first time SonarQube is UP;
-  - when the instance id changes, or SonarQube returns after being unavailable;
-  - every 300 s, to re-verify.
+- **Tunnels are tracked by the gateway, not by their window.** A tunnel stays in the `live` registry from admission
+  until its task has ended **and** both of its sockets are confirmed closed. A window that is `None` therefore does
+  not mean "closed". Only `quiescent()` does: no window and no live tunnel.
+- **`close_window` confirms.** It aborts every live tunnel and waits for that confirmation, at most 5 s. If it
+  cannot confirm, it raises `EGRESS_CLOSE_UNCONFIRMED`:
+  - nothing is suppressed;
+  - the analysis fails and never enters `SCANNING`;
+  - no new window opens while any tunnel remains (`EGRESS_NOT_SETTLED`).
+- **The acquisition is sealed before the window closes.** From that moment every `CONNECT` is refused, including one
+  still connecting when the close starts.
+- **Expiry versus explicit close.** Both go through the same idempotent close, so the race cannot report a window
+  closed twice or leave a tunnel behind.
+- **The decision to scan.** `SCANNING` is entered only when `quiescent()` holds.
 
-  The bootstrap replaces the default admin password, applies the instance settings and verifies that anonymous users
-  are read-only.
-- The gate is open only while the last verification passed and the last good poll is less than 15 s old.
-- After a failed verification, the backend retries after 5, 10, 30 and 60 s.
-- When the gate first opens, a sweep removes leftover `dsp-*` projects and tokens.
-- nginx calls `auth_request /_dsp/sonar-gate` → `backend:8000/internal/sonar-gate`, which returns 204 (open) or 403
-  (closed). Any non-204 answer, and a backend that is down, maps to a `503` page.
-- `up.sh` no longer orders the services to protect the bootstrap. It starts everything, then waits for the gate.
+**Tests (ST-NET-13, `test_gateway.py` and `test_manager.py`):**
+- tunnels tracked beyond their window;
+- a tunnel that ignores cancellation → `EGRESS_CLOSE_UNCONFIRMED`;
+- both sockets confirmed closed;
+- expiry racing two explicit closes;
+- `CONNECT`s racing the close never survive;
+- a tunnel still connecting when the analysis is sealed;
+- an unconfirmed close never reaches `SCANNING`;
+- the acquisition is sealed before the window closes.
 
-**Validation.** `deploy/tests/gate_check.sh` runs on a separate Compose project, `dspgate`, with its own empty volumes
-on port 3101. At the end it deletes only that project's containers, networks and volumes.
+At integration, ST-NET-10 is in §6.4.
 
-About once per second, the script samples two things:
-- the published `/sonarqube/api/system/status` code;
-- whether SonarQube itself accepts `admin:admin`, checked from inside the SonarQube container.
+### 4.3 Same-UID isolation of tool processes (3.3, ADR-029 proposed)
 
-**Invariant:** never a published 200 while `admin:admin` is valid.
+**Problem.** Every tool runs under the worker's UID: `cap_drop: ALL` and `no-new-privileges` forbid a second UID.
+Process groups, `chmod` and `PR_SET_DUMPABLE` do **not** separate processes of the same UID. Before this change a tool
+could:
+- write to the snapshot, to another tool's output or home, or to other jobs;
+- signal the worker;
+- connect to the worker API on loopback.
 
-| Scenario | Observed (published code / default admin valid) | Result |
+**Control.** Each tool starts through `engine/sandbox/confine.py`, a standard-library launcher run as `python -I -S`.
+The launcher applies a **Landlock** ruleset to itself, then `exec`s `prlimit` and the tool; every descendant inherits
+the ruleset.
+
+| Area | Rule |
+|---|---|
+| Filesystem | Read and execute on system paths. Read-only on the snapshot and the engine code. Read-write only on the tool's own `out`, `work`, `home` and `tmp`. Nothing on other jobs, uploads, `/run/secrets`, `/tmp` or other tools' directories. No `REFER` on the snapshot, so no hard link or move out of it. No FIFO, socket or device creation. |
+| TCP (ABI ≥ 4) | `connect` and `bind` are denied except on ports the adapter declares (the gateway, for the acquisition probe only). |
+| Scopes (ABI ≥ 6) | No signal to, and no abstract UNIX socket of, any process outside the domain, which includes the worker. |
+| Fail closed | Below ABI 3, or if the kernel refuses any rule, the launcher exits 125 and the tool never runs. |
+
+**Supporting controls** (none of them is isolation on its own):
+- **Snapshot guard** (`engine/sandbox/snapshot.py`). It records the type, mode, size and inode of every snapshot entry.
+  After each tool it restores changed permission bits and fails that tool, discarding its output.
+- Tool output is read with `O_NOFOLLOW`, as a regular file only.
+- Each tool has its own home and tmp, so it cannot plant configuration for the next tool.
+- The process group is killed and orphans are swept.
+- The worker stays non-dumpable.
+
+**Real limitations** (residual risk, §10):
+- Landlock does not cover `chmod`, `chown`, `utimes` or xattrs. The snapshot guard mitigates this by detecting,
+  restoring and failing the tool. The guard is a detection control, not a prevention.
+- UDP is not covered by Landlock (ABI 7). The scanner network has no route out and its DNS answers only service names.
+- The isolation depends on the host kernel: ABI ≥ 3 is required, ≥ 6 for the signal scope (H-30). This workstation
+  offers **ABI 7**.
+- A tool can still read the shared read-only snapshot and the system paths. That is its job.
+
+The integrity of scanner configurations has three layers:
+- engine code and image-baked configuration are on the read-only root filesystem (`EROFS`) and read-only under
+  Landlock;
+- per-tool configuration and caches live in the tool's own home, which other tools cannot write;
+- ADR-018 still forbids repository-controlled configuration.
+
+**Tests (ST-ISO-01…04):**
+- `scanner/tests/test_isolation.py`:
+  - rulesets applied in forked children;
+  - the `isolation-probe`, `symlink-output` and `orphan-hang` scenarios against real subprocesses;
+  - kernel refusals;
+  - the launcher's exec path.
+- The isolation section of `engine_check.py`: §6.1.
+
+### 4.4 Workspace cleanup (3.4)
+
+**Design.**
+- **`remove_tree` confirms.** It returns only when `os.path.lexists` says the path is gone, with up to 3 attempts.
+- **Symlinks.** They are unlinked, never followed (`shutil.rmtree` uses `openat`/`unlinkat`); that applies to the
+  workspace root itself too.
+- **Read-only or untraversable directories** made by a tool get their owner bits back before the retry.
+- **Errors are never ignored.** They are collected as exception types only, never file names, and raised as
+  `WORKSPACE_WIPE_FAILED` with the residual entry count.
+- **The scanner reports, the backend retries.**
+  - A job publishes `workspace_wiped=false`.
+  - Purge answers 500 until the wipe is confirmed.
+  - The backend records "scanner workspace wipe NOT confirmed" in the timeline and retries the purge.
+- **New analyses are blocked** while a residual workspace exists. The scanner first tries to remove leftovers. If it
+  cannot, it refuses the job with `503 WORKSPACE_RESIDUAL` and reports `residual_workspaces` in its health. The
+  maintenance loop keeps retrying.
+- **No claim without evidence.** A discard is reported complete only when both the SonarQube and the scanner cleanups
+  are confirmed (§4.1).
+
+**Negative tests (ST-DATA-08):**
+- `test_workspace.py`:
+  - wipe failure reported, never ignored;
+  - errors carry no file names;
+  - an untraversable tree is removed;
+  - a symlinked workspace is unlinked and its target untouched;
+  - leftovers are removed while live jobs and uploads are kept.
+- `test_jobs.py`:
+  - a failed wipe is reported and blocks new jobs;
+  - a crash leftover is removed before a new job;
+  - `purge-all` reports unconfirmed wipes.
+- `test_api.py` (scanner): an unconfirmed purge answers 500.
+- `test_manager.py`: an unconfirmed scanner wipe is reported.
+
+### 4.5 Defects found during the review and the validation
+
+| Defect | Found by | Fix |
 |---|---|---|
-| S1 Plain `docker compose up -d` on empty volumes (no make, no wait) | 71× 503/down, **22× 503/true**, 5× 503/false, then 200/false after 511 s | PASS. The default password was live inside SonarQube for about 22 samples while the published port answered 503. |
-| S1b Port override 3101 | `public_origin`, OAuth URIs, CSP and the published binding all on 3101. `Host: 127.0.0.1:3000` → 400. | PASS |
-| S2 SonarQube container restart | Closed within 4 s, reopened after re-verification (272 s) | PASS |
-| S3 Backend restart (gate state is in memory) | Closed (backend down → 503), reopened 30 s later | PASS |
-| S4 Configuration failure: admin password drifted inside SonarQube, then SonarQube restarted | 42× 503/down, **26× 503/false while verification failed**. Backend logged the failure without the password. After the password was restored, the gate reopened in 38 s (backoff). | PASS |
-| S5 Docker restart, simulated by killing and starting every container of the project | Closed (000/503), reopened after verification (139 s) | PASS |
-| S6 Interrupted bootstrap: fresh volumes, backend killed the moment SonarQube first reported UP, while `admin:admin` was valid | 503 with the backend down. 3× 503/true, 2× 503/false, then 200/false after the restarted backend completed the bootstrap. | PASS |
-| Invariant across every sample | 0 violations | **PASS** |
+| nginx blocked `api/users/current`, so the SonarQube UI stopped at "Application failed to start". HTTP-level checks had passed. | The browser test (H-29: the UI must render) | The block-list allows exactly `api/users/current`; `api/users/current/x` stays 404. Checked in `net-check`. |
+| The `api/v2` user-management and authorization APIs were not in the block-list | Review of the SonarQube 26.x API | `api/v2/users-management` and `api/v2/authorizations` → 404, checked in `net-check` |
+| `test_expiry_and_explicit_close_race` was timing-dependent: a 1 s window could expire during setup under coverage | `make check` | Deterministic: long window, explicit expiry call racing two closes |
+| The isolation probe targeted another tool that was not selected, so "denied" was `ENOENT`, not a Landlock refusal | Review of the probe's notes | The other tool is selected, the uploads directory exists, and the tests require `EACCES` |
+| The `sandbox` coverage floor fell to 86 %: the Landlock code ran only in subprocesses | `make check` | `coverage` subprocess measurement (`patch = fork, _exit, execv`, `parallel`, `combine`) and in-process forked tests. Now 98 %. |
+| Files written from the Windows host got CRLF line endings, which ShellCheck reported (SC1017) | `make check` | Converted to LF. Host-side edits now write bytes. |
 
-A real Docker Desktop restart was **not** performed: it would have stopped the other project's containers. S5 is the
-closest simulation allowed.
+## 5. Consolidated tests of the final version (review item 4)
 
-### 2.2 Worker secret isolation (1.2)
+One script ran every step in sequence on one build. Code fingerprint `ebb5bd8a7b33ec05` at the start and the end. The test overlay
+was used (`DSP_COMPOSE_TEST=1`, synthetic analyses, retention 60 s).
 
-**Delivery change.**
-- Phase 01 delivered the worker secret through `scanner.env` (the environment). Phase 02 replaces this.
-- `make bootstrap` derives `worker_secret_sha256`, and only that file is mounted in the scanner.
-- The obsolete `scanner.env` is deleted only when it holds exactly the current secret. It was deleted on this
-  workstation.
-
-**Worker API checks (ADR-027).** Every request needs both:
-- the backend's network identity;
-- `Bearer <secret>`, compared in constant time with the verifier.
-
-**Unchanged protections.** The worker stays non-dumpable and a child subreaper. Tools get an allowlisted environment.
-
-**Evidence.**
-
-| Probe | Where | Result |
-|---|---|---|
-| `/run/secrets` contents | inside a tool process (`secret-probe`), and `docker exec` | `worker_secret_sha256` only |
-| `/proc/1/environ`, `/proc/1/mem` of the worker | tool process, and same-UID `docker exec` | denied |
-| Secret in any readable `/proc/*/environ` | tool process | 0 hits (0 readable) |
-| `SECRET`/`TOKEN`/`PASSWORD` keys in the tool environment | tool process | 0 |
-| Secret in `docker inspect` (scanner, backend), exec environment, `/run /tmp /workspaces /opt/dsp /etc`, worker cmdline | host | absent |
-| Worker API from the tool: loopback, the service name, and with the verifier as bearer | tool process | 403 / 403 / 403 |
-| Worker API from SonarQube **with the real secret** | `docker exec` | 403 (wrong peer) |
-| Backend: no secret / wrong / right | `docker exec` | 401 / 401 / 200 |
-
-Healthchecks don't need the secret: `/livez` is loopback only. Auxiliary processes (`engine.healthcheck`,
-`egress_probe`, tools) never receive it.
-
-### 2.3 Backend API isolation (1.3, F-03/T-25, ST-NET-11)
-
-**Mechanism (ADR-027).**
-- `PeerGuardMiddleware` admits `/api/*` and `/internal/sonar-gate` only from the frontend's address, as resolved
-  through Docker DNS.
-- `/livez` is admitted only from loopback. Everything else gets 404.
-- No header takes part in this decision.
-- nginx now listens only on its `public` network address. Without this, SonarQube could have used nginx on `sonar-ui`
-  as a relay and inherited the frontend's identity.
-
-**ST-NET-11 evidence.**
-- From the scanner and from SonarQube, with forged `Host`, `Origin`, `Sec-Fetch-Site: same-origin`,
-  `X-DSP-Request: 1` and `X-Forwarded-For`:
-  - `GET /api/health`, `/api/status`, `/api/analyses`, `/api/config` → **403**;
-  - `POST /api/analyses`, `/api/uploads` → **403**;
-  - `GET /internal/sonar-gate` → **403**.
-- `sonarqube → frontend:8080` (over `sonar-ui`) and `backend → frontend:8080` (over `edge`): connection refused.
-
-### 2.4 SonarQube trust boundary (1.4)
-
-| Aspect | Finding | Control implemented |
-|---|---|---|
-| Cookies | Same origin, so the future platform session cookie would be sent to SonarQube and readable by SonarQube scripts if not `HttpOnly` | `Cookie` and `Authorization` stripped toward SonarQube, `Set-Cookie` hidden. Phase 04 cookie must be `HttpOnly` (SECURITY §4). |
-| Same-origin requests | A script in a SonarQube page can `fetch('/api/…')` with the right `Origin` and `X-DSP-Request`, which passes ADR-024 | Extra CSP on `/sonarqube/`: `connect-src` and `form-action` limited to `http://127.0.0.1:<port>/sonarqube/` and `http://localhost:<port>/sonarqube/`, plus `frame-ancestors 'none'` and `object-src 'none'` |
-| Window handles | `window.open` of the SPA from SonarQube | SPA `COOP: same-origin`, SonarQube `COOP: same-origin-allow-popups`, so the SPA is isolated in its own browsing context group (H-27) |
-| Framing | — | SPA and API: `frame-ancestors 'none'`, `X-Frame-Options: DENY`. API: `CORP same-origin`, `sandbox` CSP. |
-| Admin endpoints | Login and admin UI reachable through the proxy | GET/HEAD only (POST → 405). `sessions`, `oauth2`, `account`, `admin`, `api/authentication`, `api/user_tokens`, `api/users`, `api/permissions` → 404. The admin password sent through the proxy is refused (header stripped). |
-| Native UI | Preserved: anonymous read-only browsing (ADR-008). No administrative login added to the platform. | 31/31 page assets load. `api/system/status` reachable. |
-
-**Residual risk (T-27).** CSP path matching is ignored after a redirect, and the protection depends on browser CSP
-and COOP behaviour. Full isolation needs a separate origin. That changes ADR-012, so it is **proposed, not
-implemented**: ADR-028, options A/B/C, recommendation C (`sonar.localhost`), with fallback B (second loopback port).
-This is the stop-and-ask case of the instructions.
-
-### 2.5 Port configuration (1.5)
-
-`DSP_PUBLIC_PORT` (default 3000; digits only, 1–65535) drives:
-- the Compose publish (`127.0.0.1:<port>:8080`);
-- the nginx Host allowlist and the SonarQube CSP, both rendered by the entrypoint;
-- the backend's allowed hosts and origins, and `public_origin`;
-- the OAuth redirect URIs `http://127.0.0.1:<port>/api/providers/{github,azure-devops}/callback`, exposed by
-  `/api/config` for Phase 04.
-
-Verified on 3101 (S1b) and 3100: the CSP, `/api/config` and the published binding all follow the port, and a
-foreign-port Host gets 400.
-
-## 3. Phase 02 implementation
-
-| Area | Implementation |
-|---|---|
-| Contracts | `shared/dsp_common/contracts.py` (Pydantic v2, contract v1), `netid.py`. Ten JSON Schemas generated in `shared/schemas/`, with a drift test. |
-| Worker API | Pure-ASGI guard: peer, bearer and body limits. Jobs: create, scan, status, cancel, results, purge, purge-all. Uploads: PUT, DELETE. Adapters, health. Startup sweep, maintenance loop (reaping, upload expiry), purge-all at shutdown. |
-| Workspace Manager | Per-job tmpfs tree, path validation, capacity accounting (quota 1 GiB), wipe-before-terminal, startup wipe. |
-| Adapters | `ScannerAdapter` protocol, `AdapterRegistry`, `FakeAdapter`. Fake adapters are registered only in test mode. Scenarios: succeed, findings, limited, fail, invalid-output, timeout, slow, not-applicable, orphan, output-flood, memory-hog, egress-attempt, secret-probe. |
-| Executor | `Executor` interface and `SequentialExecutor`: per-tool status, findings cap, deadlines, cancel. |
-| Subprocess runner | argv-only (`shell=False`), new session and process group, rlimits (AS, FSIZE, NOFILE, NPROC, CORE=0), timeouts with SIGTERM→SIGKILL of the group, orphan reaping (subreaper), scrubbed env, `cwd` outside the source, output caps. |
-| Backend state machine | QUEUED → ACQUIRING → SCANNING → FINALIZING → COMPLETED/PARTIAL/FAILED/CANCELLED. Single active analysis. Polling of the scanner; instance change → `SCANNER_RESTARTED`. |
-| Classification | `classification.py` (ADR-023), with the limitation notice on every result. |
-| SSE | `/api/analyses/{id}/events`: snapshot first, events on change, 15 s keep-alive, at most 8 subscribers, `removed` event on purge. |
-| Cancel, timeouts, isolation | Cancel in every phase. The tool's process group is killed, and its workspace is wiped before `CANCELLED` is published. A tool failure marks only that tool. |
-| Retention | `terminal + 3600 s`, Discard (409 while active), purge order: SonarQube cleanup → scanner purge (retried) → drop. Startup reconciliation: `purge-all` with backoff before `ready`. |
-| Upload path | Streaming multipart parser: one `file` part, exact 200 MiB cap. Chunked PUT to the scanner tmpfs, where the cap is applied again. Single-use `upload_id` (TTL 900 s). Phase 02 acquisition of an upload fails with `EXTRACTOR_NOT_AVAILABLE`. |
-| Limits | API rate limits (analyses 10/min, uploads 10/min, actions 60/min). Body limits: nginx 1 MiB, uploads 201 MiB; worker per-route limits. Findings and result caps. Retained jobs in the scanner ≤ 8. |
-| Egress gateway (ADR-021) | `asyncio` and standard library only, see §4.3. |
-
-## 4. Architecture as implemented
-
-### 4.1 Containers and networks
-
-The topology is unchanged: five containers and six networks (ADR-025 `public` approved). Changes:
-
-| Change | Detail |
-|---|---|
-| Backend `:3128` | The egress gateway, beside the API on `:8000`. One process, one Uvicorn worker. |
-| nginx listener | Bound to the `public` address only. The entrypoint takes it from the single default route and fails closed if it is ambiguous. |
-| Scanner secrets | `worker_secret_sha256` only. No `env_file`. |
-| Test overlay | `deploy/compose.test.yaml` (`DSP_TEST_MODE=1`, retention 20 s, re-verification 30 s). Bounded in code, rejected outside test mode. |
-
-### 4.2 Internal authorization (ADR-027)
-
-| Listener | Accepts |
-|---|---|
-| backend `/api/*`, `/internal/sonar-gate` | frontend address |
-| backend `/livez` | loopback |
-| backend `:3128` | scanner address, inside a window, `Basic dsp:<window token>` |
-| scanner `:8080` (all but `/livez`) | backend address and bearer (verifier) |
-| nginx `:8080` | connections to the `public` address only |
-
-### 4.3 Analysis and egress flow
-
-1. `POST /api/analyses`. The backend validates the request in this order:
-   1. readiness;
-   2. the single slot;
-   3. that test features are used only in test mode;
-   4. that the egress host is in the allowlist;
-   5. the tool selections;
-   6. the upload.
-2. If the request includes an egress probe (test mode, in place of git), the backend opens an acquisition window. The
-   window allows exactly one host on port 443, must be in `DSP_EGRESS_GIT_HOSTS`, lasts ≤ 600 s and has its own token.
-3. The backend calls `POST /jobs`; the scanner acquires (Phase 02: synthetic files, or the CONNECT probe) and reaches
-   `ACQUIRED`.
-4. The backend calls `close_window()`. Every tunnel is aborted and its task awaited. `SCANNING` starts only when
-   `window is None` and `open_tunnels == 0`. The `state_blocks_egress` callback refuses any CONNECT during SCANNING
-   and FINALIZING.
-5. `POST /jobs/{id}/scan`. The sequential executor runs; the backend polls status (1 s) and publishes SSE.
-6. Results → classification → retention. The scanner copy is purged as soon as the results are in.
-
-**Gateway rules.**
-- CONNECT only (other methods 405). The caller must be the scanner (403) and a window must be open (403); the window
-  token is required (407).
-- Port 443 only. Host names must be LDH names whose last label starts with a letter, so IP literals are refused.
-- DNS is resolved by the gateway. Every answer must be public (loopback, RFC 1918, link-local and metadata, CGNAT,
-  ULA, mapped/6to4/Teredo/NAT64 forms are refused), and the gateway connects to the address it validated.
-- Limits:
-  - 64 MiB up and 1 GiB + 64 MiB down per tunnel;
-  - 8 tunnels per window, 16 connections in total;
-  - a 200-entry decision log holding the host, port, decision and byte counts only;
-  - closure records.
-
-## 5. Files changed
-
-**Shared (new)**
-- `shared/dsp_common/{contracts,netid,export_schemas}.py`
-- `shared/schemas/*.schema.json`
-
-**Scanner**
-- New:
-  - `engine/{config,jobs,uploads,workspace,inventory,egress_probe}.py`
-  - `engine/adapters/`, `engine/executor/`, `engine/sandbox/`
-  - tests: `conftest`, `test_{api,contracts,executor,jobs,netid,process_security,runner,uploads,workspace}.py`
-- Modified: `engine/__main__.py`, `engine/process_security.py`, `engine/worker_api/app.py`, `Dockerfile` (root
-  context, coverage floors), `pyproject.toml`, `requirements-dev.lock`.
-- Replaced:
-  - `scanner/.dockerignore` → `scanner/Dockerfile.dockerignore`
-  - `tests/test_worker.py` → `test_api.py`
-
-**Backend**
-- New:
-  - `app/analyses/`, `app/api/`, `app/egress/`, `app/internal/`
-  - `app/core/{asgi,clock,peers,ratelimit}.py`
-  - `app/sonar/{admin,gate}.py`
-  - tests: `conftest`, `test_{api,classification,config,gate,gateway,http_client,manager,multipart,peers,policy}.py`
-- Modified:
-  - `app/core/{config,guards,logging}.py`
-  - `app/{main,healthcheck}.py`
-  - `app/sonar/bootstrap.py`
-  - `tests/{test_guards,test_logging}.py`
-  - `Dockerfile`, `pyproject.toml`, `requirements-dev.lock`
-- Replaced: `backend/.dockerignore` → `backend/Dockerfile.dockerignore`.
-
-**Deploy**
-- `compose.yaml`; new `compose.test.yaml`.
-- nginx: `nginx.conf`, `entrypoint.sh`, new `snippets/proxy-backend.conf`.
-- Scripts: `bootstrap`, `check`, `harden-check`, `lib`, `net-check`, `reset`, `up`.
-- New tests: `deploy/tests/{engine_check.py,gate_check.sh}`.
-- `secrets/README.md`.
-
-**Docs and root**
-- Docs: `ARCHITECTURE`, `DECISIONS` (ADR-025/026 approved, ADR-027, ADR-028), `IMPLEMENTATION-PLAN` (H-23
-  superseded, H-27…H-29), `RUNBOOK`, `SECURITY`, `TESTING-STRATEGY` (ST-NET-12, ST-SQ-06/07, ST-SEC-05, commands),
-  `THREAT-MODEL` (T-25 closed, T-27…T-29, new data flows), this report.
-- Root: `README.md`, `CLAUDE.md` (current phase), `VERSIONS.md` (`coverage`), `Makefile` (`up-test`, `test-int`,
-  `test-gate`).
-
-**Code size**
-- Backend: 2,903 lines of application code, 2,432 lines of tests.
-- Scanner: 2,446 lines of application code, 1,632 lines of tests.
-- Shared: 462 lines.
-
-## 6. Contracts and endpoints
-
-### 6.1 Browser API
-
-Reached through nginx and served to the frontend peer only. The ADR-024 guards apply.
-
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/api/health`, `/api/config`, `/api/status`, `/api/scanners` | `config`: public origin, OAuth redirect URIs, retention, test mode |
-| POST | `/api/analyses` | 202 `AnalysisView`. 409 `ANALYSIS_ACTIVE`, 400 validation codes, 429. |
-| GET | `/api/analyses`, `/api/analyses/{id}`, `/api/analyses/{id}/results` | Results always carry the limitation notice |
-| GET | `/api/analyses/{id}/events` | SSE |
-| POST | `/api/analyses/{id}/cancel`, `/api/analyses/{id}/discard` | discard 204; 409 while active |
-| POST | `/api/uploads` | multipart, 201 `UploadAccepted` |
-| GET | `/api/test/egress` | test mode only: gateway snapshot |
-| GET | `/internal/sonar-gate` | nginx `auth_request` only: 204/403 |
-| GET | `/livez` | loopback only |
-
-### 6.2 Worker API
-
-Served to the backend peer only, with the bearer secret.
-
-| Method | Path |
-|---|---|
-| GET | `/health`, `/adapters`, `/jobs/{id}`, `/jobs/{id}/results` |
-| POST | `/jobs` (202), `/jobs/{id}/scan` (202), `/jobs/{id}/cancel`, `/jobs/{id}/purge` (204), `/purge-all` |
-| PUT, DELETE | `/uploads/{id}` (201, 204) |
-| GET | `/livez`, loopback only |
-
-### 6.3 Schemas and states
-
-The schemas in `shared/schemas/` cover `JobRequest`, `JobStatus`, `JobResults`, `AdapterInfo`, `WorkerHealth`,
-`Finding`, `CreateAnalysisRequest`, `AnalysisView`, `AnalysisResults` and `UploadAccepted`.
-
-The analysis states are the canonical ones of ARCHITECTURE §5.1, and so are the tool statuses, including
-`NOT_SELECTED` and `NOT_APPLICABLE`. Findings never affect classification.
-
-## 7. Test results
-
-### 7.1 Static checks and unit tests (`make check`, final code)
-
-All ten steps PASS:
-- Compose config: base and test overlay;
-- Hadolint: three Dockerfiles;
-- ShellCheck: scripts, test scripts, entrypoint;
-- backend test stage: Ruff, `mypy --strict`, pytest, coverage floors;
-- scanner test stage: the same;
-- frontend: tsc and Vite;
-- `nginx -t` with the generated includes;
-- secrets untracked.
-
-| Suite | Tests | Result |
-|---|---|---|
-| Backend | 254 | all pass |
-| Scanner | 160 | all pass |
-
-The scanner tests run in a real sandbox (real subprocesses, rlimits, process groups, a subreaper).
-
-### 7.2 Security checks against the running stack (`DSP_PUBLIC_PORT=3100`, test overlay)
-
-| Check | Result |
-|---|---|
-| `harden-check` (ST-HARD-01/02, incl. `:3128` not published) | PASS |
-| `net-check` | **90 PASS**, 1 WARN (frontend egress on Docker Desktop, H-26, known) |
-| `swap-check` (ST-DATA-03) | PASS: swap.max 0, never swapped, OOM at the limit; the control did swap |
-| `gate_check.sh` (ST-SQ-06) | PASS, §2.1 |
-
-`net-check` covers:
-- ST-NET-01/06/07/08/11/12;
-- ST-SQ-05/07;
-- ST-SEC-05 (container probes);
-- the communication matrix;
-- H-01;
-- ST-WEB-01/08 (partial), including the 1 MiB body limit (413).
-
-### 7.3 Engine integration (`deploy/tests/engine_check.py`, synthetic only)
-
-Run #2 used the build with the timeline fix and before the logging fix. **81/81 PASS in 2 min 39 s.**
-
-| Group | Evidence |
-|---|---|
-| Outcomes | COMPLETED; NOT_APPLICABLE + NOT_SELECTED → COMPLETED; PARTIAL (fail); PARTIAL (LIMITED + REDUCED coverage); FAILED (fail + invalid output); PARTIAL (TIMED_OUT); findings exit 1 → SUCCEEDED |
-| Isolation | Output flood and memory hog → those tools FAILED, the other tool SUCCEEDED. Scanner healthy, 0 restarts. |
-| Orphans | A detached grandchild (setsid) is killed with the group; no stray process remains |
-| Concurrency, Discard | Second analysis → 409 `ANALYSIS_ACTIVE`. Discard while active → 409. |
-| SSE, Cancel | SSE progress, then a terminal `CANCELLED` event. CANCELLED about 1 s after the request; tool processes gone; the next analysis is accepted at once. |
-| Secret probe | §2.2 |
-| Egress (ST-NET-02) | During SCANNING: direct TCP refused, no DNS, CONNECT 403 |
-| Egress (ST-NET-09) | `example.com` → 400 `EGRESS_HOST_NOT_ALLOWED`; no window opened |
-| Egress (ST-NET-06) | CONNECT `github.com:443` allowed in the window, TLS 1.3 handshake. Window closed and 0 tunnels after acquisition. |
-| Egress (ST-NET-10) | Lingering tunnel cut by `close_window` (`terminated=1`) at 1796657822.097; first tool started at 1796657822.117. Timeline: `window closed …; tunnels terminated=1; open=0` → `SCANNING`. |
-| Upload | 201. The analysis fails closed (`EXTRACTOR_NOT_AVAILABLE`), the `upload_id` is single use, non-multipart → 415. |
-| Discard, retention | Discard → 204, then 404 for the view and results. 20 s retention countdown → 404 after expiry. |
-| Crash recovery | Scanner restart mid-analysis → FAILED (`SCANNER_RESTARTED`/`SCANNER_UNAVAILABLE`), ready again. Backend restart → ready after reconciliation, analysis gone (404), no scanner process, `/workspaces` empty, a new analysis completes. |
-
-**Runs after run #2.** Each failure was investigated, and none was a product defect.
-
-| Run | Result | Cause | Fix |
+| # | Step (command) | Result | Log |
 |---|---|---|---|
-| #3 (final backend image) | 78 PASS, 2 FAIL | The cancel test waited for SSE events while the two slow tools finished, so the cancel arrived after completion. Test design. | Three slow tools, a shorter wait, and a precondition check that the analysis is still active. |
-| #4 | 80 PASS, 1 FAIL | The process probe listed Docker's own `python -m engine.healthcheck` exec. False positive. | Exactly that process is excluded. |
-| #5 | Interrupted | At 16:03:42 UTC every container on the host was stopped at the same instant, both `dsp` and `azure-cloudops`, each with its own stop signal: an external "stop all" (Docker events). Not caused by this work. | Containers not restarted, to respect that action. |
+| 1 | `make check`: Compose config, Hadolint ×3, ShellCheck, backend and scanner test stages (Ruff, `mypy --strict`, pytest, coverage floors), frontend `tsc` and Vite, `nginx -t`, secrets untracked | **PASS**, 10/10. Backend 277 tests and scanner 183 tests, all passed, none skipped. | `check.log` |
+| 2 | `make down`, then `DSP_PUBLIC_PORT=3100 make up-test` (full `dc build`) | **PASS**, healthy and gate open in 89 s (existing volumes) | `up.log`, `images.txt` |
+| 3 | `make harden-check` (ST-HARD-01/02) | **PASS**, 84 assertions: 15 per service, plus the published binding and the internal ports | `harden-check.log` |
+| 4 | `make net-check` | **PASS**, 120 assertions. 1 known WARN: frontend egress on Docker Desktop (H-26, ADR-025). | `net-check.log` |
+| 5 | `make swap-check` (ST-DATA-03) | **PASS**, 5 assertions: `memory.swap.max = 0`, tmpfs never swapped, writer OOM-killed at the limit; the swap-allowed control swapped | `swap-check.log` |
+| 6 | `make measure` at rest | 1.98 GiB, taken 2 min after healthy (≤ 3 GiB) | `measure-rest.log` |
+| 7 | `DSP_PUBLIC_PORT=3100 make test-int` (`engine_check.py`), with a memory sampler | **PASS**, 129/129 in 5 min 34 s. Peak 3.07 GiB. | `test-int.log`, `peak.log` |
+| 8 | `make test-browser` (H-27/H-29) | **PASS**, 26/26: 13 checks × Edge 158 and Firefox 161 | `test-browser.log` |
+| 9 | `make measure` after the tests | 1.75 GiB | `measure-after.log` |
+| 10 | `make test-gate` (ST-SQ-06), disposable project `dspgate` on 3101 | **PASS**, 26 assertions in S1–S6 (S1b on the `sonar.localhost:3101` origin). 0 invariant violations. `dspgate` removed afterwards. | `test-gate.log` |
 
-Across runs #3 and #4, every check passed on the final backend image. **A single consolidated green run with the
-final test script is still to be done** (`make up-test && make test-int`, about 3 min).
+**Notes on the run:**
+- The `dsp` stack was stopped before step 10, so two SonarQube instances never competed for the shared host's memory.
+  It was started again afterwards without a rebuild: healthy in 66 s.
+- In step 1 the backend and scanner test stages were rebuilt and executed. The frontend `build` stage and the image
+  used for `nginx -t` came from BuildKit's content-addressed cache, because their inputs had not changed since they
+  were built. Those layers are the product of exactly these inputs.
 
-### 7.4 Coverage of the integration tests
+The Phase 01 and Phase 02 regressions are in steps 1, 3, 4, 5, 7 and 10. The origin-isolation tests are in steps 4, 8
+and 10. The tests of the new corrections are in steps 1 (unit) and 7 (integration).
 
-| Test | Covered by |
+## 6. Isolation and cleanup evidence (review item 5)
+
+### 6.1 Same-UID isolation probe (ST-ISO-01…03, `engine_check.py`)
+
+Setup:
+- The `isolation-probe` tool (`fake-alpha`) runs first. `fake-beta` and `fake-gamma` run after it, so their
+  directories exist.
+- The scanner reports Landlock ABI 7, on kernel 6.18.58.
+- Every action targets an **existing** path, so a denial comes from Landlock.
+
+| Action from inside a tool | Result |
 |---|---|
-| ST-NET-04/05/08 in-window cases: SSRF matrix, DNS rebinding with a flipping resolver, allowlisted host that is not the window target | Gateway unit tests against the real listener (`test_gateway.py`, `test_policy.py`) |
-| ST-DATA-04 (capacity overflow) | Unit level |
-| ST-ZIP-04 (upload cap) | Unit level, exact cap in the backend and the scanner. A 200 MiB upload through nginx was not run. |
+| Write, truncate, create, unlink and rename in the snapshot | Denied: `EACCES` ×5 |
+| Hard link out of the snapshot | Denied: `EXDEV`. Landlock refuses `REFER` across rule boundaries. |
+| Write through a symlink the tool created in its own directory | Denied: `EACCES` |
+| Write another tool's result, plant a file in its home | Denied: `EACCES` ×2. The paths exist: `fake-beta` is selected. |
+| List the job directory, the workspaces root, `/run/secrets` | Denied: `EACCES` ×3. Listing the uploads directory: `ENOENT` in this run, because no upload existed yet. The unit test creates the directory and requires `EACCES` (`test_isolation_probe_is_contained`, step 1). |
+| Write `/tmp`, write the engine code | Denied: `EACCES` (`/tmp`) and `EROFS` (engine code, read-only root filesystem) |
+| Create a FIFO | Denied: `EACCES` |
+| Signal the worker | Denied: `EPERM` (Landlock signal scope) |
+| Read the worker's `environ` and `mem`, read its fd targets | Denied: `EACCES` ×3 |
+| TCP connect to the worker API on loopback | Denied: `EACCES` (Landlock TCP rule) |
+| `chmod 000` on a snapshot file (not a Landlock right) | Allowed. Detected and reverted by the worker. The probe was marked `FAILED` ("the tool altered the snapshot: its output is discarded"). |
+| Symlink inside its own directory | Allowed (harmless: the write through it is denied) |
+| The next tools | `fake-beta` and `fake-gamma` SUCCEEDED on the intact snapshot. No `/tmp` residue in the scanner. |
+| Output planted as a symlink to a secret, or as a FIFO (ST-ISO-02) | Never followed or opened. The tool FAILED ("no output file"); nothing secret in the view. |
+| Detached grandchild after a timeout and after a cancel (ST-ISO-03) | TIMED_OUT, then CANCELLED. Orphans killed both times, no process left. |
+| Residual workspaces after the isolation runs | 0 |
 
-The ST-NET-04/05/08 in-window cases cannot be driven at integration level: only the scanner holds a window token, for
-about 1 s.
+The worker-secret probe from inside a tool (correction 1.2) passed every check: 9 notes, all denied, absent or 0. It covers:
+- `/proc/1/environ` and `/proc/1/mem`;
+- `/run/secrets`;
+- the verifier file;
+- the environment;
+- the worker API, both on loopback and through the service name.
 
-## 8. Coverage
+### 6.2 SonarQube cleanup against the real SonarQube (ST-DATA-07, `engine_check.py`)
 
-Final runs; the floors come from TESTING-STRATEGY §3 and are enforced in the Dockerfile test stages.
+The test pauses and resumes only the `dsp` SonarQube container.
+
+| Scenario | Observed |
+|---|---|
+| Discard with SonarQube up | Project and token present, and the project browsable anonymously (200) on the SonarQube origin. Discard → **204**. Project and token confirmed absent by search; the project URL → 404. |
+| Discard while SonarQube is paused | Discard → **202** `{"cleanup": "PENDING", "pending": ["sonarqube"]}`. View and results → **410** `ANALYSIS_DISCARDED` ("cleanup PENDING: sonarqube"). `/api/status` → `pending 1, failed 0`. SonarQube origin → **503** while pending. |
+| Recovery after unpausing | Cleanup reconciled: project and token confirmed absent. The SonarQube origin reopened, and the discarded analysis settled to 404. |
+| Expiry (retention 60 s) | Analysis purged and its project and token confirmed deleted, about 69 s after the analysis ended |
+| Retention boundary: two retained analyses with projects; SonarQube paused until the gate saw it unavailable, then resumed, which forces a re-verification sweep | The re-verification sweep **kept** both retained analyses' projects and tokens, and both analyses were still served (200) after the gate reopened |
+| Backend restart | The empty registry and the absence of live analyses mean every orphaned `dsp-*` project and token is swept. Confirmed: none left. The origin reopened after the reconciliation. |
+
+### 6.3 Workspace cleanup
+
+- Unit tests: §4.4, all passing in step 1.
+- Integration (step 7):
+  - the scanner's health reported 0 residual workspaces after the isolation runs (timeouts, cancels, a tool that
+    altered the snapshot);
+  - after the scanner and backend restarts, `/workspaces` was empty and no tool process remained.
+
+### 6.4 Egress closure (ST-NET-10, ST-NET-02/06/09)
+
+| Check | Observed |
+|---|---|
+| ST-NET-02: a tool during `SCANNING` | Direct TCP to `1.1.1.1:443` refused, no DNS, gateway `CONNECT` 403 |
+| ST-NET-09: host outside `DSP_EGRESS_GIT_HOSTS` | 400 `EGRESS_HOST_NOT_ALLOWED`; no window opened |
+| ST-NET-06: acquisition | `CONNECT github.com:443` allowed in the window, TLS 1.3. Window closed and 0 tunnels afterwards. |
+| ST-NET-10: lingering tunnel | Close record `terminated=1, unconfirmed=0`. The tunnel ended at …853.6658, and the first tool started at …853.6892, 23 ms later. Timeline: `window closed (acquisition finished); tunnels terminated=1; open=0` → `SCANNING`. |
+
+The races in review item 3.2 (expiry against close, `CONNECT` against close, a tunnel still connecting, a tunnel ignoring cancellation) cannot be timed deterministically against a live stack. They are covered by the ST-NET-13 unit tests against the real listener (§4.2), all passing in step 1.
+
+## 7. Browser validation (review item 6; H-27, H-29, ST-WEB-10)
+
+`make test-browser` ran headless in every installed browser, each with a throw-away profile, against the stack of
+step 2:
+
+| Browser | Engine and driver |
+|---|---|
+| Microsoft Edge 158 (HeadlessChrome/158) | Chromium, DevTools protocol |
+| Mozilla Firefox 161 | Gecko, WebDriver BiDi |
+
+Each check below ran in both browsers:
+
+| Check | Expected | Result |
+|---|---|---|
+| H-29: `http://sonar.localhost:3100/sonarqube/` resolves without host configuration, and the UI renders (navigation present, page text) | renders | PASS ×2: navigation and project list rendered |
+| CSP violations while the SonarQube UI loads | 0 | PASS ×2: none |
+| The SonarQube origin carries no cookie after the UI loaded | none | PASS ×2 |
+| A cookie and a `localStorage` entry set on one origin are invisible on the other, both ways | not shared | PASS ×2, both directions |
+| `fetch` from the SonarQube origin to the platform `/api/status`, and from the platform to SonarQube's `api/system/status` | blocked | PASS ×2: `TypeError`, both directions |
+| Same-origin `/api/status` on the SonarQube origin | 404 | PASS ×2 |
+| The SPA's SonarQube link points to `http://sonar.localhost:3100/sonarqube/` | yes | PASS ×2 |
+| SonarQube framed by a loopback page that also frames a control page | control loads, SonarQube blocked by CSP `frame-ancestors` | PASS ×2: Chromium `chrome-error` attributed to CSP `frame-ancestors`; Firefox `neterror cspBlocked` |
+| `window.open` of SonarQube from the platform (COOP) | the opener is severed | PASS ×2: `closed=true` |
+| Platform `/sonarqube/` in a browser | redirected to the SonarQube origin | PASS ×2 |
+
+**Limitations of this evidence:**
+- **SSH tunnel not exercised.** H-29 through an SSH tunnel follows from the same mechanism: the browser resolves
+  `*.localhost` itself, and the tunnel forwards the same single port. It was not exercised here.
+- **Other browsers.** Google Chrome is not installed here; Edge is the installed Chromium browser. Safari is
+  outside this evidence.
+
+## 8. Final coverage (review item 7)
+
+Measured in step 1. The floors come from TESTING-STRATEGY §3 and are enforced by the Dockerfile test stages.
 
 | Package group | Floor | Measured |
 |---|---|---|
-| `backend/app/egress` | 90 % | **96 %** |
-| `backend/app/analyses` | 90 % | **93 %** (egress + analyses together: 95 %) |
-| `scanner/engine/sandbox` | 90 % | **97 %** |
+| `backend/app/egress` | 90 % | **95 %** |
+| `backend/app/analyses` | 90 % | **93 %** (egress and analyses together: 94 %) |
+| `scanner/engine/sandbox` | 90 % | **98 %**: `confine.py` 99 %, `runner.py` 99 %, `procs.py` 95 %, `snapshot.py` 100 % |
 | Backend total | 80 % | **90 %** |
-| Scanner total | 80 % | **95 %** |
-
-Excluded from measurement:
-- backend: nothing;
-- scanner: `fake_tool.py`, `egress_probe.py`, `__main__.py`, `healthcheck.py`. They run as separate processes and
-  are exercised by the integration tests.
+| Scanner total | 80 % | **95 %**, with subprocess measurement |
 
 Lowest modules:
-- backend `main.py` 51 % (process wiring, exercised by the integration tests);
-- `sonar/bootstrap.py` 69 % (exercised by `gate_check.sh` against a real SonarQube).
+- backend `main.py`, 51 %: process wiring, exercised at integration;
+- `sonar/bootstrap.py`, 69 %: exercised by `test-gate` against a real SonarQube.
 
-## 9. Security evidence (summary)
+The scanner excludes `fake_tool.py`, `egress_probe.py`, `__main__.py` and `healthcheck.py` from measurement. They run
+as separate programs and are exercised at integration.
 
-| Requirement | Status | Evidence |
-|---|---|---|
-| Default SonarQube password never reachable through the published interface | Verified in 6 scenarios, 0 invariant violations | `gate_check.log` |
-| Worker secret not obtainable by an analysis subprocess | Verified (probe from inside a tool) | `engine_check`, `net_check.log` |
-| Scanner and SonarQube cannot use the browser API, even with forged headers | Verified (ST-NET-11) | `net_check.log` |
-| Not only client-controlled headers | Identity is the TCP peer, so headers are irrelevant. Sound if H-28 holds (supported, not proven). | ADR-027 |
-| No external connection during SCANNING/FINALIZING; all tunnels terminated before scanners start | Verified (ST-NET-02, ST-NET-10 with timestamps) | `engine_check` |
-| Gateway not a generic proxy | Verified outside windows (ST-NET-07/08); in-window matrix verified at unit level | `net_check.log`, unit tests |
-| No Docker socket, privileged mode or added capabilities | Verified (ST-HARD-01) | `harden-check` |
-| No secrets in logs | Verified for the admin and drift passwords (S4) and the worker secret. Backend access log removed (bug fixed); nginx logs without query strings. | `gate_check.log`, `test_logging.py` |
-| Browser enforcement of the SonarQube CSP and COOP | **Not verified** (H-27, manual browser check) | — |
-
-## 10. Resource usage
+## 9. Resources (review item 8)
 
 | Measurement | Value |
 |---|---|
-| Memory at rest after `make up` (existing volumes) | **1.72 GiB**: SonarQube 1.54, PostgreSQL 0.08, backend 0.05, scanner 0.05, frontend 0.01. Target ≤ 3 GiB. |
-| Memory at rest after the test runs | 1.69 GiB |
-| Peak during the engine integration, summed per sample | **3.06 GiB** (3,130 MiB). Scanner 1,504 MiB, caused by the deliberate `memory-hog` tool, bounded by `RLIMIT_AS` 1.5 GiB. Target ≤ 6 GiB. |
-| Backend / frontend peak | 52 MiB / 10 MiB (limits 512 MiB / 64 MiB) |
-| Images | backend 201 MB, scanner 201 MB, frontend 102 MB |
-| Volumes | `sonarqube_data` 627 MB, `postgres_data` 142 MB |
-| `make up`, existing volumes | 144 s until the gate is open |
-| First start on empty volumes | 511 s until the gate is open. The host was loaded: Docker Desktop was shared with other projects, and SonarQube's Elasticsearch showed ~1 s GC pauses. The Phase 01 measurement was 174 s. |
-| Gate reopen | after a SonarQube restart: 272 s; after a backend restart: 30 s |
-| CPU at rest | backend and scanner < 1 %. Short backend spikes during the 30 s re-verification of the test overlay (production: 300 s). |
+| Memory at rest, step 6 | **1.98 GiB**: SonarQube 1.83, PostgreSQL 0.07, scanner 0.05, backend 0.04, frontend < 0.01. Taken 2 min after healthy, while SonarQube was still warming up. Target ≤ 3 GiB. |
+| Peak during the integration run (all five containers summed per sample) | **3.07 GiB** at 01:40:04, during the deliberate `memory-hog` tool: scanner 1.48 GiB, bounded by `RLIMIT_AS` 1.5 GiB. Per-service maxima: SonarQube 1,874 MiB, scanner 1,512 MiB, PostgreSQL 83 MiB, backend 53 MiB, frontend 8 MiB. 60 samples, about every 5 s. Target ≤ 6 GiB. |
+| Memory after the tests, step 9 | 1.75 GiB |
+| Start with a full rebuild and existing volumes | 89 s until healthy and the gate is open |
+| First start on empty volumes (`test-gate` S1) | 117 s until the gate opened. The baseline run took 511 s on a loaded host. |
 
 H-24, the 1 GiB snapshot with real tools, remains a Phase 03 measurement.
 
-## 11. Risks and limitations
+## 10. Residual risks (review item 9)
 
-1. **Same-origin SonarQube (T-27).** It is mitigated but not eliminated. ADR-028 needs a decision before Phase 03
-   puts untrusted analysis data into SonarQube.
-2. **H-27, browser behaviour.** CSP and COOP enforcement, and SonarQube UI usability under the extra CSP, were
-   verified only at HTTP level. A manual browser walkthrough is needed.
-3. **H-28.** Peer-address identity relies on `cap_drop: ALL` and Docker bridge behaviour. It is supported by tests,
-   not proven.
-4. **Availability trade-off of the gate.** Under CPU contention, SonarQube briefly reported a non-UP status: the
-   Elasticsearch GC pauses. The gate closed for about 12 s and reopened after re-verification. This is correct
-   fail-closed behaviour, but `/sonarqube/` can flicker to 503 on a loaded host.
-5. **H-26** (frontend egress on native Linux) is still open. On Docker Desktop the frontend has a route out
-   (accepted in ADR-025).
-6. **Untested at integration level.** Partly a sampling limit:
-   - a real Docker daemon restart (not allowed on a shared host);
+1. **Landlock gaps.**
+   - `chmod`, `utimes` and xattrs on the snapshot are detected and reverted, not prevented. The tool is failed.
+   - UDP is not covered; the scanner network has no route out.
+   - The kernel requirement is H-30: ABI ≥ 6 for full scope. On a host below ABI 3 the tools never run.
+2. **ADR-029 is Proposed.** If the owner rejects it, review item 3.3 reopens.
+3. **H-28** (peer address as identity) stays a hypothesis, checked continuously by `net-check` and `harden-check`.
+4. **SonarQube remanence (RR-3).** Deletion is logical and confirmed by search. Physical erasure in PostgreSQL and
+   Elasticsearch is not claimed.
+5. **Availability trade-off.**
+   - The gate closes while a cleanup is pending or SonarQube is not UP. On a loaded host the SonarQube origin can
+     answer 503 for a while.
+   - A `FAILED` cleanup keeps it closed until the cleanup succeeds.
+   - This is deliberate, fail-closed behaviour.
+6. **H-29 scope.** Verified in the installed Chromium and Firefox only. Not through an SSH tunnel, and not in Safari.
+7. **H-26** (frontend egress on native Linux) is still open. On Docker Desktop the frontend has a route out (accepted in
+   ADR-025).
+8. **Not run at integration level:**
+   - a real Docker daemon restart, which is not allowed on a shared host;
    - a 200 MiB upload through nginx;
-   - the in-window SSRF matrix (unit level only).
-7. **Consolidated integration run pending** (§7.3).
-8. **Tool processes run with the worker's UID.** They can read the verifier, which is useless, but not the worker's
-   memory or environment. A separate UID is impossible without `setuid` capabilities (H-23 history).
-9. **RR-1…RR-8** are unchanged. RR-3 (SonarQube remanence) is untouched: no real analysis data yet.
-10. **Deviations from the documents, all recorded.**
-    - nginx allows 201 MiB on `POST /api/uploads` only: the 200 MiB file plus the multipart envelope. Every other
-      route gets 1 MiB. The exact 200 MiB cap is enforced on the stream.
-    - The upload worker path is `/uploads/{id}` instead of `/jobs/{id}/intake`, because the upload precedes the job.
-      The docs are updated.
-    - The Trivy registry list in code is aligned with ARCHITECTURE §9: `googlecode.l.googleusercontent.com` was
-      added. H-06 stays provisional until Phase 03.
-    - `up.sh` no longer sequences the frontend after the bootstrap; the gate replaces that.
-    - `scanner.env` was deleted by `make bootstrap`. It was an obsolete copy of the secret.
+   - the in-window SSRF matrix, covered at unit level.
+9. **RR-1…RR-8** are unchanged.
 
-## 12. Acceptance criteria
+## 11. Acceptance criteria (review item 10)
 
-| Criterion (IMPLEMENTATION-PLAN Phase 02 and the owner's message) | Status |
+| Criterion (owner's review message and IMPLEMENTATION-PLAN Phase 02) | Status |
 |---|---|
-| Five containers, no own database, no real scanners, no providers, minimal frontend | Met (no frontend change) |
-| FR-ANL / FR-RET behaviour with the fake adapter (sequential execution, rejection of a concurrent analysis, all outcomes, cancel, timeouts, retention with a fake clock, discard, crash recovery) | Met: unit tests and integration |
-| Cancel: process group gone ≤ 10 s, workspace wiped ≤ 15 s | Met. CANCELLED about 1 s after the request, workspace wiped before the terminal phase. |
-| No workspace survives discard, expiry, cancel, failure or restart | Met: unit tests; `/workspaces` empty after restarts |
-| Gateway: 100 % of the ST-NET matrix refused outside windows; ST-NET-02…11 | Met. In-window cases at unit level (§7.4). |
-| Coverage ≥ 90 % on egress, analyses, sandbox; ≥ 80 % elsewhere | Met: 96 / 93 / 97; totals 90 / 95 |
-| Phase 01 regressions | Met: `check`, `harden`, `net`, `swap`, `measure` |
-| Corrections 1.1–1.5 | Met. 1.4 has a residual risk, with ADR-028 for decision. |
-| No commit, push or merge | Met |
-| No secrets, no unpinned dependency, no "validated" claim without evidence | Met. `coverage` is pinned with hashes, dev-only. H-27 and H-28 are marked as hypotheses. |
+| ADR-028 C: platform on `127.0.0.1:3000` by default, `sonar.localhost` on the same port, `DSP_PUBLIC_PORT`, five containers, anonymous read-only SonarQube, fail-closed startup | Met (§3; `harden-check`, `net-check`, `test-gate`) |
+| SonarQube virtual host does not forward to the API; platform does not serve the native UI; no shared cookies or credentials; no permissive CORS; Host validation | Met (§3; `net-check` ST-WEB-09, ST-SQ-07; unit tests) |
+| H-27 and H-29 in Chromium and Firefox | Met: Edge 158 and Firefox 161, 26/26 (§7) |
+| 3.1 Retries, registry, reconciliation, explicit discard failure, no access to pending projects, sweep spares live analyses; unavailability, recovery, restart, expiry validated; no database | Met (§4.1, §6.2) |
+| 3.2 Gateway closed only when confirmed; races handled; nothing suppressed; fail closed; negative and concurrency tests | Met (unit ST-NET-13; integration ST-NET-10, §6.4) |
+| 3.3 Snapshot, other adapters' results, other jobs, worker, symlinks, orphans, configuration integrity; limitations documented | Met (§4.3, §6.1). ADR-029 awaits approval. |
+| 3.4 Wipe confirmed and retried; new analyses blocked by a residual; no unproven discard; negative tests | Met (unit ST-DATA-08; integration residual 0) |
+| Consolidated run on the final code: check, up-test, test-int, harden, net, swap, gate, browser, regressions | Met: 10/10 steps, one build, unchanged fingerprint (§5) |
+| Coverage ≥ 90 % on egress, analyses and sandbox; ≥ 80 % elsewhere | Met: 95 / 93 / 98; totals 90 / 95 |
+| No Phase 03 work, no real scanners, repositories or credentials, no Windows/WSL2 change, no foreign container touched, five containers, no database, no added privilege, no commit | Met |
 
-## 13. GO/NO-GO for Phase 03
+## 12. GO/NO-GO for Phase 03 (review item 11)
 
-**Recommendation: conditional GO.** The engine, the gateway and the Phase 01 corrections are implemented and
-supported by evidence. Before Phase 03 starts, or at the latest before it analyses any untrusted repository:
+**Decision: GO for Phase 03.** Phase 03 still needs the owner's explicit gate approval. Phase 03 was not
+started, and the integration of the real scanners waits for that approval.
 
-1. **Owner decision on ADR-028.** Choose the separate SonarQube origin (option C or B), or explicitly accept option A
-   with the T-27 residual risk.
-2. **Owner approval of ADR-027** (network identity and verifier) and of the dev-only `coverage` dependency.
-3. **One consolidated integration run:** `DSP_PUBLIC_PORT=3100 make up-test && DSP_PUBLIC_PORT=3100 make test-int`.
-   It is expected to be green, given §7.3.
-4. **A manual browser check of `/sonarqube/` (H-27):** the UI works, the CSP is enforced, and the COOP split holds.
+**Basis:**
+- Review items 1–4 are implemented. Every step of the consolidated run on the final code passes: 10/10 steps, one
+  build, code fingerprint `ebb5bd8a7b33ec05` unchanged.
+- **ADR-028 option C works in real browsers.** H-27 and H-29 are confirmed in Chromium (Edge 158) and Firefox 161, so
+  option B is not needed.
+- **Cleanups are confirmed, not assumed.** SonarQube unavailability, recovery, expiry, the retention boundary and a
+  backend restart behave as specified against a real SonarQube. The workspace and gateway closures fail closed.
+- **Tools are isolated from each other and from the worker** by Landlock ABI 7. Every remaining gap is documented
+  (§4.3, §10).
+- Coverage floors and resource targets are met. No constraint of review item 5 was broken.
 
-None of these conditions blocks the start of Phase 03 planning. Phase 03 was not started.
+**Part of the owner's gate decision:**
+1. **ADR-029 (Landlock), Proposed.** Approving it makes the review item 3.3 control an approved decision. Rejecting it
+   reopens 3.3. In that case the recommendation becomes **NO-GO for analysing untrusted repositories**, because same-UID
+   tools would again be able to interfere with each other.
+2. **H-30** stays a hypothesis for hosts other than Docker Desktop. It is verified in Phase 08, and the scanner
+   reports its ABI at start.
+
+**Carried into Phase 03 (not blocking):**
+- the H-24 resource measurement with real tools and a 1 GiB snapshot;
+- the safe extractor (uploads fail closed until then);
+- project links through `Settings.sonar_project_url`;
+- RR-3 (SonarQube remanence) once real analysis data exists.
+
+---
+
+## Appendix A — Phase 02 baseline (2026-12-07)
+
+The baseline implementation that the final review builds on. Where the final review changed a behaviour, the change
+is noted here and described in §3–§4.
+
+### A.1 Phase 01 corrections
+
+| # | Correction | Mechanism | Tests |
+|---|---|---|---|
+| 1.1 | Fail-closed SonarQube startup | The backend owns the bootstrap. nginx serves SonarQube only through an `auth_request` to the backend's gate (`/internal/sonar-gate`: 204 open, 403 closed, backend down → 503). The gate opens only after a verified bootstrap on the running instance: default password replaced and rejected, anonymous write refused, telemetry off. It is re-verified every 300 s and on every instance change. Since the review, it also stays closed while a cleanup is pending (§4.1). | `test-gate`: six scenarios on a fresh installation, with a once-per-second invariant: never a published 200 while `admin:admin` is valid. |
+| 1.2 | Worker secret isolation | The scanner holds only the secret's SHA-256 verifier (`worker_secret_sha256`). There is no `env_file`; the obsolete `scanner.env` was deleted. The worker API also requires the backend's network identity (ADR-027). | Probes from a tool process and from `docker exec`: the secret is found nowhere, and the worker API refuses the tool. |
+| 1.3 | Backend API isolation (F-03/T-25, ST-NET-11) | `PeerGuardMiddleware` admits `/api/*` and `/internal/sonar-gate` only from the frontend's address, resolved through Docker DNS, and `/livez` only from loopback. No header takes part in the decision. nginx listens only on its `public` address. | Forged-header requests from the scanner and SonarQube → 403 |
+| 1.4 | SonarQube trust boundary | Same-origin interim mitigations in the baseline. **Replaced by ADR-028 option C in the final review (§3).** | `net-check`, `test-browser` |
+| 1.5 | `DSP_PUBLIC_PORT` | Default 3000 (digits only, 1–65535). It drives the Compose publish, the nginx host map and redirect, the backend's hosts and origins, and the OAuth redirect URIs. | 3100 (main stack), 3101 (`test-gate` S1b) |
+
+The `test-gate` scenarios:
+- S1: plain `docker compose up -d` on empty volumes;
+- S1b: port override;
+- S2: SonarQube restart;
+- S3: backend restart;
+- S4: admin password drifted;
+- S5: every container killed and started, as a Docker restart simulation;
+- S6: bootstrap interrupted when SonarQube first reports UP.
+
+A real Docker Desktop restart was not performed: it would stop other projects' containers.
+
+### A.2 Phase 02 scope
+
+| Area | Implementation |
+|---|---|
+| Contracts | `shared/dsp_common/contracts.py` (Pydantic v2, contract v1), `netid.py`. Ten JSON Schemas in `shared/schemas/`, with a drift test. |
+| Worker API | Pure-ASGI guard: peer, bearer and body limits. Jobs: create, scan, status, cancel, results, purge, purge-all. Uploads: PUT, DELETE. Adapters and health. Startup sweep, maintenance loop, purge-all at shutdown. |
+| Workspace Manager | Per-job tmpfs tree, path validation, capacity accounting (quota 1 GiB), confirmed wipe before the terminal phase (§4.4), startup wipe |
+| Adapters | `ScannerAdapter` protocol, `AdapterRegistry`, `FakeAdapter`, registered only in test mode. Scenarios: succeed, findings, limited, fail, invalid-output, timeout, slow, not-applicable, orphan, output-flood, memory-hog, egress-attempt, secret-probe. Added by the review: isolation-probe, symlink-output, orphan-hang. |
+| Executor | `Executor` interface and `SequentialExecutor`: per-tool status, findings cap, deadlines, cancel, snapshot guard |
+| Subprocess runner | argv only (`shell=False`), Landlock launcher (§4.3), new session and process group, rlimits (AS, FSIZE, NOFILE, NPROC, CORE=0), timeouts with SIGTERM→SIGKILL of the group, orphan reaping (subreaper), scrubbed environment, `cwd` outside the source, output caps |
+| Backend state machine | QUEUED → ACQUIRING → SCANNING → FINALIZING → COMPLETED/PARTIAL/FAILED/CANCELLED. One active analysis. Polls the scanner; an instance change → `SCANNER_RESTARTED`. |
+| Classification | `classification.py` (ADR-023), with the limitation notice on every result |
+| SSE | `/api/analyses/{id}/events`: snapshot first, events on change, 15 s keep-alive, at most 8 subscribers |
+| Retention | `terminal + 3600 s`, Discard (409 while active; 204/202/410 since the review, §4.1), startup reconciliation with `purge-all` before `ready` |
+| Upload path | Streaming multipart parser: one `file` part, exact 200 MiB cap. Chunked PUT to the scanner's tmpfs, where the cap is applied again. Single-use `upload_id` (TTL 900 s). Acquisition of an upload fails with `EXTRACTOR_NOT_AVAILABLE` until Phase 03. |
+| Limits | API rate limits. Body limits: nginx 1 MiB, uploads 201 MiB. Worker per-route limits. Findings and result caps. |
+| Egress gateway (ADR-021) | `asyncio` and the standard library only. `CONNECT` only, scanner only, window token. Port 443 only, LDH host names. The gateway resolves DNS itself and accepts only public addresses, then pins the validated address. Per-tunnel byte caps, 8 tunnels per window, 16 connections. Since the review, confirmed closure (§4.2). |
+
+### A.3 Internal authorization (ADR-027)
+
+| Listener | Accepts |
+|---|---|
+| backend `/api/*`, `/internal/sonar-gate` | the frontend's address |
+| backend `/livez` | loopback |
+| backend `:3128` (egress gateway) | the scanner's address, inside a window, with `Basic dsp:<window token>` |
+| scanner `:8080` (all but `/livez`) | the backend's address plus the bearer (checked against the verifier) |
+| nginx `:8080` | connections to its `public` address only |
+
+### A.4 Browser API
+
+Served through nginx, on the platform origin, to the frontend peer only. The ADR-024 guards apply.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/health`, `/api/config`, `/api/status`, `/api/scanners` | `config`: public origin, `sonarqube_url`, OAuth redirect URIs, retention, test mode. `status`: readiness, gate, cleanup counts. |
+| POST | `/api/analyses` | 202 `AnalysisView`. 409 `ANALYSIS_ACTIVE`, 400 validation codes, 429. The `egress_probe` and `sonar_probe` fields are accepted in test mode only. |
+| GET | `/api/analyses`, `/api/analyses/{id}`, `/api/analyses/{id}/results` | 410 `ANALYSIS_DISCARDED` while a discard's cleanup is pending |
+| GET | `/api/analyses/{id}/events` | SSE |
+| POST | `/api/analyses/{id}/cancel`, `/api/analyses/{id}/discard` | discard: 204 confirmed, 202 `PENDING`/`FAILED`, 409 while active |
+| POST | `/api/uploads` | multipart, 201 `UploadAccepted` |
+| GET | `/api/test/egress` | test mode only: gateway snapshot |

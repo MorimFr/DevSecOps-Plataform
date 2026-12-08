@@ -22,7 +22,8 @@ def check(method: str, path: str, headers: dict[str, str]) -> tuple[int, str] | 
 
 
 @pytest.mark.parametrize(
-    "host", ["", "evil.example", "127.0.0.1", "127.0.0.1:3001", "0.0.0.0:3000"]
+    "host",
+    ["", "evil.example", "127.0.0.1", "127.0.0.1:3001", "0.0.0.0:3000", "sonar.localhost:3000"],
 )
 def test_host_not_allowlisted_is_400(host: str) -> None:  # ST-WEB-01
     assert check("GET", "/api/health", {"host": host}) == (400, "host_not_allowed")
@@ -54,7 +55,10 @@ def test_json_write_missing_requirement(drop: str, expected: tuple[int, str]) ->
     assert check("POST", "/api/analyses", headers) == expected
 
 
-@pytest.mark.parametrize("origin", ["http://evil.example", "null", "http://127.0.0.1:3000.evil"])
+@pytest.mark.parametrize(
+    "origin",
+    ["http://evil.example", "null", "http://127.0.0.1:3000.evil", "http://sonar.localhost:3000"],
+)
 def test_cross_origin_write_refused(origin: str) -> None:
     assert check("DELETE", "/api/analyses/1", {**GOOD_WRITE, "origin": origin}) == (
         403,

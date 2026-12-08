@@ -1,7 +1,10 @@
 """Tool process runner (SECURITY section 5.4).
 
-* argv list only, never a shell; ``prlimit`` applies rlimits (address space, CPU, open files,
-  file size, no core dumps) before ``exec``, so no Python code runs between fork and exec;
+* argv list only, never a shell; the child first runs ``confine.py`` (Landlock: the tool's own
+  directories only, no TCP except allowed ports, no signal/ptrace towards the worker), which
+  executes ``prlimit`` (address space, CPU, open files, file size, no core dumps), which
+  executes the tool: no Python code of the worker runs between fork and exec. A missing or
+  too old Landlock makes the launcher exit 125: the tool never runs unconfined;
 * own process group per run (``process_group=0``); timeout or cancel sends SIGTERM to the group,
   then SIGKILL after a grace period;
 * after every run the orphan sweep kills whatever the tool left behind, including processes that
@@ -16,18 +19,22 @@ import contextlib
 import logging
 import os
 import signal
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from engine.sandbox import procs
+from engine.sandbox import confine, procs
 
 log = logging.getLogger("dsp.scanner.sandbox")
 
 PRLIMIT: Final = "/usr/bin/prlimit"
 DEFAULT_TERM_GRACE: Final = 5.0
+CONFINE: Final = Path(confine.__file__)
+# Root of the engine code (read-only for tools: the fake tool and the probes live there).
+CODE_ROOT: Final = str(Path(__file__).resolve().parents[2])
 
 
 class SandboxError(ValueError):
@@ -76,14 +83,23 @@ def _open_output(path: Path) -> int:
 
 
 class SandboxRunner:
-    def __init__(self, prlimit: str = PRLIMIT, term_grace: float = DEFAULT_TERM_GRACE) -> None:
+    def __init__(
+        self,
+        prlimit: str = PRLIMIT,
+        term_grace: float = DEFAULT_TERM_GRACE,
+        python: str = sys.executable,
+    ) -> None:
         self.prlimit = prlimit
         self.term_grace = term_grace
+        self.python = python
         self.active: set[int] = set()
         self.max_concurrent = 0
+        self.sandbox_abi = confine.abi_version()
 
-    def command(self, argv: Sequence[str], limits: Limits) -> list[str]:
+    def command(self, argv: Sequence[str], limits: Limits, policy: confine.Policy) -> list[str]:
+        launcher = [self.python, "-I", "-S", str(CONFINE), "--policy", policy.to_json(), "--"]
         return [
+            *launcher,
             self.prlimit,
             f"--as={limits.address_space_bytes}",
             f"--cpu={limits.cpu_seconds}",
@@ -105,8 +121,9 @@ class SandboxRunner:
         stdout: Path,
         stderr: Path,
         cancel: asyncio.Event,
+        policy: confine.Policy,
     ) -> RunOutcome:
-        full = self.command(argv, limits)
+        full = self.command(argv, limits, policy)
         out_fd = _open_output(stdout)
         err_fd = _open_output(stderr)
         started = time.monotonic()

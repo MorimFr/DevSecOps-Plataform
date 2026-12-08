@@ -51,6 +51,10 @@ filterwarnings = [
 [tool.coverage.run]
 branch = true
 source = ["engine", "dsp_common"]
+# The Landlock tests apply rulesets in forked children (never to the test process itself):
+# measure them too. Each process writes its own data file; the test stage combines them.
+parallel = true
+patch = ["fork", "_exit", "execv"]
 # Run as subprocesses (exercised by the tests, not measured) or entry points covered by the
 # integration checks.
 omit = [

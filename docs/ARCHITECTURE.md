@@ -45,10 +45,14 @@ VM). The UI is always served on `http://127.0.0.1:3000` on the machine running i
                         Host loopback only
                                │ 127.0.0.1:3000
 ┌──────────────────────────────▼─────────────────────────────────────┐
-│ frontend  (nginx-unprivileged, static React SPA)                   │
+│ frontend  (nginx, non-root, static React SPA) — two origins:       │
+│  Host 127.0.0.1|localhost:<port>  (platform)                       │
 │   /            → SPA assets                                        │
 │   /api/*       → backend:8000                                      │
+│   /sonarqube*  → 302 http://sonar.localhost:<port>/sonarqube/      │
+│  Host sonar.localhost:<port>  (SonarQube, ADR-028 option C)        │
 │   /sonarqube/* → sonarqube:9000  (sonar.web.context=/sonarqube)    │
+│   anything else → 404;  any other Host → 400                       │
 └──────────┬───────────────────────────────────────┬─────────────────┘
            │ net: edge (internal)                  │ net: sonar-ui (internal)
 ┌──────────▼──────────────────────────┐            │
@@ -76,7 +80,7 @@ VM). The UI is always served on `http://127.0.0.1:3000` on the machine running i
 
 | Container | Responsibility | Must never |
 |---|---|---|
-| `frontend` | Serve the SPA. The only published port (`127.0.0.1:3000`). Reverse-proxy `/api` and `/sonarqube`. Security headers. Host allowlist. Upload size cap. | Hold secrets. Reach the internet. |
+| `frontend` | Serve the SPA. The only published port (`127.0.0.1:3000`). Two virtual hosts on that port: the platform (SPA, `/api`) and SonarQube's own origin `sonar.localhost` (`/sonarqube`, ADR-028). Security headers. Host allowlist. Upload size cap. | Hold secrets. Reach the internet. |
 | `backend` | Public API for the SPA. Provider OAuth flows and the in-memory session/token store. Analysis lifecycle (state machine, single-slot lock, retention, purge, startup sweep). SonarQube administration via its Web API. Normalization post-processing, dedup, masking, report rendering. **Egress gateway** (ADR-021). | Parse or extract untrusted archives/repositories. Run analysis tools. Persist anything to disk. |
 | `scanner` | Worker API (core network only, shared-secret authenticated). Source acquisition into tmpfs. Running tool adapters sequentially with limits. Parsing tool output into normalized findings. Workspace wipe. | Have a direct route to the internet. Hold long-lived user tokens. Execute repository code. |
 | `sonarqube` | SonarQube Community Build: receive scanner reports, compute issues/hotspots/measures, serve the native UI (read-only for anonymous users, public `dsp-*` projects only). | Reach the internet. Be published on a host port. |
@@ -149,7 +153,8 @@ scanner/engine/
   inventory/    # language/ecosystem/IaC detection used for applicability and coverage
   executor/     # Executor interface; SequentialExecutor (MVP)
   adapters/     # gitleaks, semgrep, trivy, checkov, sonarqube
-  sandbox/      # subprocess runner: argv-only, process groups, rlimits, timeouts, env allowlist
+  sandbox/      # subprocess runner: argv-only, process groups, rlimits, timeouts, env allowlist;
+                #   confine.py: Landlock launcher per tool (ADR-029); snapshot.py: snapshot metadata guard
   normalize/    # per-tool parsers → normalized Finding
 ```
 
@@ -283,18 +288,26 @@ while the other tools keep running. Acquisition failure ends the analysis `FAILE
 Purge is idempotent and ordered:
 
 1. Set `PURGING` and block exports.
-2. Revoke the analysis token.
-3. Delete the SonarQube project.
-4. Call the scanner's `/jobs/{id}/purge`, which deletes the workspace.
-5. Drop the results from memory.
+2. Drop the results from memory; the analysis now answers `410 ANALYSIS_DISCARDED` (never its data) until every
+   cleanup below is confirmed, then 404.
+3. Register the SonarQube cleanup in the gate's in-memory registry (the gate closes), revoke the analysis token,
+   delete the project and **confirm** with a search that neither remains.
+4. Call the scanner's `/jobs/{id}/purge`. The scanner deletes the workspace and **confirms** it is gone (`lexists`),
+   retrying; otherwise it answers 500 and keeps refusing new jobs while the residual exists.
+5. A discard answers `204` only when both are confirmed; otherwise `202 {"cleanup": "PENDING"|"FAILED", "pending":
+   [...]}`. `/api/status` reports `cleanup.pending/failed`.
 
-Failed steps are retried with backoff and are also covered by the startup sweep.
+Failed steps are retried with backoff (SonarQube 2, 5, 10, 30, 60 s; `FAILED` after 8 attempts, still retried;
+scanner purge `FAILED` after 8). When SonarQube is (re)verified, a reconciliation sweep deletes every `dsp-*`
+project and token that does not belong to a live analysis (active or within retention) before the gate opens; a
+failed sweep keeps the gate closed. No database: the registry lives in the backend's memory and a backend restart
+falls back to that sweep.
 
 | Event | Effect |
 |---|---|
 | Scanner restart | tmpfs is gone. The workspace disappears automatically. |
-| Backend restart | All sessions, tokens and results are lost (by design). The startup sweep calls scanner `/purge-all`, deletes every `dsp-*` SonarQube project and revokes stale platform tokens. |
-| SonarQube/PostgreSQL restart | Configuration persists (volumes). `/sonarqube/` is closed (503) until the backend has re-verified the bootstrap for the running instance (fail-closed gate, Phase 02). When SonarQube is verified again, the backend's sweep removes any `dsp-*` project and platform token. |
+| Backend restart | All sessions, tokens and results are lost (by design). The startup sweep calls scanner `/purge-all`; the gate's first verification sweeps every `dsp-*` SonarQube project and platform token (none is live) before SonarQube is served. |
+| SonarQube/PostgreSQL restart | Configuration persists (volumes). The SonarQube origin is closed (503) until the backend has re-verified the bootstrap for the running instance (fail-closed gate, Phase 02). When SonarQube is verified again, the backend's sweep removes every `dsp-*` project and platform token that is not owned by a live analysis, and retries pending cleanups. |
 | Host reboot | All tmpfs is gone. The sweep runs at startup. |
 
 ## 6. Data model (normalized finding)
@@ -347,10 +360,14 @@ All tools run with `cwd` in a platform-owned directory, never inside the reposit
   current `dsp-*` project.
 - "Public" in SonarQube means *visible to anyone who can reach this instance*. It never means internet-public.
 - *(Phase 02)* The bootstrap is run and re-verified by the backend (on SonarQube start, instance change and every 5 min).
-  nginx serves `/sonarqube/` only while the backend's gate is open (`auth_request` → `/internal/sonar-gate`), so the
+  nginx serves SonarQube only while the backend's gate is open (`auth_request` → `/internal/sonar-gate`), so the
   default admin password is never reachable through the published port, even on a direct `docker compose up`. The
   proxy is read-only and credential-free (GET/HEAD; login, account and admin paths not served; `Authorization`,
-  `Cookie` and `Set-Cookie` removed). The same-origin residual risk and the proposed separate origin: ADR-028.
+  `Cookie` and `Set-Cookie` removed).
+- *(Phase 02 final review, ADR-028 option C)* The native UI has its own origin,
+  `http://sonar.localhost:<port>/sonarqube/`, on the same published port. The platform origin redirects
+  `/sonarqube*` there and never proxies SonarQube; the SonarQube origin never serves the platform API. The SPA reads
+  the URL from `/api/config` (`sonarqube_url`); project links use `dashboard?id=dsp-<id>` on that origin.
 
 ### 8.3 Data handling
 - SonarScanner uploads the analysed **source code** into SonarQube. It is stored in PostgreSQL and indexed in
@@ -389,6 +406,11 @@ All tools run with `cwd` in a platform-owned directory, never inside the reposit
 - Destinations are limited to the intersection of the explicit allowlists (Git hosts, Trivy registries) and the
   current window's single target.
 - It is always closed while scanners run.
+- *(Phase 02 final review, 3.2)* "Closed" means **confirmed**, not "no window object": the gateway keeps every tunnel
+  in a registry until its task has ended and both sockets are confirmed closed. The analysis is sealed before the
+  close (a `CONNECT` still connecting is refused), `close_window` aborts every live tunnel and fails closed
+  (`EGRESS_CLOSE_UNCONFIRMED`) if any cannot be confirmed within 5 s, and the analysis enters `SCANNING` only when the
+  gateway is quiescent. A new window is refused while tunnels remain (`EGRESS_NOT_SETTLED`).
 
 The gateway resolves DNS itself, rejects non-public addresses (SSRF classes in SECURITY §5.5) and connects to the IP it
 validated. That pins the IP and defeats DNS rebinding. It never decrypts TLS (CONNECT tunnel). It logs only the

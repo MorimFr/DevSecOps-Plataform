@@ -6,7 +6,9 @@
 tunnels (ADR-021 condition 4, RR-1).
 
 The workspace is wiped as soon as a job ends (done, cancelled or failed): only the normalized
-results stay in memory until the backend purges the job.
+results stay in memory until the backend purges the job. A wipe is confirmed (the path no
+longer exists); a failure is reported (``workspace_wiped=false``, purge answers 500) and the
+worker refuses new jobs while any residual workspace remains (Phase 02 review, 3.4).
 """
 
 from __future__ import annotations
@@ -41,13 +43,16 @@ from engine.config import WorkerConfig
 from engine.executor.sequential import PlannedTool, SequentialExecutor
 from engine.inventory import Inventory, build_inventory
 from engine.process_security import scrubbed_env
-from engine.sandbox.runner import Limits, RunOutcome, SandboxRunner
+from engine.sandbox.confine import Policy
+from engine.sandbox.runner import CODE_ROOT, Limits, RunOutcome, SandboxRunner
+from engine.sandbox.snapshot import SnapshotGuard
 from engine.uploads import UploadStore
 from engine.workspace import (
     Workspace,
     WorkspaceCapacityExceededError,
     WorkspaceError,
     WorkspaceManager,
+    WorkspaceWipeError,
 )
 
 log = logging.getLogger("dsp.scanner.jobs")
@@ -84,6 +89,11 @@ class JobConflictError(JobError):
     code = "INVALID_JOB_STATE"
 
 
+class WorkspaceResidualError(JobError):
+    status_code = 503
+    code = "WORKSPACE_RESIDUAL"
+
+
 class AcquisitionError(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -107,6 +117,7 @@ class Job:
     probe_task: asyncio.Task[RunOutcome] | None = None
     probe_cancel: asyncio.Event = field(default_factory=asyncio.Event)
     scan_started_at: float | None = None
+    workspace_wiped: bool = False
 
 
 class JobManager:
@@ -140,6 +151,16 @@ class JobManager:
                 return job_id
         return None
 
+    def _live_ids(self) -> set[str]:
+        return {job_id for job_id, job in self.jobs.items() if job.phase in ACTIVE_PHASES}
+
+    def residual_count(self) -> int:
+        return len(self.workspaces.leftovers(keep=self._live_ids()))
+
+    def wipe_residuals(self) -> int:
+        """Retry removing workspaces of no live job; raises if any remains (maintenance)."""
+        return self.workspaces.wipe_leftovers(keep=self._live_ids())
+
     def health(self) -> WorkerHealth:
         return WorkerHealth(
             status="ok",
@@ -149,6 +170,8 @@ class JobManager:
             workspaces_mounted=self.workspaces.root.is_dir(),
             workspace_free_bytes=self.workspaces.free_bytes(),
             test_mode=self.config.test_mode,
+            residual_workspaces=self.residual_count(),
+            sandbox_abi=self.runner.sandbox_abi,
         )
 
     def _job(self, job_id: str) -> Job:
@@ -168,6 +191,7 @@ class JobManager:
             workspace_bytes=job.workspace.used_bytes,
             acquisition_notes=list(job.acquisition_notes),
             updated_at=job.updated_at,
+            workspace_wiped=job.workspace_wiped,
         )
 
     def results(self, job_id: str) -> JobResults:
@@ -212,6 +236,13 @@ class JobManager:
         if len(self.jobs) >= MAX_RETAINED_JOBS:
             raise JobBusyError("too many unpurged jobs", "SCANNER_JOBS_NOT_PURGED")
         self._validate(req)
+        # Fail closed: a leftover workspace (failed wipe, crash) is removed first, or the new
+        # job is refused; tools of the new job must never share the tmpfs with stale data.
+        try:
+            await asyncio.to_thread(self.wipe_residuals)
+        except WorkspaceWipeError as exc:
+            log.error("refusing a new job: residual workspace (%s)", exc)
+            raise WorkspaceResidualError("a previous workspace could not be removed") from exc
         workspace = self.workspaces.create(req.job_id)
         tools = [
             ToolState(
@@ -324,6 +355,12 @@ class JobManager:
                 stdout=tmp / "egress.out",
                 stderr=tmp / "egress.err",
                 cancel=job.probe_cancel,
+                # Acquisition probe: its own tmp directory and TCP to the gateway port only.
+                policy=Policy(
+                    read_write=(str(tmp),),
+                    extra_read_only=(CODE_ROOT,),
+                    connect_ports=(grant.proxy_port,),
+                ),
             )
         )
         deadline = self.monotonic() + 30
@@ -393,8 +430,11 @@ class JobManager:
             if killed:
                 job.acquisition_notes.append(f"sandbox:pre_scan_orphans_killed={killed}")
             plan = self._plan(job)
+            guard = await asyncio.to_thread(SnapshotGuard, job.workspace.src)
             deadline = self.monotonic() + job.request.global_timeout_seconds
-            result = await self.executor.run(plan, job.cancel, deadline, lambda: self._touch(job))
+            result = await self.executor.run(
+                plan, job.cancel, deadline, lambda: self._touch(job), guard=guard
+            )
             job.findings = result.findings
             job.truncated = result.truncated
             final = JobPhase.CANCELLED if job.cancel.is_set() else JobPhase.DONE
@@ -407,13 +447,19 @@ class JobManager:
         await self._end(job, final)
 
     async def _end(self, job: Job, final: JobPhase) -> None:
-        """Wipe the workspace, then publish the end phase: an ended job never has data on disk."""
+        """Wipe the workspace, then publish the end phase with the confirmed wipe state."""
         try:
             await asyncio.to_thread(self.workspaces.wipe, job.request.job_id)
+            job.workspace_wiped = True
+        except WorkspaceWipeError as exc:
+            job.workspace_wiped = False
+            log.error("job %s: workspace wipe NOT confirmed: %s", job.request.job_id, exc)
         finally:
             job.phase = final
             self._touch(job)
-        log.info("job %s ended %s; workspace wiped", job.request.job_id, final)
+        log.info(
+            "job %s ended %s; workspace wiped=%s", job.request.job_id, final, job.workspace_wiped
+        )
 
     def _plan(self, job: Job) -> list[PlannedTool]:
         assert job.inventory is not None
@@ -425,15 +471,15 @@ class JobManager:
             adapter = self.registry.get(state.id)
             assert adapter is not None
             selection = selections[state.id]
-            out_dir, work_dir = job.workspace.tool_dirs(state.id)
+            dirs = job.workspace.tool_dirs(state.id)
             context = ToolContext(
                 job_id=job.request.job_id,
                 tool_id=state.id,
                 src=job.workspace.src,
-                out_dir=out_dir,
-                work_dir=work_dir,
-                home=job.workspace.home,
-                tmp=job.workspace.tmp,
+                out_dir=dirs.out,
+                work_dir=dirs.work,
+                home=dirs.home,
+                tmp=dirs.tmp,
                 inventory=job.inventory,
                 limits=self._limits(),
                 timeout=float(selection.timeout_seconds or adapter.default_timeout_seconds),
@@ -486,24 +532,31 @@ class JobManager:
                 await asyncio.wait_for(asyncio.shield(job.task), timeout=timeout)
 
     async def purge(self, job_id: str) -> bool:
+        """Forget a job once its workspace is confirmed gone (raises WorkspaceWipeError)."""
         job = self.jobs.get(job_id)
+        if job is not None and job.phase in ACTIVE_PHASES:
+            await self.cancel(job_id)
+            await self.wait(job_id, 15)
+        await asyncio.to_thread(self.workspaces.wipe, job_id)
         if job is not None:
-            if job.phase in ACTIVE_PHASES:
-                await self.cancel(job_id)
-                await self.wait(job_id, 15)
+            job.workspace_wiped = True
             del self.jobs[job_id]
-        if self.workspaces.path_for(job_id).exists():
-            await asyncio.to_thread(self.workspaces.wipe, job_id)
         return job is not None
 
     async def purge_all(self) -> int:
         count = 0
+        errors: list[WorkspaceWipeError] = []
         for job_id in list(self.jobs):
-            await self.purge(job_id)
-            count += 1
+            try:
+                await self.purge(job_id)
+                count += 1
+            except WorkspaceWipeError as exc:
+                errors.append(exc)
         self.uploads.clear()
-        await asyncio.to_thread(self.workspaces.wipe_all)
         self.runner.sweep()
+        await asyncio.to_thread(self.workspaces.wipe_all)
+        if errors:
+            raise errors[0]
         return count
 
     def scenario_of(self, job_id: str, tool_id: str) -> FakeScenario | None:

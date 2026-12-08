@@ -202,6 +202,11 @@
       "default": 0,
       "title": "Workspace Bytes",
       "type": "integer"
+    },
+    "workspace_wiped": {
+      "default": false,
+      "title": "Workspace Wiped",
+      "type": "boolean"
     }
   },
   "required": [

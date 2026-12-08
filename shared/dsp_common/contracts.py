@@ -119,6 +119,10 @@ class FakeScenario(StrEnum):
     MEMORY_HOG = "memory-hog"
     EGRESS_ATTEMPT = "egress-attempt"
     SECRET_PROBE = "secret-probe"  # noqa: S105 - scenario name, not a secret
+    # Phase 02 review (3.3): same-UID isolation attempts from inside a tool process.
+    ISOLATION_PROBE = "isolation-probe"
+    SYMLINK_OUTPUT = "symlink-output"
+    ORPHAN_HANG = "orphan-hang"
 
 
 ToolId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{1,31}$")]
@@ -213,6 +217,8 @@ class JobStatus(Contract):
     workspace_bytes: int = 0
     acquisition_notes: list[str] = Field(default_factory=list, max_length=32)
     updated_at: float
+    # True once an ended job's workspace is confirmed removed (Phase 02 review, 3.4).
+    workspace_wiped: bool = False
 
 
 class Location(Contract):
@@ -264,6 +270,11 @@ class WorkerHealth(Contract):
     workspaces_mounted: bool
     workspace_free_bytes: int
     test_mode: bool
+    # Workspace entries that belong to no live job and could not be removed yet. While > 0
+    # the worker refuses new jobs (WORKSPACE_RESIDUAL).
+    residual_workspaces: int = 0
+    # Landlock ABI used to confine tool processes (0: unavailable; tools then cannot run).
+    sandbox_abi: int = 0
 
 
 # --- Backend public API (browser) -------------------------------------------------------
@@ -276,6 +287,9 @@ class CreateAnalysisRequest(Contract):
     # Test mode only: open an acquisition window for this host and run the egress probe.
     egress_probe_host: HostName | None = None
     egress_probe_linger: bool = False
+    # Test mode only: create the ``dsp-<id>`` SonarQube project/token at finalization, so the
+    # confirmed cleanup on discard/expiry can be verified end to end (Phase 02 review, 3.1).
+    sonar_probe: bool = False
 
 
 class AnalysisView(Contract):

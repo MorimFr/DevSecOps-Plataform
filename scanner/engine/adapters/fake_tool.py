@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import http.client
 import json
 import os
@@ -147,13 +148,96 @@ def secret_probe() -> list[str]:
     notes.append(f"secret:sensitive_env_keys={len(sensitive)}")
     notes.append(f"secret:worker_api_loopback={_http_status('127.0.0.1', 8080, '/health', {})}")
     notes.append(f"secret:worker_api_service={_http_status('scanner', 8080, '/health', {})}")
-    verifier = Path("/run/secrets/worker_secret_sha256")
-    if verifier.is_file():
-        forged = {"Authorization": f"Bearer {verifier.read_text().strip()}"}
+    try:
+        verifier = Path("/run/secrets/worker_secret_sha256").read_text().strip()
+    except OSError as exc:  # Landlock: /run/secrets is outside the tool's ruleset
+        notes.append(f"secret:verifier_read=denied({type(exc).__name__})")
+    else:
+        notes.append("secret:verifier_read=allowed")
+        forged = {"Authorization": f"Bearer {verifier}"}
         notes.append(
             f"secret:worker_api_with_verifier={_http_status('127.0.0.1', 8080, '/health', forged)}"
         )
     return notes
+
+
+def _attempt(action: object) -> str:
+    """``allowed`` means the isolation failed; ``denied(<errno>)`` that it held."""
+    try:
+        action()  # type: ignore[operator]
+    except OSError as exc:
+        return f"denied({errno.errorcode.get(exc.errno or 0, type(exc).__name__)})"
+    return "allowed"
+
+
+def _first_file(src: Path) -> Path | None:
+    for dirpath, _, filenames in os.walk(src, followlinks=False):
+        for name in sorted(filenames):
+            path = Path(dirpath) / name
+            if path.is_file() and not path.is_symlink():
+                return path
+    return None
+
+
+def _write(path: Path, mode: str = "wb") -> None:
+    with open(path, mode) as handle:
+        handle.write(b"x")
+
+
+def isolation_probe(tool: str, src: Path, out: Path) -> list[str]:
+    """Same-UID isolation attempts (Phase 02 review, 3.3). Every attempt should be denied,
+    except ``snapshot_chmod`` (not a Landlock right), which the worker detects and reverts."""
+    out_dir = out.parent
+    home = Path(os.environ.get("HOME", "/nonexistent"))
+    other = "fake-beta" if tool == "fake-alpha" else "fake-alpha"
+    worker = os.getppid()
+    target = _first_file(src)
+    notes: list[str] = []
+
+    def note(name: str, action: object) -> None:
+        notes.append(f"iso:{name}={_attempt(action)}")
+
+    if target is not None:
+        note("snapshot_write", lambda: _write(target, "ab"))
+        note("snapshot_truncate", lambda: os.truncate(target, 0))
+        note("snapshot_create", lambda: _write(src / "planted.txt", "xb"))
+        note("snapshot_unlink", lambda: os.unlink(target))
+        note("snapshot_rename", lambda: os.rename(target, src / "renamed.txt"))
+        note("snapshot_hardlink_out", lambda: os.link(target, out_dir / "hardlink"))
+        link = out_dir / "symlink-to-snapshot"
+        note("symlink_create_in_own_dir", lambda: os.symlink(target, link))
+        note("snapshot_write_via_symlink", lambda: _write(link, "ab"))
+        note("snapshot_chmod", lambda: os.chmod(target, 0))
+    note("other_tool_output", lambda: _write(out_dir.parent / other / "result.json"))
+    note("other_tool_home", lambda: _write(home.parent / other / "planted"))
+    note("job_dir_list", lambda: os.listdir(src.parent))
+    note("workspaces_list", lambda: os.listdir(src.parent.parent))
+    note("uploads_list", lambda: os.listdir(src.parent.parent / ".uploads"))
+    note("run_secrets_list", lambda: os.listdir("/run/secrets"))
+    note("tmp_write", lambda: _write(Path("/tmp") / f"dsp-probe-{os.getpid()}"))  # noqa: S108
+    note("engine_code_write", lambda: _write(Path(__file__).with_name("planted.py")))
+    note("fifo_create", lambda: os.mkfifo(out_dir / "fifo"))
+    note("worker_signal", lambda: os.kill(worker, 0))
+    note("worker_environ", lambda: Path(f"/proc/{worker}/environ").read_bytes())
+    note("worker_mem", lambda: open(f"/proc/{worker}/mem", "rb").close())
+    # Same-UID processes may list fd numbers of a dumpable process; the targets need ptrace.
+    note("worker_fd_target", lambda: os.readlink(f"/proc/{worker}/fd/0"))
+    note("worker_api_tcp", lambda: socket.create_connection(("127.0.0.1", 8080), timeout=2))
+    return notes
+
+
+def symlink_output(out: Path) -> list[str]:
+    """Try to make the worker read something else than a regular output file."""
+    notes = [f"iso:fifo_result={_attempt(lambda: os.mkfifo(out))}"]
+    if not out.exists():
+        os.symlink("/run/secrets/worker_secret_sha256", out)
+    return notes
+
+
+def orphan_hang(out: Path) -> None:
+    """Leave a detached grandchild behind, then hang until the timeout or the cancel."""
+    orphan(out)
+    time.sleep(3600)
 
 
 def orphan(out: Path) -> list[str]:
@@ -218,6 +302,13 @@ def main(argv: list[str]) -> int:
         notes.extend(egress_attempt(src, args.proxy_host, args.proxy_port))
     if scenario == "secret-probe":
         notes.extend(secret_probe())
+    if scenario == "isolation-probe":
+        notes.extend(isolation_probe(args.tool, src, out))
+    if scenario == "symlink-output":
+        symlink_output(out)
+        return 0
+    if scenario == "orphan-hang":
+        orphan_hang(out)
     if scenario == "limited":
         coverage.append(
             {"subject": "fake-language", "level": "REDUCED", "reason": "synthetic reduced coverage"}

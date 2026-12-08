@@ -83,7 +83,9 @@ def build_router(
     async def config() -> dict[str, object]:
         return {
             "public_origin": settings.public_origin,
-            "sonarqube_path": "/sonarqube/",
+            # The native UI lives on its own origin (ADR-028 option C), never under /sonarqube/
+            # of the platform origin.
+            "sonarqube_url": settings.sonar_public_url,
             "oauth_redirect_uris": {p: settings.oauth_redirect_uri(p) for p in OAUTH_PROVIDERS},
             "retention_seconds": settings.retention_seconds,
             "test_mode": settings.test_mode,
@@ -96,6 +98,7 @@ def build_router(
             "ready": manager.ready,
             "active_analysis": active.id if active else None,
             "sonarqube": gate.snapshot() if gate is not None else None,
+            "cleanup": manager.cleanup_summary(),
         }
 
     @router.get("/api/scanners")
@@ -144,8 +147,14 @@ def build_router(
     @router.post("/api/analyses/{analysis_id}/discard", status_code=204)
     async def discard(analysis_id: str) -> Response:
         limit("actions")
-        await manager.discard(analysis_id)
-        return Response(status_code=204)
+        outcome = await manager.discard(analysis_id)
+        if outcome.complete:
+            # Results dropped, SonarQube artefacts and scanner workspace confirmed removed.
+            return Response(status_code=204)
+        # Results are gone, but the cleanup is not confirmed yet: say so explicitly.
+        return JSONResponse(
+            {"cleanup": outcome.label, "pending": list(outcome.pending)}, status_code=202
+        )
 
     @router.post("/api/uploads", status_code=201)
     async def upload(request: Request) -> UploadAccepted:

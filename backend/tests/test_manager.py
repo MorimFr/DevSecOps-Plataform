@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from app.analyses.manager import AnalysisManager, ApiError
-from app.egress.gateway import EgressGateway
+from app.egress.gateway import EgressGateway, GatewayStateError
 from dsp_common.contracts import (
     AnalysisState,
     CreateAnalysisRequest,
@@ -21,7 +21,7 @@ from dsp_common.contracts import (
     ToolStatus,
 )
 from dsp_common.netid import PeerIdentity
-from tests.conftest import FakeClock, FakeScanner, settings
+from tests.conftest import FakeClock, FakeScanner, FakeSonarCleaner, settings
 
 S = ToolStatus
 
@@ -227,12 +227,8 @@ async def test_cancel_in_each_phase(scanner: FakeScanner, clock: FakeClock, phas
 @pytest.mark.anyio
 async def test_retention_with_fake_clock(scanner: FakeScanner, clock: FakeClock) -> None:
     # FT-RET-01: available at 59:59, purged at 60:00.
-    removed: list[str] = []
-
-    async def cleanup(analysis_id: str) -> None:
-        removed.append(analysis_id)
-
-    manager = await make(scanner, clock, cleanup=cleanup)
+    sonar = FakeSonarCleaner()
+    manager = await make(scanner, clock, cleanup=sonar)
     a = await manager.create(request())
     await finished(manager, a.id)
     clock.advance(3599)
@@ -241,7 +237,8 @@ async def test_retention_with_fake_clock(scanner: FakeScanner, clock: FakeClock)
     clock.advance(1)
     assert await manager.expire_due() == [a.id]
     assert a.id not in manager.analyses
-    assert removed == [a.id]
+    assert sonar.removed == [a.id]
+    assert manager.discarded == {}
     with pytest.raises(ApiError) as exc:
         manager.get(a.id)
     assert exc.value.status == 404
@@ -249,10 +246,8 @@ async def test_retention_with_fake_clock(scanner: FakeScanner, clock: FakeClock)
 
 @pytest.mark.anyio
 async def test_discard_and_idempotent_purge(scanner: FakeScanner, clock: FakeClock) -> None:
-    async def failing_cleanup(_: str) -> None:
-        raise RuntimeError("sonarqube down")
-
-    manager = await make(scanner, clock, cleanup=failing_cleanup)
+    sonar = FakeSonarCleaner()
+    manager = await make(scanner, clock, cleanup=sonar)
     scanner.hold_acquiring = asyncio.Event()
     a = await manager.create(request())
     with pytest.raises(ApiError) as exc:
@@ -261,13 +256,97 @@ async def test_discard_and_idempotent_purge(scanner: FakeScanner, clock: FakeClo
     scanner.hold_acquiring.set()
     await finished(manager, a.id)
     scanner.purge_failures = 1
-    await manager.discard(a.id)
+    outcome = await manager.discard(a.id)
+    assert (outcome.complete, outcome.pending, outcome.label) == (False, ("scanner",), "PENDING")
     assert a.id not in manager.analyses
     assert a.findings == []
-    assert manager.pending_scanner_purges == {a.id}
-    assert not await manager.purge(a.id, "again")
+    assert manager.pending_scanner_purges == {a.id: 1}
+    assert await manager.purge(a.id, "again") is None
     await manager.expire_due()
-    assert manager.pending_scanner_purges == set()
+    assert manager.pending_scanner_purges == {}
+    assert manager.discarded == {}
+
+
+@pytest.mark.anyio
+async def test_discard_while_sonarqube_is_down_is_reported_and_reconciled(
+    scanner: FakeScanner, clock: FakeClock
+) -> None:
+    sonar = FakeSonarCleaner(down=True)
+    manager = await make(scanner, clock, cleanup=sonar)
+    a = await manager.create(request())
+    await finished(manager, a.id)
+    outcome = await manager.discard(a.id)
+    assert not outcome.complete and outcome.pending == ("sonarqube",)
+    # The data is gone at once; the record only says that the cleanup is not confirmed.
+    with pytest.raises(ApiError) as exc:
+        manager.get(a.id)
+    assert (exc.value.status, exc.value.code) == (410, "ANALYSIS_DISCARDED")
+    assert exc.value.detail == "cleanup PENDING: sonarqube"
+    with pytest.raises(ApiError):
+        manager.results(a.id)
+    assert manager.cleanup_summary() == {"pending": 1, "failed": 0}
+    assert a.id not in manager.live_ids(), "a sweep may delete it"
+    # Repeated failures are reported as FAILED, never as complete.
+    await sonar.retry()
+    await sonar.retry()
+    await manager.expire_due()
+    assert manager.cleanup_outcome(a.id).label == "FAILED"
+    assert manager.cleanup_summary() == {"pending": 1, "failed": 1}
+    # SonarQube recovers: the retry confirms, the record disappears, then 404.
+    sonar.down = False
+    await sonar.retry()
+    await manager.expire_due()
+    assert manager.discarded == {}
+    assert manager.cleanup_summary() == {"pending": 0, "failed": 0}
+    with pytest.raises(ApiError) as exc:
+        manager.get(a.id)
+    assert exc.value.status == 404
+
+
+@pytest.mark.anyio
+async def test_expiry_with_pending_cleanup(scanner: FakeScanner, clock: FakeClock) -> None:
+    sonar = FakeSonarCleaner(fail=1)
+    manager = await make(scanner, clock, cleanup=sonar)
+    a = await manager.create(request())
+    await finished(manager, a.id)
+    retained = await manager.create(request())
+    await finished(manager, retained.id)
+    clock.advance(3600)
+    assert set(await manager.expire_due()) == {a.id, retained.id}
+    assert set(manager.discarded) == {a.id}
+    await sonar.retry()
+    await manager.expire_due()
+    assert manager.discarded == {}
+
+
+@pytest.mark.anyio
+async def test_scanner_purge_failure_threshold(scanner: FakeScanner, clock: FakeClock) -> None:
+    manager = await make(scanner, clock, cleanup=FakeSonarCleaner())
+    a = await manager.create(request())
+    await finished(manager, a.id)
+    scanner.purge_failures = 9
+    outcome = await manager.discard(a.id)
+    assert outcome.label == "PENDING"
+    for _ in range(7):
+        await manager.expire_due()
+    assert manager.cleanup_outcome(a.id).label == "FAILED"
+    await manager.expire_due()
+    await manager.expire_due()
+    assert manager.discarded == {}
+
+
+@pytest.mark.anyio
+async def test_sonar_probe_is_test_mode_only(scanner: FakeScanner, clock: FakeClock) -> None:
+    sonar = FakeSonarCleaner()
+    manager = await make(scanner, clock, cleanup=sonar)
+    a = await manager.create(request(sonar_probe=True))
+    await finished(manager, a.id)
+    assert sonar.probes == [a.id]
+    assert any("sonarqube probe project created" in e for e in a.timeline)
+    production = await make(FakeScanner(), clock, cleanup=sonar, test_mode=False)
+    with pytest.raises(ApiError) as exc:
+        await production.create(request(sonar_probe=True, source=request().source))
+    assert exc.value.code in ("TEST_MODE_ONLY", "SOURCE_NOT_AVAILABLE")
 
 
 @pytest.mark.anyio
@@ -392,3 +471,63 @@ async def test_shutdown_cancels_running_tasks(scanner: FakeScanner, clock: FakeC
     a = await manager.create(request())
     await manager.shutdown()
     assert a.task is not None and a.task.done()
+
+
+class _UnconfirmedGateway(EgressGateway):
+    """A gateway whose close cannot be confirmed (a tunnel task that does not end)."""
+
+    async def close_window(self, reason: str = "closed") -> int:
+        self.window = None
+        raise GatewayStateError("EGRESS_CLOSE_UNCONFIRMED")
+
+    def quiescent(self) -> bool:
+        return False
+
+
+@pytest.mark.anyio
+async def test_unconfirmed_egress_close_never_reaches_scanning(
+    scanner: FakeScanner, clock: FakeClock
+) -> None:
+    holder: list[AnalysisManager] = []
+    gateway = _UnconfirmedGateway(PeerIdentity(["scanner"], resolver=_no_dns),
+                                  lambda: holder[0].blocks_egress())  # fmt: skip
+    manager = await make(scanner, clock, gateway=gateway)
+    holder.append(manager)
+    a = await manager.create(request(egress_probe_host="github.com"))
+    assert await finished(manager, a.id) is AnalysisState.FAILED
+    assert a.error_code == "EGRESS_CLOSE_UNCONFIRMED"
+    assert "scan" not in scanner.events
+    assert a.id in scanner.purged
+
+
+@pytest.mark.anyio
+async def test_acquisition_is_sealed_before_the_window_closes(
+    scanner: FakeScanner, clock: FakeClock
+) -> None:
+    holder: list[AnalysisManager] = []
+    gateway = EgressGateway(PeerIdentity(["scanner"], resolver=_no_dns),
+                            lambda: holder[0].blocks_egress())  # fmt: skip
+    seen: list[tuple[str, bool]] = []
+    original = gateway.close_window
+
+    async def spy(reason: str = "closed") -> int:
+        a = next(iter(holder[0].analyses.values()))
+        seen.append((a.state.value, holder[0].blocks_egress()))
+        return await original(reason)
+
+    gateway.close_window = spy  # type: ignore[method-assign]
+    manager = await make(scanner, clock, gateway=gateway)
+    holder.append(manager)
+    a = await manager.create(request(egress_probe_host="github.com"))
+    assert await finished(manager, a.id) is AnalysisState.COMPLETED
+    assert seen[0] == ("ACQUIRING", True), "CONNECTs refused while the window is being closed"
+    assert gateway.quiescent()
+
+
+@pytest.mark.anyio
+async def test_unconfirmed_scanner_wipe_is_reported(scanner: FakeScanner, clock: FakeClock) -> None:
+    scanner.wipe_unconfirmed = True
+    manager = await make(scanner, clock, cleanup=FakeSonarCleaner())
+    a = await manager.create(request())
+    await finished(manager, a.id)
+    assert any("scanner workspace wipe NOT confirmed" in e for e in a.timeline)

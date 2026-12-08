@@ -331,7 +331,7 @@ async def test_close_terminates_streaming_tunnels(env: Env) -> None:  # ST-NET-1
 @pytest.mark.anyio
 async def test_window_expiry_closes_tunnels(env: Env) -> None:  # ST-NET-06
     env.stream_forever = True
-    window = await env.gateway.open_window("acquisition", "github.com", 1)
+    window = await env.gateway.open_window("acquisition", "github.com", 2)
     status, reader, writer = await connect(env, "github.com:443", window.token)
     assert status.endswith("200 Connection established")
     async with asyncio.timeout(5):
@@ -436,3 +436,172 @@ async def test_window_closed_while_connecting(env: Env) -> None:
         assert "200" not in status
         writer.close()
     assert env.gateway.open_tunnels == 0
+
+
+# ---------------------------------------------------------------- confirmed closure (3.2)
+
+
+async def _open_streaming_tunnel(
+    env: Env, window_token: str
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    status, reader, writer = await connect(env, "github.com:443", window_token)
+    assert status.endswith("200 Connection established")
+    await reader.readline()
+    return reader, writer
+
+
+@pytest.mark.anyio
+async def test_tunnels_are_tracked_beyond_their_window(env: Env) -> None:
+    env.stream_forever = True
+    window = await env.gateway.open_window("acquisition", "github.com", 600)
+    _, writer = await _open_streaming_tunnel(env, window.token)
+    # Simulate the window reference vanishing without a close (e.g. a logic error elsewhere):
+    # the gateway still knows the tunnel and does not report itself closed.
+    env.gateway.window = None
+    assert env.gateway.open_tunnels == 1
+    assert not env.gateway.quiescent()
+    assert await env.gateway.close_window("cleanup") == 1
+    assert env.gateway.quiescent()
+    assert env.gateway.closures[-1]["window"] is None
+    assert env.gateway.closures[-1]["unconfirmed"] == 0
+    writer.close()
+
+
+@pytest.mark.anyio
+async def test_unconfirmed_close_fails_closed(env: Env) -> None:
+    release = asyncio.Event()
+
+    async def stubborn(*_: object) -> None:
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await release.wait()  # ignores cancellation: the tunnel task cannot end
+
+    env.gateway._pump = stubborn  # type: ignore[method-assign]
+    env.gateway.close_timeout = 0.3
+    window = await env.gateway.open_window("acquisition", "github.com", 600)
+    status, _, writer = await connect(env, "github.com:443", window.token)
+    assert status.endswith("200 Connection established")
+    with pytest.raises(GatewayStateError) as exc:
+        await env.gateway.close_window("acquisition finished")
+    assert exc.value.code == "EGRESS_CLOSE_UNCONFIRMED"
+    assert env.gateway.window is None
+    assert env.gateway.open_tunnels == 1, "the stuck tunnel is still accounted for"
+    assert not env.gateway.quiescent()
+    assert env.gateway.closures[-1]["unconfirmed"] == 1
+    # Fail closed: no new window, and a new CONNECT is refused.
+    with pytest.raises(GatewayStateError) as exc:
+        await env.gateway.open_window("acquisition", "github.com", 600)
+    assert exc.value.code == "EGRESS_NOT_SETTLED"
+    assert await status_of(env, "github.com:443", window.token) == "HTTP/1.1 403 Forbidden"
+    # Once the task ends, the gateway confirms and opens again.
+    release.set()
+    async with asyncio.timeout(5):
+        while env.gateway.open_tunnels:
+            await asyncio.sleep(0.01)
+    assert env.gateway.quiescent()
+    reopened = await env.gateway.open_window("acquisition", "github.com", 600)
+    assert reopened.token != window.token
+    writer.close()
+
+
+@pytest.mark.anyio
+async def test_close_confirms_both_sockets(env: Env) -> None:
+    env.stream_forever = True
+    window = await env.gateway.open_window("acquisition", "github.com", 600)
+    tunnels = [await _open_streaming_tunnel(env, window.token) for _ in range(3)]
+    live = list(env.gateway.live)
+    assert len(live) == 3
+    assert await env.gateway.close_window("acquisition finished") == 3
+    for tunnel in live:
+        assert tunnel.task is not None and tunnel.task.done()
+        for side in (tunnel.client, tunnel.upstream):
+            assert side is not None and side.transport.is_closing()
+            assert side.transport.get_extra_info("socket") is None or side.transport.is_closing()
+    for reader, writer in tunnels:
+        async with asyncio.timeout(5):
+            while await reader.read(65536):
+                pass
+        writer.close()
+
+
+@pytest.mark.anyio
+async def test_expiry_and_explicit_close_race(env: Env) -> None:
+    env.stream_forever = True
+    window = await env.gateway.open_window("acquisition", "github.com", 600)
+    _, writer = await _open_streaming_tunnel(env, window.token)
+    assert env.gateway.open_tunnels == 1
+    # The expiry fires (deterministically, not by wall-clock) while two explicit closes race it.
+    results = await asyncio.gather(
+        env.gateway.close_window("acquisition finished"),
+        env.gateway._expire(window, 0),
+        env.gateway.close_window("cancelled"),
+    )
+    async with asyncio.timeout(5):
+        while env.gateway.window is not None:
+            await asyncio.sleep(0.01)
+    assert env.gateway.quiescent()
+    closures = [c for c in env.gateway.closures if c["window"] == window.id]
+    assert len(closures) == 1, "exactly one closure records the window"
+    assert closures[0]["terminated"] == 1
+    assert results[0] + results[2] in (0, 1)
+    writer.close()
+
+
+@pytest.mark.anyio
+async def test_connects_racing_with_close_never_survive(env: Env) -> None:
+    env.stream_forever = True
+    window = await env.gateway.open_window("acquisition", "github.com", 600)
+    first = [await _open_streaming_tunnel(env, window.token) for _ in range(2)]
+
+    async def late() -> str:
+        try:
+            status, _, writer = await connect(env, "github.com:443", window.token)
+        except (OSError, TimeoutError, asyncio.IncompleteReadError):
+            return "dropped"
+        writer.close()
+        return status
+
+    racing = [asyncio.create_task(late()) for _ in range(5)]
+    await asyncio.sleep(0)
+    await env.gateway.close_window("acquisition finished")
+    statuses = await asyncio.gather(*racing)
+    async with asyncio.timeout(5):
+        while env.gateway.live:
+            await asyncio.sleep(0.01)
+    assert env.gateway.quiescent()
+    for status in statuses:
+        # A racing CONNECT is refused, dropped, or was admitted before the close and cut by it.
+        assert status in ("dropped", "", "HTTP/1.1 403 Forbidden") or status.endswith(
+            "200 Connection established"
+        )
+    for _, writer in first:
+        writer.close()
+
+
+@pytest.mark.anyio
+async def test_sealed_state_refuses_tunnels_still_connecting(env: Env) -> None:
+    gate = asyncio.Event()
+    original = env.gateway.connector
+
+    async def slow(address: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        await gate.wait()
+        return await original(address, port)
+
+    env.gateway.connector = slow
+    window = await env.gateway.open_window("acquisition", "github.com", 600)
+    task = asyncio.create_task(connect(env, "github.com:443", window.token))
+    async with asyncio.timeout(5):
+        while env.gateway.open_tunnels == 0:
+            await asyncio.sleep(0.01)
+    env.blocks = True  # the analysis sealed its acquisition while the upstream was connecting
+    gate.set()
+    with contextlib.suppress(Exception):
+        status, _, writer = await task
+        assert "200" not in status
+        writer.close()
+    async with asyncio.timeout(5):
+        while env.gateway.live:
+            await asyncio.sleep(0.01)
+    assert last_decision(env) == "denied:window_closed"
+    await env.gateway.close_window()

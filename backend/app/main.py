@@ -68,8 +68,9 @@ def build_components(settings: Settings, clock: Clock | None = None) -> Componen
         SonarClient(settings.sonar_url),
         admin_password,
         reverify_seconds=settings.sonar_reverify_seconds,
+        keep=lambda: holder[0].live_ids() if holder else set(),
     )
-    manager = AnalysisManager(settings, scanner, gateway, clock, gate.cleanup_analysis)
+    manager = AnalysisManager(settings, scanner, gateway, clock, gate)
     holder.append(manager)
     return Components(
         manager=manager,

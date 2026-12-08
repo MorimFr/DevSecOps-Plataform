@@ -37,10 +37,10 @@ def plan_for(
     inventory = build_inventory(ws.src)
     plan = []
     for tool_id, scenario in items:
-        out_dir, work_dir = ws.tool_dirs(tool_id)
+        d = ws.tool_dirs(tool_id)
         ctx = ToolContext(
-            job_id=JOB, tool_id=tool_id, src=ws.src, out_dir=out_dir, work_dir=work_dir,
-            home=ws.home, tmp=ws.tmp, inventory=inventory, limits=TEST_LIMITS,
+            job_id=JOB, tool_id=tool_id, src=ws.src, out_dir=d.out, work_dir=d.work,
+            home=d.home, tmp=d.tmp, inventory=inventory, limits=TEST_LIMITS,
             timeout=timeout, scenario=scenario,
         )  # fmt: skip
         state = ToolState(id=tool_id, display_name=tool_id, status=ToolStatus.PENDING)
@@ -207,10 +207,10 @@ def test_status_from() -> None:
 
 
 def _ctx(ws: Workspace, adapter: FakeAdapter) -> ToolContext:
-    out_dir, work_dir = ws.tool_dirs(adapter.id)
+    d = ws.tool_dirs(adapter.id)
     return ToolContext(
-        job_id=JOB, tool_id=adapter.id, src=ws.src, out_dir=out_dir, work_dir=work_dir,
-        home=ws.home, tmp=ws.tmp, inventory=build_inventory(ws.src), limits=TEST_LIMITS,
+        job_id=JOB, tool_id=adapter.id, src=ws.src, out_dir=d.out, work_dir=d.work,
+        home=d.home, tmp=d.tmp, inventory=build_inventory(ws.src), limits=TEST_LIMITS,
         timeout=5,
     )  # fmt: skip
 

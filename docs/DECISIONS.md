@@ -3,8 +3,8 @@
 > Status values: **Approved** (by the owner), **Proposed** (needs approval, listed in the final review §7),
 > **Proposed — contingent** (only applies if a hypothesis fails), **Superseded**. Changing an Approved decision
 > requires a new ADR with a justification.
-> Last revision: 2026-12-07 (Phase 01 gate: ADR-025/026 approved; Phase 02: ADR-027 proposed and implemented,
-> ADR-028 proposed).
+> Last revision: 2026-12-07 (Phase 01 gate: ADR-025/026 approved. Phase 02 final review: ADR-027 approved,
+> ADR-028 approved as option C and implemented, ADR-029 proposed and implemented for review).
 
 | ID | Title | Status |
 |---|---|---|
@@ -19,7 +19,7 @@
 | ADR-009 | GitHub via a GitHub App (web flow + PKCE) | **Updated** — Approved (architecture review) |
 | ADR-010 | Azure DevOps via Microsoft Entra ID, least privilege | **Updated** — Approved (architecture review) |
 | ADR-011 | Reports: Jinja2 HTML, WeasyPrint PDF, versioned JSON | Approved |
-| ADR-012 | Frontend as the single entry point and reverse proxy | Approved. Fallback port 3001 approved (P-03) |
+| ADR-012 | Frontend as the single entry point and reverse proxy | Approved. Fallback port 3001 approved (P-03). SonarQube origin amended by ADR-028 |
 | ADR-013 | Offline-first rules and databases | **Updated** — Approved |
 | ADR-014 | Version pinning and controlled updates | Approved |
 | ADR-015 | Remote access through an SSH tunnel | **Updated** — Approved (Q-04) |
@@ -34,8 +34,9 @@
 | ADR-024 | **Request-type and CSRF policy (JSON, upload, OAuth callbacks)** | **NEW — Approved** (correction 1.5) |
 | ADR-025 | **Frontend publish network (`public`, non-internal, frontend only)** | **Approved** (Phase 01 gate, 2026-12-07; H-26 pending on native Linux) |
 | ADR-026 | **Frontend runtime image: official nginx run as non-root** | **Approved** (Phase 01 gate, 2026-12-07) |
-| ADR-027 | **Internal authorization by network identity; worker secret verifier** | **Proposed — implemented in Phase 02** (corrections 1.2, 1.3; needs owner approval) |
-| ADR-028 | **Separate browser origin for the native SonarQube UI** | **Proposed** (correction 1.4; decision needed before Phase 03 analyses untrusted repositories) |
+| ADR-027 | **Internal authorization by network identity; worker secret verifier** | **Approved** (Phase 02 final review, 2026-12-07; H-28 kept as a continuously validated hypothesis) |
+| ADR-028 | **Separate browser origin for the native SonarQube UI** | **Approved — option C** (`sonar.localhost`, same port; option B only if H-29 fails). Implemented |
+| ADR-029 | **Landlock confinement of tool processes (same-UID isolation)** | **Proposed — implemented for review** (Phase 02 final review, 3.3) |
 
 ---
 
@@ -163,6 +164,10 @@ statuses, the coverage report and the limitations. Fallback for PDF: browser pri
     remote-access layer.
   - The `compose.remote.yaml` guard covers it.
 - **Rejected:** HTML rewriting (`sub_filter`), which is fragile.
+- **Amended by ADR-028 (option C, approved 2026-12-07):** the frontend is still the single entry point and still
+  publishes only `127.0.0.1:<port>`, but SonarQube is served on its own host, `http://sonar.localhost:<port>/sonarqube/`.
+  The platform origin no longer serves `/sonarqube/` (it redirects there). The 3001 fallback is unchanged and still
+  applies only if H-01 fails.
 
 ## ADR-013 — Offline-first rules and databases *(updated)*
 **Decision:**
@@ -437,7 +442,10 @@ vendor. Verified by ST-HARD-01 (non-root, read-only root, no capabilities).
 Docker Desktop residual egress documented, H-26 still to verify on native Linux) and ADR-026 (official nginx, UID
 101, unprivileged, pinned by digest).
 
-## ADR-027 — Internal authorization by network identity; worker secret verifier *(Proposed — implemented in Phase 02)*
+## ADR-027 — Internal authorization by network identity; worker secret verifier *(Approved — Phase 02 final review, 2026-12-07)*
+
+> Approved by the owner with H-28 kept as a security hypothesis that is re-validated continuously: ST-NET-11,
+> ST-HARD-01 and the worker checks of `make net-check` run at every gate.
 
 **Context:** Phase 01 found that the scanner and SonarQube reach `backend:8000` over `core` and could call the browser
 API with forged `Host`, `Origin`, `Sec-Fetch-Site` and `X-DSP-Request` headers (F-03, T-25). The worker secret was
@@ -478,46 +486,95 @@ No new component, dependency, capability or port. Tests: ST-NET-11, the worker c
 `secret-probe` scenario of `deploy/tests/engine_check.py`, and the unit tests `test_peers.py`, `test_netid.py`,
 `test_api.py` (scanner).
 
-## ADR-028 — Separate browser origin for the native SonarQube UI *(Proposed — correction 1.4)*
+## ADR-028 — Separate browser origin for the native SonarQube UI *(Approved — option C; implemented)*
 
-**Context:** ADR-012 serves SonarQube under `/sonarqube/` on the platform's origin (`http://127.0.0.1:3000`). From
+> Approved by the owner on 2026-12-07 (Phase 02 final review): **option C**. Option B is approved only as the
+> fallback if H-29 fails. The context and the options considered are kept below.
+
+**Context:** ADR-012 served SonarQube under `/sonarqube/` on the platform's origin (`http://127.0.0.1:3000`). From
 Phase 03, SonarQube renders data derived from untrusted repositories (issue messages, file names, source). A script
 running in a SonarQube page, for example through a SonarQube XSS, would run with the platform's origin. It could
 then send same-origin `fetch` requests to `/api/*`. Those requests carry the right `Origin` and can set
 `X-DSP-Request`, so the ADR-024 guards accept them. It could also read the platform's `localStorage` and any
-non-`HttpOnly` cookie.
+non-`HttpOnly` cookie. The Phase 02 interim mitigations (a second CSP scoped to `/sonarqube/`, COOP) left residual
+risk: CSP path matching is ignored after a redirect, and `localStorage` stayed shared.
 
-**Mitigations implemented in Phase 02 (same origin kept):**
-- On `/sonarqube/` only:
-  - nginx adds a second CSP whose `connect-src` and `form-action` allow only `/sonarqube/` on the published origin.
-    It is enforced together with SonarQube's own CSP and blocks `fetch`/XHR/beacon/form posts to `/api/*`.
-  - `frame-ancestors 'none'`, `object-src 'none'`.
-  - `Cross-Origin-Opener-Policy: same-origin-allow-popups`, while the SPA sends `same-origin`: a SPA window opened
-    from SonarQube is placed in another browsing context group, so the opener gets no handle on it
-    **[H-27: browser behaviour per the HTML COOP algorithm, not yet tested in a browser]**.
-- The SPA and every backend response send `frame-ancestors 'none'` and `X-Frame-Options: DENY`, so SonarQube cannot
-  frame them.
-- nginx strips `Cookie` and `Authorization` toward SonarQube and hides its `Set-Cookie`. The platform's Phase 04
-  session cookie must be `HttpOnly`.
-- SonarQube is served read-only:
-  - GET and HEAD only.
-  - The login, account, admin, user-token, user and permission paths are not served.
-  - Anonymous browsing only, which is unchanged from ADR-008.
-- `localStorage` holds only `theme` and `language`, and the SPA must accept only enumerated values.
-
-**Residual risk with the same origin:**
-- CSP path matching is ignored after a redirect. A redirect inside `/sonarqube/` that points to `/api/*`, chained
-  with a SonarQube XSS, would pass the `connect-src` check.
-- The mitigations depend on browser CSP and COOP behaviour.
-- `localStorage` stays shared.
-
-**Options:**
+**Options considered:**
 
 | # | Option | Isolation | Cost |
 |---|---|---|---|
-| A | Keep the same origin with the mitigations above | Partial (residual risk above) | None |
-| B | SonarQube on a second loopback port (`127.0.0.1:3001`, today only the H-01 fallback) | Full: a different origin | A second published port. Changes ADR-012/015 wording. One more SSH forward. |
-| C | SonarQube on `sonar.localhost:<port>`, same port, nginx routing by `Host` | Full: a different host, so cookies and storage are separate | `*.localhost` must resolve to loopback in the operator's browser (RFC 6761; Chromium and Firefox do) **[H-29]**. Host allowlist and CSP extended. |
+| A | Keep the same origin with the interim mitigations | Partial | None |
+| B | SonarQube on a second loopback port (`127.0.0.1:3001`) | Full: a different origin | A second published port and SSH forward |
+| C | SonarQube on `sonar.localhost:<port>`, same port, nginx routing by `Host` | Full: a different host, so cookies and storage are separate | `*.localhost` must resolve to loopback in the browser **[H-29]** |
 
-**Recommendation:** C, falling back to B if H-29 fails. Decide before Phase 03 analyses untrusted repositories.
-Until then, Phase 02 uses only synthetic data, and no SonarQube project holds untrusted content.
+**Decision (option C, as implemented):**
+1. **Two virtual hosts, one published port.** nginx renders, from `DSP_PUBLIC_PORT`, a map from the exact `Host`
+   header (with its port) to a virtual host: `127.0.0.1:<port>` and `localhost:<port>` → platform,
+   `sonar.localhost:<port>` → SonarQube. Any other value, a missing port, another port, or an absolute-form request
+   line whose host differs from the `Host` header is refused with 400 by every server (ST-WEB-01). Only
+   `127.0.0.1:<port>` is published (ADR-015 unchanged; the SSH tunnel forwards the same single port).
+2. **The platform origin never serves SonarQube.** `/sonarqube` and `/sonarqube/*` on the platform answer a fixed
+   `302 http://sonar.localhost:<port>/sonarqube/` (no user-controlled part, no open redirect).
+3. **The SonarQube origin never serves the platform.** Only `/sonarqube/*` is proxied, behind the fail-closed gate
+   (`auth_request`, ADR-027) and read-only rules (GET/HEAD; login, account, admin, token, user and permission paths,
+   including their `api/v2` counterparts, are 404 — except `api/users/current`, the anonymous "who am I" call the UI
+   needs to start). Everything else, including `/api/*`, `/internal/*` and the SPA, is 404. `sonar.web.context=/sonarqube`
+   is unchanged.
+4. **Headers on the SonarQube origin:** `Content-Security-Policy: connect-src 'self'; form-action 'self';
+   frame-ancestors 'none'; object-src 'none'; base-uri 'self'` (enforced together with SonarQube's own CSP),
+   `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `Referrer-Policy:
+   no-referrer`, `X-Content-Type-Options: nosniff`. SonarQube's `Set-Cookie`, COOP and any
+   `Access-Control-Allow-*` are hidden; `Cookie`, `Authorization` and `X-DSP-Request` are stripped toward it.
+5. **The backend accepts only the platform's `Host` and `Origin`** (ADR-024). `sonar.localhost` is in neither list,
+   so a request from the SonarQube origin is refused even if it reached the backend. No CORS header is ever sent.
+6. **Links:** `/api/config` returns `sonarqube_url` (`http://sonar.localhost:<port>/sonarqube/`); the SPA links only
+   to an `http:` URL whose host is `sonar.localhost`. Project links (Phase 03) use
+   `Settings.sonar_project_url(id)`, which validates the analysis id and builds
+   `http://sonar.localhost:<port>/sonarqube/dashboard?id=dsp-<id>`.
+
+**Validation:** `make net-check` (vhost separation, Host and absolute-form refusals, headers, no CORS, no cookies),
+`make test-gate` (gate sampled on the SonarQube origin, port override), backend unit tests (`test_config.py`,
+`test_guards.py`, `test_api.py`), and `make test-browser`: H-29 and the browser-side separation (cookies,
+`localStorage`, `fetch` in both directions, framing, COOP opener) in Chromium (Edge) and Firefox. Results:
+PHASE-02-IMPLEMENTATION-REPORT.md.
+
+**Consequences:** the operator opens SonarQube at `http://sonar.localhost:<port>/sonarqube/`; the remote SSH
+tunnel is unchanged because the port is the same. If a supported browser does not resolve `*.localhost` to the
+loopback (H-29 fails), option B is used: SonarQube on `127.0.0.1:3001`, an additional loopback publish and SSH
+forward, same headers.
+
+## ADR-029 — Landlock confinement of tool processes *(Proposed — implemented for review)*
+
+**Context:** every tool process runs under the worker's UID: `cap_drop: ALL` and no privileged container forbid a
+second UID, `setuid` helpers or namespaces. Process groups, file modes and `PR_SET_DUMPABLE` do not separate
+processes of the same UID (Phase 02 final review, 3.3): a tool could write to the snapshot, to another tool's
+output, to other jobs' workspaces, signal the worker, or connect to the worker API on loopback.
+
+**Decision (implemented):** each tool is started through a small standard-library launcher
+(`scanner/engine/sandbox/confine.py`, `python -I -S`) that applies a **Landlock** ruleset to itself and then
+`exec`s `prlimit` and the tool. Landlock is an unprivileged Linux security module: a process restricts itself
+irreversibly and every descendant inherits the domain (https://docs.kernel.org/userspace-api/landlock.html).
+- **Filesystem (allow-list):** read+execute on system paths; read-only on the snapshot and the engine code;
+  read-write on the tool's own `out`, `work`, `home` and `tmp` directories only; a few device files. Nothing on
+  other jobs, uploads, `/run/secrets`, `/tmp` or other tools' directories. No `REFER` on the snapshot (no hard
+  link or move out of it), no FIFO/socket/device creation anywhere.
+- **Network (ABI ≥ 4):** TCP `connect`/`bind` denied except the ports the adapter declares (the egress gateway for
+  the acquisition probe). The worker API on `:8080` is unreachable from a tool.
+- **Scopes (ABI ≥ 6):** no signal to, and no abstract UNIX socket of, a process outside the domain (the worker).
+  Ptrace, hence `/proc/<worker>/mem|environ|fd`, is always denied toward a less restricted process.
+- **Fail closed:** below ABI 3 (truncate right), or if any rule cannot be added, the launcher exits 125 and the
+  tool never runs; the worker logs an error at start.
+- **Not covered by Landlock (residual, mitigated):** `chmod`/`chown`/`utimes`/xattrs on readable files — the worker
+  records the snapshot's manifest and, after every tool, restores changed permission bits and fails the tool if
+  anything changed (its output is discarded); UDP — the scanner network has no route out and DNS answers only
+  service names; listing `/proc/<pid>/fd` of a dumpable process — the worker is non-dumpable.
+
+**Requirements:** Linux ≥ 6.2 for ABI 3 (the minimum accepted), ≥ 6.7 for TCP rules (ABI 4) and ≥ 6.12 for the
+signal scope (ABI 6). Docker Desktop's WSL2 kernel 6.18.58 offers ABI 7 (measured in the Phase 02 consolidated run); on other hosts
+the scanner logs the ABI at start and reports it as `sandbox_abi` in its health **[H-30: ABI ≥ 6 on every supported
+host]**. No capability, privilege, dependency or container is added; the
+default Docker seccomp profile allows the Landlock system calls.
+
+**Tests:** `scanner/tests/test_isolation.py` (in-process rulesets in forked children, the `isolation-probe`,
+`symlink-output` and `orphan-hang` scenarios against real subprocesses), the isolation section of
+`deploy/tests/engine_check.py`.

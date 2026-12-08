@@ -38,9 +38,10 @@ nginx_config() {
     # shellcheck disable=SC2016  # $http_host is nginx syntax, not a shell variable
     local script='
 mkdir -p /tmp/nginx/client_body /tmp/nginx/proxy /tmp/nginx/fastcgi /tmp/nginx/uwsgi /tmp/nginx/scgi
-echo "map \$http_host \$dsp_host_ok { default 0; }" > /tmp/nginx/allowed_hosts.conf
-echo "listen 127.0.0.1:8080 default_server;" > /tmp/nginx/listen.conf
-echo "add_header Content-Security-Policy \"connect-src x\" always;" > /tmp/nginx/sonar-csp.conf
+echo "map \$http_host \$dsp_vhost { default \"\"; }" > /tmp/nginx/vhosts.conf
+echo "listen 127.0.0.1:8080;" > /tmp/nginx/listen.conf
+echo "listen 127.0.0.1:8080 default_server;" > /tmp/nginx/listen-default.conf
+echo "return 302 http://sonar.localhost:3000/sonarqube/;" > /tmp/nginx/sonar-redirect.conf
 nginx -t -q -c /etc/nginx/nginx.conf'
     docker build -q --target runtime -f "$DSP_ROOT/frontend/Dockerfile" -t dsp/frontend:check "$DSP_ROOT" >/dev/null \
         && docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --user 101:101 \

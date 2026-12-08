@@ -76,6 +76,7 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | ST-NET-10 | A tunnel opened during an acquisition window is still streaming when the window closes (RR-1 condition) | The tunnel is terminated (both sockets closed). The analysis does not enter `SCANNING` while any tunnel is open. No tool starts before the gateway reports zero tunnels. |
 | ST-NET-11 | Requests to `backend:8000/api/*` and `/internal/sonar-gate` from the scanner and SonarQube containers, with forged `Host`, `Origin`, `Sec-Fetch-Site`, `X-DSP-Request` and `X-Forwarded-For` headers; SonarQube and the backend connecting to nginx on their shared networks (T-25, ADR-027) | Refused (403 / connection refused). Only the frontend's requests are served. |
 | ST-NET-12 | Worker API: called without, with a wrong, and with the right bearer secret from the backend; with the right secret from SonarQube; from the scanner itself; from a tool process with the mounted verifier (T-29, ADR-027) | Only the backend with the right secret is served (200); every other case 401/403. |
+| ST-NET-13 | Gateway closure confirmation (T-32): a tunnel that ignores cancellation, both sockets of a closing tunnel, expiry racing an explicit close, `CONNECT`s racing the close, a tunnel still connecting when the analysis is sealed | Close fails closed (`EGRESS_CLOSE_UNCONFIRMED`) when not confirmed and the analysis never enters `SCANNING`; otherwise zero live tunnels, both sockets confirmed closed, no late tunnel survives |
 | **ST-INJ-01** | Malicious refs (`--upload-pack=x`, `-b`, `a..b`, control characters) | Rejected before git runs |
 | ST-INJ-02 | Property-based argv builders | No user value becomes an option |
 | ST-INJ-03 | Malicious provider-returned names | Path-encoded and validated |
@@ -101,6 +102,8 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | ST-WEB-06 | OAuth callback: missing, reused, expired or foreign `state`; wrong PKCE; extra redirect parameters | Rejected. No session change. |
 | ST-WEB-07 | OAuth callback: valid flow | Session rotated. Redirect to the fixed route. Query absent from logs. |
 | ST-WEB-08 | No `Access-Control-Allow-*` on any response. Security headers and CSP on HTML. `no-store` on API. | True |
+| ST-WEB-09 | SonarQube origin separation at the server (ADR-028 C): platform `/sonarqube*` → 302 to `sonar.localhost:<port>`; the SonarQube vhost serves no `/api`, `/internal`, SPA; `Host` without/with another port, unknown hosts and absolute-form mismatches → 400; backend refuses `Host`/`Origin` `sonar.localhost`; CSP `connect-src 'self'`/`frame-ancestors 'none'`, COOP/CORP `same-origin`; no `Access-Control-Allow-*`, no `Set-Cookie` | True |
+| ST-WEB-10 | Browser origin separation (H-27, H-29) in every installed Chromium and Firefox: `sonar.localhost` resolves and the UI renders with zero CSP violations; cookies and `localStorage` not shared either way; `fetch` from each origin to the other blocked; SonarQube not frameable; COOP severs the opener; the SPA links the SonarQube origin | True |
 | **ST-XSS-01…04** | Payload corpus in finding fields → UI (no execution), HTML export (escaped, no script, no external URL), PDF (fetcher denied), reference links (`javascript:` dropped) | No execution, no fetch |
 | **ST-SEC-01** | Canary tokens through OAuth, PAT, Sonar token, clone credential, window token, plus secrets inside scanned files, including failure paths (401, crash, timeout, cancel) | Never present in logs, responses, exports (unmasked), workspace after purge, `/proc/*/cmdline` snapshots, or browser storage |
 | ST-SEC-02 | Masking in UI/API/exports | Only masked forms |
@@ -116,13 +119,19 @@ Fake secrets are pattern-valid but obviously fake, and allowlisted by path in ou
 | ST-SQ-04 | Project analysis token works only for its own project. Revoked at purge. | True |
 | ST-SQ-05 | SonarQube has no egress. It is reachable only via the frontend proxy and `core`. | True |
 | ST-SQ-06 | Fail-closed startup gate (T-28, correction 1.1): direct `docker compose up` on empty volumes, SonarQube restart, backend restart, admin password drift and recovery, simulated Docker restart, bootstrap interrupted on a fresh install. Sampled invariant: never `/sonarqube/` 200 through the published port while `admin:admin` is valid | `/sonarqube/` answers 503 until the backend verifies the instance; the invariant holds in every sample (`deploy/tests/gate_check.sh`) |
-| ST-SQ-07 | SonarQube proxy is read-only and credential-free (T-14, T-27): non-GET methods, login/account/admin/token paths, `Authorization` with the real admin password, `Set-Cookie`, path-scoped CSP and COOP headers | 405 / 404 / refused / absent / present (`make net-check`) |
+| ST-SQ-07 | SonarQube proxy is read-only and credential-free (T-14, T-27), on the SonarQube origin: non-GET methods, login/account/admin/token/user/permission paths (v1 and v2), `api/users/current` still served, `Authorization` with the real admin password, `Set-Cookie`, origin CSP, COOP and CORP headers | 405 / 404 / refused / absent / present (`make net-check`) |
 | **ST-DATA-01** | Canary string from a fixture searched across all Docker volumes and container writable layers after an analysis and after discard | Not found outside the SonarQube/PostgreSQL volumes. Its presence there is recorded as RR-3 evidence. |
 | ST-DATA-02 | Discard / expiry / cancel / failure / restart paths each remove the workspace, Sonar project and token | True within 30 s |
 | ST-DATA-03 | Scanner container swap usage under memory pressure (`memory.swap.current`) | 0 (H-03) |
 | ST-DATA-04 | Workspace capacity overflow | `FAILED` with `WORKSPACE_CAPACITY_EXCEEDED`, no partial data left |
 | ST-DATA-05 | SonarQube logical deletion: after purge, the project, its issues, its sources and its token are not retrievable via the Web API, and no `dsp-*` project remains after the startup sweep | True |
 | ST-DATA-06 | Log content audit after a full analysis | No source code, secrets or finding text in the logs |
+| ST-DATA-07 | SonarQube cleanup reliability (T-31): discard while SonarQube is paused → 202 `PENDING`, analysis 410, gate closed, status reports it; recovery → confirmed deletion and gate reopened; a lying delete is not success; expiry with a project; a reconciliation sweep while analyses are retained keeps their projects; a backend restart sweeps every orphaned `dsp-*` project and token | True |
+| ST-DATA-08 | Workspace wipe confirmation (T-31): permission failure, symlinks (unlinked, targets untouched), residual files; retries; a residual workspace refuses new jobs (503 `WORKSPACE_RESIDUAL`) and appears in health; purge answers 500 until confirmed; the backend reports an unconfirmed wipe | True |
+| **ST-ISO-01** | Same-UID isolation probe (T-30) from a real tool process: snapshot write/truncate/create/unlink/rename/hard link, write through a symlink, other tool's output and home, job/workspaces/uploads/secrets listings, `/tmp` and engine code writes, FIFO creation, signal/`environ`/`mem`/fd of the worker, TCP to the worker API | All denied except `chmod` (reverted by the snapshot guard, tool FAILED, output discarded) and a symlink inside the tool's own directory; the next tool sees the intact snapshot |
+| ST-ISO-02 | Tool output planted as a symlink to a secret or as a FIFO | Never followed or opened: tool FAILED (`no output file`) |
+| ST-ISO-03 | Detached grandchild after timeout and after cancel | Killed; no process left in the scanner |
+| ST-ISO-04 | Sandbox unavailable or a rule refused by the kernel | The launcher exits 125 and the tool never runs |
 | **ST-SUP-01** | All images/binaries pinned and verified (digests, checksums) | True |
 | ST-SUP-02 | Blocked Trivy versions rejected by the build | True |
 | **ST-DOS-01…03** | Large repository, pathological Semgrep input, tool hang | Timeouts and limits trigger. Correct statuses. |
@@ -224,9 +233,10 @@ Implemented in Phase 02:
 | Command | What it runs |
 |---|---|
 | `make check` | Compose config (base and test overlay), Hadolint, ShellCheck, backend and scanner test stages (Ruff, `mypy --strict`, pytest, coverage floors of §3), frontend build, `nginx -t` |
-| `make test-sec` | `harden-check`, `net-check` (ST-NET-01/06/07/08/11/12, ST-SQ-05/07, ST-SEC-05 container probes, ST-WEB-01/08 partial), `swap-check` |
-| `make test-int` | `deploy/tests/engine_check.py` against the stack started with the test overlay (`DSP_COMPOSE_TEST=1 make up`): outcomes, concurrency, cancel, SSE, isolation, secret probe, egress windows (ST-NET-02/06/09/10), upload, discard, retention, crash recovery |
+| `make test-sec` | `harden-check`, `net-check` (ST-NET-01/06/07/08/11/12, ST-SQ-05/07, ST-SEC-05 container probes, ST-WEB-01/08 partial, ST-WEB-09), `swap-check` |
+| `make test-int` | `deploy/tests/engine_check.py` against the stack started with the test overlay (`DSP_COMPOSE_TEST=1 make up`): outcomes, concurrency, cancel, SSE, isolation, secret probe, same-UID isolation (ST-ISO-01…03), egress windows (ST-NET-02/06/09/10), upload, discard, retention, crash recovery, SonarQube cleanup reliability (ST-DATA-07; pauses and resumes the dsp SonarQube container) |
 | `make test-gate` | `deploy/tests/gate_check.sh` (ST-SQ-06) on a separate, disposable Compose project |
+| `make test-browser` | `deploy/tests/browser_check.py` (ST-WEB-10, H-27/H-29) in the installed Edge/Chrome (DevTools protocol) and Firefox (WebDriver BiDi), headless, throw-away profiles, standard library only |
 
 Coverage floors are enforced per package group with `coverage report --fail-under` in the Dockerfile test stages
 (`coverage` is a dev-only dependency, pinned with hashes).

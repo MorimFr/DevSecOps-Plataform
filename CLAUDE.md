@@ -8,8 +8,8 @@ A private, self-hosted, Docker-first DevSecOps platform. It runs SonarQube Commu
 and Checkov on demand and consolidates the results in a React UI. Read [README.md](README.md), then
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).
 
-**Current phase: 02 — Scan Engine** (Phase 01 gate approved 2026-12-07 with ADR-025/026 and F-05; Phase 02 implemented,
-awaiting gate review). See [docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md)
+**Current phase: 02 — Scan Engine** (Phase 01 gate approved 2026-12-07 with ADR-025/026 and F-05; Phase 02 implemented;
+final review: ADR-027 and ADR-028 option C approved, ADR-029 proposed; awaiting the owner's gate decision). See [docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md)
 and [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
 
 ## Process rules (non-negotiable)
@@ -32,8 +32,14 @@ and [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
 - Exactly five containers: `frontend`, `backend`, `scanner`, `sonarqube`, `postgres`.
 - Internal listeners authorize by network identity (TCP peer vs Docker DNS), never by headers (ADR-027). The scanner
   holds only the worker-secret verifier. nginx listens only on its `public` address.
-- `/sonarqube/` is served only while the backend's SonarQube gate is open (fail closed); the proxy is GET/HEAD only and
-  credential-free.
+- SonarQube's native UI has its own origin, `http://sonar.localhost:<port>/sonarqube/`, on the same published port
+  (ADR-028 option C). The platform origin never proxies SonarQube (it redirects) and the SonarQube origin never serves
+  the platform API; the backend accepts only the platform's Host/Origin. SonarQube is served only while the backend's
+  gate is open and no cleanup is pending (fail closed); the proxy is GET/HEAD only, credential-free, without CORS.
+- Tool processes run under a Landlock ruleset (ADR-029, proposed): never weaken it, never run a tool unconfined.
+- Cleanups are confirmed, never assumed: SonarQube deletions by search, workspace wipes by `lexists`; an unconfirmed
+  cleanup is reported (`PENDING`/`FAILED`) and retried. The egress gateway is closed only when every tunnel is
+  confirmed closed.
 - Backend has **no database**. PostgreSQL is SonarQube's only. No SQLite, Redis or Celery. Uvicorn runs **one worker**.
 - **No Docker socket, no privileged containers.** The backend talks to the scanner through its internal HTTP API.
 - Untrusted content (clone, unzip, copy, tool runs) is handled **only in the scanner**.
@@ -47,8 +53,8 @@ and [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
   deleted logically, and physical remanence is a documented residual risk (RR-3). Never claim physical erasure.
 - Resource targets (not yet validated): ≤ 3 GiB at rest, ≤ 6 GiB during an analysis, 4 vCPU / 8 GiB host, repos
   ≤ 1 GiB (ARCHITECTURE §12).
-- SonarQube is served at `/sonarqube` (`sonar.web.context`). The `127.0.0.1:3001` fallback applies only if H-01 fails
-  (ADR-012).
+- SonarQube is served at `/sonarqube` (`sonar.web.context`) on the `sonar.localhost` host. The `127.0.0.1:3001`
+  fallback applies only if H-01 fails (ADR-012) or H-29 fails (ADR-028 option B).
 - One active analysis. Sequential executor behind an `Executor` interface.
 - Canonical states and classification are defined in ARCHITECTURE §5.1 (ADR-023): `COMPLETED`, `PARTIAL`, `FAILED`,
   `CANCELLED`. Tool statuses: `NOT_SELECTED`, `NOT_APPLICABLE`, `PENDING`, `RUNNING`, `SUCCEEDED`, `LIMITED`, `FAILED`,

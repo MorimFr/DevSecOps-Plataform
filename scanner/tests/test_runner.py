@@ -14,7 +14,8 @@ import pytest
 
 from engine.process_security import scrubbed_env
 from engine.sandbox import procs
-from engine.sandbox.runner import SandboxError, SandboxRunner
+from engine.sandbox.confine import Policy
+from engine.sandbox.runner import CODE_ROOT, SandboxError, SandboxRunner
 from tests.conftest import TEST_LIMITS
 
 
@@ -41,6 +42,7 @@ async def run(
         stdout=outdir / "out",
         stderr=outdir / "err",
         cancel=cancel or asyncio.Event(),
+        policy=Policy(read_write=(str(tmp_path),), extra_read_only=(CODE_ROOT,)),
     )
     stdout = (outdir / "out").read_text(errors="replace")
     return (
@@ -52,14 +54,18 @@ async def run(
     )
 
 
-def test_command_wraps_prlimit_and_validates_argv(runner: SandboxRunner) -> None:
-    cmd = runner.command(["/bin/true", "--", "x"], TEST_LIMITS)
-    assert cmd[0] == "/usr/bin/prlimit"
+def test_command_confines_then_prlimits_and_validates_argv(runner: SandboxRunner) -> None:
+    policy = Policy()
+    cmd = runner.command(["/bin/true", "--", "x"], TEST_LIMITS, policy)
+    assert cmd[:3] == [runner.python, "-I", "-S"] and cmd[3].endswith("confine.py")
+    assert cmd[4:7] == ["--policy", policy.to_json(), "--"]
+    assert cmd[7] == "/usr/bin/prlimit"
     assert "--core=0" in cmd
-    assert cmd[cmd.index("--") + 1 :] == ["/bin/true", "--", "x"]
+    tail = cmd[7:]
+    assert tail[tail.index("--") + 1 :] == ["/bin/true", "--", "x"]
     for bad in ([], ["relative"], ["/bin/x", "a\x00b"]):
         with pytest.raises(SandboxError):
-            runner.command(bad, TEST_LIMITS)
+            runner.command(bad, TEST_LIMITS, policy)
 
 
 @pytest.mark.anyio

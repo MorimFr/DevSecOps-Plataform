@@ -22,6 +22,7 @@ from engine.process_security import (
     set_child_subreaper,
     set_non_dumpable,
 )
+from engine.sandbox.confine import MIN_ABI
 from engine.sandbox.runner import SandboxRunner
 from engine.uploads import UploadStore
 from engine.worker_api.app import create_app
@@ -50,6 +51,11 @@ def main() -> int:
             registry.register(adapter)
         log.warning("TEST MODE: synthetic sources, scenarios and fake adapters are enabled")
     runner = SandboxRunner()
+    if runner.sandbox_abi < MIN_ABI:
+        # Fail closed: every tool run will exit 125 without running (confine.py).
+        log.error("Landlock ABI %d < %d: tools cannot run", runner.sandbox_abi, MIN_ABI)
+    else:
+        log.info("tool confinement: Landlock ABI %d", runner.sandbox_abi)
     workspaces = WorkspaceManager(config.workspaces, config.workspace_quota_bytes)
     uploads = UploadStore(
         workspaces, config.upload_max_bytes, config.upload_ttl_seconds, config.max_pending_uploads

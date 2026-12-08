@@ -7,7 +7,7 @@ services:
   backend:
     environment:
       DSP_TEST_MODE: "1"
-      DSP_RETENTION_SECONDS: "20"
+      DSP_RETENTION_SECONDS: "60"
       DSP_SONAR_REVERIFY_SECONDS: "30"
   scanner:
     environment:
