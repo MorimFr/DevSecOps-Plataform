@@ -3,19 +3,23 @@
 > **Context**
 > - Date: 2026-12-08. Phase 04 started automatically after the Phase 03 technical gate, as the owner's
 >   "Phase 03 & Phase 04" brief directs (§8–9). Phase 05 has not started.
-> - Branch `feat/phase-04-source-providers`: HEAD `f27f777` plus the uncommitted Phase 03 and Phase 04 changes.
->   Nothing was committed, pushed or merged.
+> - Branch `feat/phase-04-source-providers`, draft PR #1 to `main` (not merged). Evidence commit **`14848b6`**; later
+>   commits on the branch change only the harness and this report, and the PR records the final run on its head.
 > - Author: AI assistant, for owner review.
 > - Scope: the brief's sections 9–18 (Phase 04) and the global constraints (§19–24).
 
 > **How the results were produced**
-> - Every result in §6–§9 comes from **one consolidated run on one build of the final code** (§6.1). The rehearsal
->   run (`reports/local/phase04/rehearsal/`) found the defects listed in §10.6. It is not used to approve anything.
-> - Code fingerprint: SHA-256 over every file of `backend`, `scanner`, `frontend`, `shared`, `deploy` and the
->   `Makefile` (excluding `deploy/secrets`). Taken at the start and at the end of the run: TBD-RUN.
+> - Every result in §6–§9 comes from **one commit, `14848b6`**: the fast CI and the heavy groups on GitHub-hosted
+>   runners (ADR-034), plus `test-browser` and `test-perf` on the workstation, which ADR-034 keeps local. Each runner
+>   and the workstation built the images from that commit. Two earlier local rounds are not used to approve anything:
+>   the rehearsal (`reports/local/phase04/rehearsal/`) and a local consolidated round (`reports/local/phase04/final/`,
+>   §10.7). Both found defects that are fixed (§10.6).
+> - CI runs: fast CI `48162676859`; heavy `48164750395` (`int`) and `48166437929` (`all`).
+> - Runners: `ubuntu-24.04`, kernel `7.0.0-1020-azure`, 4 CPUs, 15.6 GiB, 3 GiB swap, cgroup v2, Docker 28.0.4, Landlock
+>   ABI 8 (measured by the runner probe; H-32 confirmed).
 > - Workstation: Windows 11, Docker Desktop with Engine 29.7.2, WSL2 kernel `6.18.58.1-microsoft-standard-WSL2`, Docker
->   VM with 4.73 GiB of memory (WSL default).
-> - Raw logs: `reports/local/phase04/final/` (git-ignored, kept on the workstation).
+>   VM with 4.73 GiB of memory (WSL default), Landlock ABI 7.
+> - Raw logs: CI logs and diagnostics artifacts (7 days) on GitHub; local logs in `reports/local/phase04/` (git-ignored).
 > - **Fixtures.** Synthetic only: generated ZIP archives, the committed local-source fixture
 >   (`deploy/tests/fixtures/local-source`), random canary credentials and synthetic OAuth identifiers in the unit
 >   tests. **One exception, disclosed in §10.2:** the Git URL check clones GitHub's public sample repository
@@ -29,8 +33,17 @@
 
 ## 1. Executive summary
 
-TBD-RUN
-
+- **All five sources work end to end where they can be tested without real registrations:** ZIP upload, local
+  directory and Git URL, through the API on the running stack. GitHub and Azure DevOps are implemented, and verified
+  against faithful fakes, with MSAL offline. Their real registrations (ST-PRV-03, H-11…H-14) need the owner (§10.1).
+- **Commit `14848b6`:** fast CI green (`make check` and the Gitleaks history scan). Heavy groups green: `sec`,
+  `tools`, `sources` and `gate`. `int` was green alone (152/152) and had one check fail in the `all` run (SSE window,
+  a test defect fixed in the next commit, §10.6). `test-browser` and `test-perf` green locally.
+- **Defects found and fixed by validation:**
+  - product: contract round trip, upload left in the scanner, coverage of unfetched Git content, a silent SonarQube
+    result-fetch failure;
+  - test harness: empty-ZIP expectation, SSE window, browser port file on Windows, log time windows.
+- **Open owner decisions:** RR-9, ADR-033, and the provider registrations.
 ## 2. Implementations
 
 ### 2.1 Browser sessions (brief §14, task 1)
@@ -174,50 +187,95 @@ scanner: extract (confined) │ localcopy (confined, /mnt/sources/<alias> read-o
 
 ## 6. Tests executed
 
-### 6.1 Consolidated run
+### 6.1 Runs on commit `14848b6`
 
-TBD-RUN
+| Group | Where | Result |
+|---|---|---|
+| Fast CI: `make check` | GitHub, run 48162676859 | success |
+| Fast CI: Gitleaks, full history | GitHub, run 48162676859 | success (no leak; allowlist of 4 exact synthetic values) |
+| `test-sec` (harden, net, swap, measure) | GitHub, run 48166437929 | 234 PASS, 0 FAIL |
+| `test-int` (engine) | GitHub, run 48164750395 (alone) / 48166437929 (`all`) | 152 PASS, 0 FAIL / 150 PASS, 1 FAIL (SSE window, §10.6) |
+| `test-tools` (five real tools) | GitHub, run 48166437929 | 122 PASS, 0 FAIL |
+| `test-sources` (sessions, OAuth endpoints, ZIP, local, Git URL) | GitHub, run 48166437929 | 70 PASS, 0 FAIL |
+| `test-gate` (fresh installation, fail closed) | GitHub, run 48166437929 | 36 PASS, 0 FAIL |
+| `test-browser` (H-27/H-29) | workstation | all checks passed (Edge and Firefox) |
+| `test-perf` (PT-02b, PT-03) | workstation | all checks passed |
+
+With the SSE window fix, `test-int` passed in full on the workstation (same images, harness only). The confirmation
+of every group on the branch head is recorded in PR #1.
 
 ### 6.2 Static checks and unit tests
 
-TBD-RUN
+`make check`, green in CI and locally:
+- Compose config, Hadolint, ShellCheck, `nginx -t`, frontend tsc strict and Vite build;
+- backend: Ruff, `mypy --strict`, **450 tests**, coverage **94 %** in the 90 % group (egress, analyses, findings,
+  sessions, providers) and **91 %** overall (floor 80);
+- scanner: Ruff, `mypy --strict`, **432 tests**, coverage **95 %** for `engine/sandbox` + `engine/sources` (floor 90)
+  and **89 %** overall (floor 80).
 
 ### 6.3 Phase 04 tests by ID
 
 | ID | What | Where | Result |
 |---|---|---|---|
-| ST-ZIP-01 | Zip Slip variants | `test_sources_extract.py`; `test-sources` (traversal on the stack) | TBD-RUN |
-| ST-ZIP-02 | Links, special entries | `test_sources_extract.py` | TBD-RUN |
-| ST-ZIP-03 | Ratio bomb, nested archives, ratio at its value | `test_sources_extract.py`; `test-sources` (32 MiB zeros) | TBD-RUN |
-| ST-ZIP-04 | Entry count, extracted size, understated sizes, 200 MiB upload boundary | `test_sources_extract.py`, `backend/tests/test_multipart.py` | TBD-RUN |
-| ST-ZIP-05 | Encrypted, unsupported method, non-ZIP, truncated, corrupt | `test_sources_extract.py`; `test-sources` (corrupt) | TBD-RUN |
-| ST-ZIP-06 | Intake removed after extraction | `test_sources_jobs.py`; `test-sources` | TBD-RUN |
-| ST-PATH-01…03 | Traversal, start path through a link, writable alias | `test_sources_localcopy.py`, `test_sources_jobs.py`; `test-sources` (unknown alias, traversal, read-only probe) | TBD-RUN |
-| ST-LINK-01/02 | Links in a clone are plain files; local links skipped | `test_sources_git.py`, `test_sources_localcopy.py` | TBD-RUN |
-| ST-INJ-01/02 | Malicious refs and URLs; no user value becomes an option | `test_sources_git.py`, `backend/tests/test_providers.py`, `test_provider_routes.py` | TBD-RUN |
-| ST-INJ-03 | Hostile provider-returned names | `test_providers.py`, `test_provider_routes.py` | TBD-RUN |
-| ST-EXEC-01…03 | No hooks, filters, LFS, submodules run or fetched (hostile repository, confined clone) | `test_sources_git.py` | TBD-RUN |
-| ST-WEB-06 | Callback: missing, reused, expired, foreign `state`; extra or oversized parameters; provider errors | `test_provider_routes.py` (11 cases + session binding + expiry); `test-sources` (forged callback, provider error) | TBD-RUN |
-| ST-WEB-07 | Valid flow: session rotated, fixed redirect, query absent from logs | `test_provider_routes.py` (GitHub and Entra); `test-sources` (logs) | TBD-RUN |
-| ST-SEC-01 | Canary credentials (OAuth, PAT, Git URL) never leak | `test_provider_routes.py`, `test_sources_git.py`, `test_sources_jobs.py`; `test-sources` (API, logs, `/proc`, tmpfs) | TBD-RUN |
-| ST-SEC-03 | Disconnect / session end forget the tokens | `test_sessions.py`, `test_provider_routes.py`, `test_providers.py` | TBD-RUN |
-| ST-PRV-01/02 | Client allowlist (write calls impossible), requested scope | `test_providers.py` | TBD-RUN |
+| ST-ZIP-01 | Zip Slip variants | `test_sources_extract.py`; `test-sources` (traversal on the stack) | Pass |
+| ST-ZIP-02 | Links, special entries | `test_sources_extract.py` | Pass |
+| ST-ZIP-03 | Ratio bomb, nested archives, ratio at its value | `test_sources_extract.py`; `test-sources` (32 MiB zeros) | Pass |
+| ST-ZIP-04 | Entry count, extracted size, understated sizes, 200 MiB upload boundary | `test_sources_extract.py`, `backend/tests/test_multipart.py` | Pass |
+| ST-ZIP-05 | Encrypted, unsupported method, non-ZIP, truncated, corrupt | `test_sources_extract.py`; `test-sources` (corrupt) | Pass |
+| ST-ZIP-06 | Intake removed after extraction | `test_sources_jobs.py`; `test-sources` | Pass |
+| ST-PATH-01…03 | Traversal, start path through a link, writable alias | `test_sources_localcopy.py`, `test_sources_jobs.py`; `test-sources` (unknown alias, traversal, read-only probe) | Pass |
+| ST-LINK-01/02 | Links in a clone are plain files; local links skipped | `test_sources_git.py`, `test_sources_localcopy.py` | Pass |
+| ST-INJ-01/02 | Malicious refs and URLs; no user value becomes an option | `test_sources_git.py`, `backend/tests/test_providers.py`, `test_provider_routes.py` | Pass |
+| ST-INJ-03 | Hostile provider-returned names | `test_providers.py`, `test_provider_routes.py` | Pass |
+| ST-EXEC-01…03 | No hooks, filters, LFS, submodules run or fetched (hostile repository, confined clone) | `test_sources_git.py` | Pass |
+| ST-WEB-06 | Callback: missing, reused, expired, foreign `state`; extra or oversized parameters; provider errors | `test_provider_routes.py` (11 cases + session binding + expiry); `test-sources` (forged callback, provider error) | Pass |
+| ST-WEB-07 | Valid flow: session rotated, fixed redirect, query absent from logs | `test_provider_routes.py` (GitHub and Entra); `test-sources` (logs) | Pass |
+| ST-SEC-01 | Canary credentials (OAuth, PAT, Git URL) never leak | `test_provider_routes.py`, `test_sources_git.py`, `test_sources_jobs.py`; `test-sources` (API, logs, `/proc`, tmpfs) | Pass |
+| ST-SEC-03 | Disconnect / session end forget the tokens | `test_sessions.py`, `test_provider_routes.py`, `test_providers.py` | Pass |
+| ST-PRV-01/02 | Client allowlist (write calls impossible), requested scope | `test_providers.py` | Pass |
 | ST-PRV-03 | Real GitHub App and Entra registrations | Manual, needs real accounts | **Not run** (§10.1) |
-| P-01 / ST-NET-09 | Host outside the allowlist refused before any window | `test_policy.py`, `test_manager.py`; `test-sources` | TBD-RUN |
-| H-05 | git through the gateway with `http.proxy` | `test-sources` (public clone) | TBD-RUN |
-| ST-SQ-01/02/04 | SonarQube permissions (Phase 03 deviation 5, now in the harness) | `test-tools` | TBD-RUN |
+| P-01 / ST-NET-09 | Host outside the allowlist refused before any window | `test_policy.py`, `test_manager.py`; `test-sources` | Pass |
+| H-05 | git through the gateway with `http.proxy` | `test-sources` (public clone) | Pass |
+| ST-SQ-01/02/04 | SonarQube permissions (Phase 03 deviation 5, now in the harness) | `test-tools` | Pass |
 
 ## 7. Results and coverage
 
-TBD-RUN
+- **ZIP:** a valid archive is analysed end to end and the intake is removed. Traversal, a ratio bomb and a corrupt
+  archive are refused on the running stack. An empty archive gives an empty snapshot: no tool applies, so the analysis
+  is `FAILED`/`NO_VALID_RESULTS` (ADR-023), never a `COMPLETED` analysis of nothing.
+- **Local:** the fixture is listed by alias and analysed. The mount is read-only. An unknown alias and traversal are
+  refused.
+- **Git URL:** `octocat/Hello-World` is cloned through the acquisition window. The window closes before `SCANNING`
+  and `git-history` is FULL. A host outside the allowlist is refused before any window opens.
+- **Coverage report:** submodules and LFS pointers are reported as content that was never fetched. The Phase 03
+  tool coverage is unchanged (COVERAGE-MATRIX).
 
 ## 8. Security evidence
 
-TBD-RUN
+- **Canary credentials (ST-SEC-01):**
+  - unit level: a canary in OAuth, PAT and Git URL paths is absent from responses, logs, `repr` and argv;
+  - on the running stack: a canary sent to a missing repository fails with `GIT_AUTH_FAILED`, and is absent from the
+    API responses, the container logs, the scanner's `/proc` and its tmpfs.
+- **OAuth callbacks (ST-WEB-06):** forged, reused, expired and foreign `state` values, and provider errors, end on the
+  fixed route. The `code` and `state` values are absent from the nginx and backend logs.
+- **Egress:** one host per window, tunnels terminated before the first tool (ST-NET-10), no window and no tunnel
+  during any analysis in `test-tools`. Network isolation probes are in `test-sec` (234 PASS).
+- **Sandbox:** Landlock ABI 8 on the runners and ABI 7 on the workstation, both ≥ 6. The isolation, secret and
+  same-UID probes pass in `test-int`.
+- **Fail-closed SonarQube gate:** confirmed on a fresh installation (`test-gate`, 36 PASS).
+- **Repository secret scan:** Gitleaks over the full history, with no finding.
 
 ## 9. Resource consumption
 
-TBD-RUN
+| Measurement | Where | Value | Target |
+|---|---|---|---|
+| Stack at rest | runner (`test-sec`) | 1.94 GiB | ≤ 3 GiB |
+| Vulnerable repository, five real tools | runner (`test-tools`) | 2,527 MiB stack peak (SonarQube 1,895) | ≤ 6 GiB |
+| PT-02b, ~50k LOC | workstation | 3,114 MiB stack peak, no OOM kill | ≤ 6 GiB |
+| PT-03, ~1 GiB snapshot | workstation | 3,686 MiB stack peak (scanner 1,816), no OOM kill | ≤ 6 GiB |
+
+The workstation's Docker VM (4.73 GiB) is below the R-27 prerequisite. In the local round, five checks failed on
+timing while the host had 0.37 GB of free memory (§10.7). The 16 GB runners did not reproduce them.
 
 ## 10. Deviations from the plan
 
@@ -260,6 +318,17 @@ TBD-RUN
      `OAUTH_EXCHANGE_FAILED`); a refused GitHub refresh kept the token (now dropped, 401); test tokens shaped like real
      GitHub tokens made a redaction test trivially true (renamed).
 7. **Rehearsal run.** Code and harness changed during it. It is kept as `rehearsal/` and not used for approval.
+   **Local consolidated round** (`final/`, code fingerprint `25efb2824ddf5375`) failed 12 checks, from three causes:
+   - the empty-ZIP expectation, a test defect;
+   - the Edge `DevToolsActivePort` race, a test defect;
+   - timing under memory pressure on the shared host: 0.37 GB free, a 3 s Elasticsearch young GC, and a SonarQube
+     result fetch beyond the 10 s client timeout. Six `test-tools` checks follow from that one failure.
+
+   That fetch failure was silent, which is a product defect and is now fixed. The rest is an environment cause, as a
+   hypothesis consistent with the 16 GB runners passing the same checks. The round is not used for approval.
+8. **Project CI (ADR-034)** was added during this phase at the owner's request. The heavy workflow was registered on
+   `main` by a single commit holding only the workflow and its script (`c9a09a3`), authorized by the owner. No phase
+   code was merged.
 
 ## 11. Residual risks
 
@@ -278,6 +347,7 @@ TBD-RUN
 | ID | Status |
 |---|---|
 | H-05 | Confirmed (§6.3) |
+| H-32 | Confirmed: GitHub runners offer Landlock ABI 8, cgroup v2 and 15.6 GiB (ADR-034) |
 | H-11, H-12, H-13, H-14 | Not tested: need real registrations (owner action, RUNBOOK §9.5–9.6) |
 | H-18 | Confirmed for a small fixture on Docker Desktop; performance on large trees: Phase 08 |
 | H-16b, H-31 | Unchanged from Phase 03 |
@@ -286,8 +356,19 @@ Outcomes are recorded in IMPLEMENTATION-PLAN ("Phase 04 outcomes").
 
 ## 13. Acceptance criteria (IMPLEMENTATION-PLAN, Phase 04)
 
-TBD-RUN
+| Criterion | Status |
+|---|---|
+| All five sources complete an analysis end to end | **Partly.** ZIP, local and Git URL: met on the running stack. GitHub and Azure DevOps: met against fakes only; real registrations pending (§10.1) |
+| Canary credentials never leak | Met (ST-SEC-01, unit and stack) |
+| Malicious-input corpora are 100 % rejected | Met for the ZIP, path, link, injection and execution corpora (§6.3) |
+| Least-privilege registrations work. Fallbacks work | Fallbacks (PAT) work against fakes. Registrations not tested (owner action) |
+| Limitations are documented in the UI and runbook | Runbook: met (§9). UI: Phase 06 |
 
 ## 14. GO / NO-GO
 
-TBD-RUN
+**Technical GO for human review**, with three conditions the owner must decide:
+1. RR-9 and ADR-033.
+2. The real GitHub App and Entra registrations (ST-PRV-03, H-11…H-14).
+3. The "Ready" confirmation on the branch head, recorded in PR #1.
+
+Phase 05 has not started and needs explicit approval.

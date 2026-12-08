@@ -134,7 +134,7 @@
 | T-39 | Operator overlay, read-only binds, alias + relative path — *implemented* | ST-PATH-01…03 (above), `sources_check.py` (read-only probe, unknown alias, traversal) |
 | T-40 | Strict validation of provider data — *implemented* | ST-INJ-03: `test_providers.py`, `test_provider_routes.py` |
 | T-41 | Attribute neutralization for the history scan — *implemented* | `scanner/tests/test_sources_git.py::test_history_scan_ignores_repository_attributes` |
-| T-42 | CI hardening of `.github/workflows/*.yml` — *implemented; first CI run pending* | Workflow review (SHA pins, permissions, triggers); the `secret-scan` job of `ci.yml` on every pull request; `.gitleaks.toml` limited to exact synthetic values |
+| T-42 | CI hardening of `.github/workflows/*.yml` — *implemented* | Workflow review (SHA pins, permissions, triggers); the `secret-scan` job of `ci.yml` on every pull request (green on PR #1); `.gitleaks.toml` limited to exact synthetic values |
 | T-26 | ADR-025, nginx configuration | `make net-check` (frontend egress reported), H-26 |
 
 ## 6. Residual risks — individual assessment (owner decision required per risk, P-04)
