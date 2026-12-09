@@ -262,6 +262,64 @@ async def test_client_gone_kills_the_pdf_child(manager: AnalysisManager) -> None
 
 
 @pytest.mark.anyio
+async def test_purge_while_the_pdf_child_starts_kills_it(manager: AnalysisManager) -> None:
+    """The purge lands after the child exists but before the export registered its kill
+    callback (``PdfJob.start`` still writing the HTML): the child must die all the same."""
+    retained(manager, findings=make_findings(2000))
+    service = ReportService(manager, manager.clock)
+    jobs: list[PdfJob] = []
+    real_start = PdfJob.start
+
+    async def start_then_purge(html: bytes) -> PdfJob:
+        job = await real_start(html)
+        jobs.append(job)
+        await manager.purge(ANALYSIS_ID, "discarded")  # before start() returns to the export
+        return job
+
+    PdfJob.start = start_then_purge  # type: ignore[method-assign]
+    try:
+        async with asyncio.timeout(10):  # far less than the render: the child is not awaited
+            with pytest.raises(ApiError) as gone:
+                await service.export(ANALYSIS_ID, "pdf", "en")
+    finally:
+        PdfJob.start = real_start  # type: ignore[method-assign]
+    assert gone.value.status == 410
+    assert jobs[0].killed and jobs[0].proc.returncode is not None
+    assert service.active == 0 and service.active_pdf == 0 and manager.exports == {}
+
+
+@pytest.mark.anyio
+async def test_client_gone_before_the_first_byte_kills_the_pdf_child(
+    manager: AnalysisManager,
+) -> None:
+    """A client that leaves while the PDF is still being laid out (no byte sent yet) frees the
+    PDF slot at once instead of holding it until the render or the timeout ends."""
+    retained(manager, findings=make_findings(4000))
+    service = ReportService(manager, manager.clock)
+    jobs: list[PdfJob] = []
+    real_start = PdfJob.start
+
+    async def recording_start(html: bytes) -> PdfJob:
+        job = await real_start(html)
+        jobs.append(job)
+        return job
+
+    async def disconnected() -> bool:
+        return bool(jobs)  # the client is gone as soon as the child runs
+
+    PdfJob.start = recording_start  # type: ignore[method-assign]
+    try:
+        async with asyncio.timeout(10):  # far less than a 4000-finding render
+            with pytest.raises(ApiError) as gone:
+                await service.export(ANALYSIS_ID, "pdf", "en", disconnected=disconnected)
+    finally:
+        PdfJob.start = real_start  # type: ignore[method-assign]
+    assert gone.value.code == "EXPORT_CANCELLED"
+    assert jobs[0].killed and jobs[0].proc.returncode is not None
+    assert service.active == 0 and service.active_pdf == 0 and manager.exports == {}
+
+
+@pytest.mark.anyio
 async def test_an_export_does_not_extend_retention(manager: AnalysisManager) -> None:
     a = retained(manager)
     expires = a.retention_expires_at

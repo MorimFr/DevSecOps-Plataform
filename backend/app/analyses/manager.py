@@ -176,14 +176,26 @@ class ExportLease:
     cancelled: bool = False
     on_cancel: list[Callable[[], None]] = field(default_factory=list)
 
+    def add_cancel(self, callback: Callable[[], None]) -> None:
+        """Register a stop callback. It runs at once if the lease is already cancelled: a purge
+        can land while the work is still starting (a PDF child spawned, its HTML still being
+        written), before the export could register anything."""
+        if self.cancelled:
+            self._run(callback)
+        else:
+            self.on_cancel.append(callback)
+
     def cancel(self) -> None:
         self.cancelled = True
         callbacks, self.on_cancel = self.on_cancel, []
         for callback in callbacks:
-            try:
-                callback()
-            except Exception:  # noqa: BLE001 - a failed callback must not stop the purge
-                log.warning("export of %s: cancel callback failed", self.analysis_id)
+            self._run(callback)
+
+    def _run(self, callback: Callable[[], None]) -> None:
+        try:
+            callback()
+        except Exception:  # noqa: BLE001 - a failed callback must not stop the purge
+            log.warning("export of %s: cancel callback failed", self.analysis_id)
 
 
 @dataclass(frozen=True, slots=True)

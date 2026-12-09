@@ -12,12 +12,16 @@ manager:
   export sends no further byte (the stream is aborted, so the client sees an incomplete
   transfer, never a truncated file presented as complete) and its PDF child is killed;
 * the retention window is not extended by an export in progress: expiry purges as usual.
+
+A PDF sends no byte until its layout is done, so the route also passes a ``disconnected`` probe:
+a client that leaves during the layout gets its child killed at once instead of holding the
+single PDF slot until the render or the timeout ends.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -39,7 +43,9 @@ from dsp_common.report import (
 )
 
 ExportFormat = Literal["json", "html", "pdf"]
+Disconnected = Callable[[], Awaitable[bool]]
 CHUNK: Final = 64 * 1024
+DISCONNECT_POLL_SECONDS: Final = 0.5
 MAX_EXPORTS: Final = 4
 MAX_PDF: Final = 1
 MEDIA_TYPES: Final[dict[str, str]] = {
@@ -144,7 +150,14 @@ class ReportService:
             raise
         return lease, report
 
-    async def export(self, analysis_id: str, fmt: ExportFormat, language: str) -> Export:
+    async def export(
+        self,
+        analysis_id: str,
+        fmt: ExportFormat,
+        language: str,
+        *,
+        disconnected: Disconnected | None = None,
+    ) -> Export:
         if language not in REPORT_LANGUAGES:
             raise ApiError(400, "UNSUPPORTED_LANGUAGE")
         if self.active >= MAX_EXPORTS:
@@ -157,7 +170,7 @@ class ReportService:
         pdf = fmt == "pdf"
         self.active_pdf += int(pdf)
         try:
-            chunks = await self._produce(lease, report, fmt, language)
+            chunks = await self._produce(lease, report, fmt, language, disconnected)
         except BaseException:
             self._release(lease, pdf)
             raise
@@ -170,7 +183,12 @@ class ReportService:
         )
 
     async def _produce(
-        self, lease: ExportLease, report: Report, fmt: ExportFormat, language: str
+        self,
+        lease: ExportLease,
+        report: Report,
+        fmt: ExportFormat,
+        language: str,
+        disconnected: Disconnected | None,
     ) -> AsyncIterator[bytes]:
         if fmt == "json":
             text = await asyncio.to_thread(report.model_dump_json, indent=2)
@@ -185,13 +203,17 @@ class ReportService:
         except PdfError as exc:
             raise ApiError(500, exc.code) from exc
         del html
-        lease.on_cancel.append(job.kill)
+        lease.add_cancel(job.kill)  # runs at once if the purge came while the child started
+        if lease.cancelled:
+            await job.wait()
+            raise ApiError(410, "ANALYSIS_DISCARDED")
         try:
-            first = await job.first_chunk()
+            first = await _first_chunk(job, disconnected)
         except PdfError as exc:
             if lease.cancelled:
                 raise ApiError(410, "ANALYSIS_DISCARDED") from exc
-            raise ApiError(503 if exc.code == "EXPORT_TIMEOUT" else 500, exc.code) from exc
+            status = 500 if exc.code == "EXPORT_FAILED" else 503
+            raise ApiError(status, exc.code) from exc
         return _pdf_stream(job, first)
 
     async def _guarded(
@@ -225,6 +247,22 @@ def _slices(data: bytes) -> Iterator[bytes]:
 async def _from_sync(items: Iterator[bytes]) -> AsyncIterator[bytes]:
     for item in items:
         yield item
+
+
+async def _first_chunk(job: PdfJob, disconnected: Disconnected | None) -> bytes:
+    """The PDF's first bytes, while watching for a client that goes away during the layout."""
+    task = asyncio.ensure_future(job.first_chunk())
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=DISCONNECT_POLL_SECONDS)
+            if done:
+                return task.result()
+            if disconnected is not None and await disconnected():
+                job.kill()  # first_chunk() then ends with EXPORT_CANCELLED and reaps the child
+    finally:
+        if not task.done():  # this coroutine was cancelled: the child must not outlive it
+            job.kill()
+            task.cancel()
 
 
 async def _pdf_stream(job: PdfJob, first: bytes) -> AsyncIterator[bytes]:

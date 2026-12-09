@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Final
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -82,13 +82,15 @@ def build_report_router(reports: ReportService, limiter: RateLimiter) -> APIRout
 
     @router.get("/api/analyses/{analysis_id}/export/{fmt}")
     async def export(
+        request: Request,
         analysis_id: str,
         fmt: ExportFormat,
         lang: Annotated[str, Query(pattern=r"^(en|pt-BR)$")] = "en",
     ) -> StreamingResponse:
         if not limiter.allow("exports"):
             raise ApiError(429, "RATE_LIMITED")
-        result = await reports.export(analysis_id, fmt, lang)
+        # A PDF sends nothing during its layout: the probe lets a client that leaves free it.
+        result = await reports.export(analysis_id, fmt, lang, disconnected=request.is_disconnected)
         headers: dict[str, Any] = {
             "Content-Disposition": f'attachment; filename="{result.filename}"',
             "Cache-Control": "no-store",
