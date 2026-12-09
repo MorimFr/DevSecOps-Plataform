@@ -13,10 +13,11 @@ entry point exactly as a browser would:
 2. PDF: complete file, time (target <= 60 s, FR-EXP-03), the backend's memory (cgroup peak, no
    OOM kill), no file written by any export (backend and nginx tmpfs, read-only root
    filesystems, FR-EXP-05), retention not extended;
-3. a client that leaves during the PDF layout frees the PDF child at once;
+3. a client that leaves during the PDF layout: no PDF child left within 10 s, then a JSON export
+   is served;
 4. a discard during a PDF export: the transfer is not delivered complete, no child survives,
    later exports answer 404;
-5. the retention expiring during a PDF export: same guarantees as the discard.
+5. the retention expiring during a PDF export: the same, but a later export answers 404 or 410.
 
 Exit status 1 if any check fails.
 """
@@ -44,7 +45,7 @@ EXPIRY_MIN_FINDINGS = 5000
 # Count the PDF children in the backend (the probe's own command line must not match itself).
 PDF_CHILDREN = (
     "import os\n"
-    "needle = 'app.reporting.' + 'pdf_worker'\n"
+    "needle = 'app.reporting.' + 'pdf_child'\n"
     "n = 0\n"
     "for p in os.listdir('/proc'):\n"
     "    if not p.isdigit() or int(p) == os.getpid(): continue\n"
@@ -335,7 +336,7 @@ def client_gone(api: Api, count: int) -> None:
     check("client gone: the PDF child is killed within seconds", freed,
           f"{time.monotonic() - started:.1f} s")  # fmt: skip
     status, _, _ = export(api, aid, "json")
-    check("client gone: the export slots are free again", status == 200, status)
+    check("client gone: a JSON export is served", status == 200, status)
     api.request("POST", f"/api/analyses/{aid}/discard", {})
 
 

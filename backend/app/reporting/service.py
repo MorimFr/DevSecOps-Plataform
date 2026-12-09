@@ -204,12 +204,18 @@ class ReportService:
         if lease.cancelled:
             raise ApiError(410, "ANALYSIS_DISCARDED")
         try:
-            job = await PdfJob.start(html.encode("utf-8"))
+            # The lease can kill the child from the moment it exists, before any input is sent:
+            # a purge during the start kills it at once (add_cancel runs kill at once if the
+            # purge already came).
+            job = await PdfJob.start(
+                html.encode("utf-8"), on_spawn=lambda child: lease.add_cancel(child.kill)
+            )
         except PdfError as exc:
+            if lease.cancelled:
+                raise ApiError(410, "ANALYSIS_DISCARDED") from exc
             raise ApiError(500, exc.code) from exc
         del html
-        lease.add_cancel(job.kill)  # runs at once if the purge came while the child started
-        if lease.cancelled:
+        if lease.cancelled:  # the purge came after the input was sent: the child is killed
             await job.wait()
             raise ApiError(410, "ANALYSIS_DISCARDED")
         try:

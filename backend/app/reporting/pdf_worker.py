@@ -1,4 +1,8 @@
-"""PDF child process: print HTML on stdin, PDF on stdout (see :mod:`app.reporting.pdf`).
+"""PDF renderer of the child process: print HTML on stdin, PDF on stdout (see
+:mod:`app.reporting.pdf`).
+
+The child runs it only through :mod:`app.reporting.pdf_child`, which confines the process before
+this module (and WeasyPrint with it) is imported; this module has no entry point of its own.
 
 WeasyPrint gets a URL fetcher that refuses every URL and stops the rendering
 (``FatalURLFetchingError``): no HTTP request, no ``file:`` read, no ``data:`` decoding. The
@@ -46,6 +50,7 @@ def render_pdf(html: str, fetcher: DenyAllFetcher | None = None) -> bytes:
 
 
 def main() -> int:
+    """Called by :func:`app.reporting.pdf_child.main` once the process is confined."""
     data = sys.stdin.buffer.read(MAX_INPUT + 1)
     if len(data) > MAX_INPUT:
         return 3
@@ -53,7 +58,3 @@ def main() -> int:
     sys.stdout.buffer.write(pdf)
     sys.stdout.buffer.flush()
     return 0
-
-
-if __name__ == "__main__":  # pragma: no cover - exercised through the child process
-    sys.exit(main())
