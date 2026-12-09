@@ -33,6 +33,7 @@ from app.reporting.html import render_text
 from app.reporting.pdf import PdfError, PdfJob
 from app.reporting.query import FindingFilter, select
 from dsp_common.contracts import Finding
+from dsp_common.findings import https_links
 from dsp_common.report import (
     REPORT_LANGUAGES,
     FindingPage,
@@ -120,7 +121,11 @@ class ReportService:
             sort=sort,
             descending=descending,
             summary=summarize(chosen),
-            items=[f.model_copy() for f in chosen[offset : offset + limit]],
+            # Same reference rule as the exports (ST-XSS-04): only https links reach a client.
+            items=[
+                f.model_copy(update={"references": https_links(f.references)})
+                for f in chosen[offset : offset + limit]
+            ],
         )
 
     def tool(self, analysis_id: str, tool_id: str) -> ToolResult:

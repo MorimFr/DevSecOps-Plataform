@@ -103,7 +103,10 @@
 {% if r.vulnerability_db %}
 <h3>{{ t("vulndb") }}</h3>
 <dl class="kv">
+<dt>{{ t("vulndb_schema") }}</dt><dd>{{ r.vulnerability_db.schema_version if r.vulnerability_db.schema_version is not none else "-" }}</dd>
 <dt>{{ t("vulndb_updated") }}</dt><dd>{{ r.vulnerability_db.updated_at or "-" }}</dd>
+<dt>{{ t("vulndb_downloaded") }}</dt><dd>{{ r.vulnerability_db.downloaded_at or "-" }}</dd>
+<dt>{{ t("vulndb_digest") }}</dt><dd class="mono">{{ r.vulnerability_db.digest or "-" }}</dd>
 <dt>{{ t("vulndb_age") }}</dt><dd>{{ "%.1f" | format(r.vulnerability_db.age_hours) if r.vulnerability_db.age_hours is not none else "-" }}</dd>
 <dt>{{ t("vulndb_stale") }}</dt><dd>{{ t("yes") if r.vulnerability_db.stale else t("no") }}</dd>
 </dl>

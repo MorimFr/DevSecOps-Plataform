@@ -35,6 +35,7 @@ from dsp_common.contracts import (
 from dsp_common.findings import https_links
 from dsp_common.masking import scrub
 from dsp_common.report import (
+    SEVERITY_ORDER,
     Report,
     ReportAnalysis,
     ReportGenerator,
@@ -151,9 +152,15 @@ def sonar_block(results: AnalysisResults) -> ReportSonar | None:
     )
 
 
+def _report_order(f: Finding) -> tuple[int, str, int]:
+    return SEVERITY_ORDER.index(f.severity), f.location.path, f.location.start_line or 0
+
+
 def build_report(a: Analysis, results: AnalysisResults, now: float) -> Report:
     """The export snapshot of a terminal analysis (``results`` from ``manager.results``)."""
-    findings = [export_finding(f) for f in results.findings]
+    # Most severe first, then location: the order dedup() already stores, made a property of the
+    # report itself, because the PDF lists only the first PDF_MAX_FINDINGS (ADR-035 item 6).
+    findings = sorted((export_finding(f) for f in results.findings), key=_report_order)
     return Report(
         generator=ReportGenerator(version=PLATFORM_VERSION, contract_version=CONTRACT_VERSION),
         generated_at=timestamp(now),
