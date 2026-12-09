@@ -8,6 +8,8 @@
 > Phase 03 (2026-12-08): ADR-030, ADR-031 and ADR-032 proposed. Phase 04 (2026-12-08): ADR-033 proposed; ADR-034 approved by the owner (project CI).
 > Phase 04 gate (2026-12-08, owner's Phase 05 & 06 brief): ADR-030 approved as option C; ADR-031, ADR-032 and
 > ADR-033 approved as proposed.
+> Phase 05 (2026-12-08): ADR-035 proposed (reporting engine); revised 2026-12-09 (PDF child residual risks
+> RR-10…RR-12, hypotheses H-34 and H-35).
 
 | ID | Title | Status |
 |---|---|---|
@@ -45,6 +47,7 @@
 | ADR-032 | **Phase 03 normalization and tool-execution details** | Approved (owner, 2026-12-08; refines ARCHITECTURE §6–8) |
 | ADR-033 | **Phase 04 source-provider and session details** | Approved (owner, 2026-12-08; refines ARCHITECTURE §4.4, §10 and SECURITY §4–5) |
 | ADR-034 | **Project CI on GitHub Actions (revises Q-07 / NFR-MNT-07)** | **Approved** (owner, 2026-12-08) |
+| ADR-035 | **Phase 05 reporting-engine details** | Proposed (Phase 05, 2026-12-08; refines ARCHITECTURE §4.1, §5.5 and §12) |
 
 ---
 
@@ -825,3 +828,205 @@ Actions is **never the platform's analysis engine**. It validates this repositor
 - Logs and artifacts of a public repository are visible to others. Platform logs are redacted by design (no tokens, no
   source code, no finding text). The secrets in them, if any, are the run's own synthetic values, which die with the VM.
 - NFR-MNT-07 and Q-07 are revised. Phase 08 keeps the platform matrix and the evaluation of release automation.
+
+## ADR-035 — Phase 05 reporting-engine details *(Proposed — Phase 05, 2026-12-08)*
+
+Choices made while implementing the result queries and the exports (FR-RES-03/04/07, FR-EXP-01…05, FR-COV-03) that
+refine what the approved documents say. No container, network, privilege, database or stored file is added. Item 10
+adds the libraries that ADR-020 and ARCHITECTURE §14 already name (Jinja2, WeasyPrint) and what they require. Items 6
+and 11 are the owner's to confirm: they bound what a PDF contains and how close a 10,000-finding PDF comes to the
+backend's memory limit. The consequences list the PDF child's residual risks (THREAT-MODEL §6, RR-10…RR-12) and the
+hardening options the owner decides on; none of those options is applied.
+
+1. **Report contract v1.** `dsp_common.report.Report` with `schema_version: "1"`, published as
+   `shared/schemas/report-v1.schema.json` (JSON Schema draft 2020-12, `$id` `urn:dsp:schema:report:v1`), served at
+   `GET /api/report-schema/v1`; every export carries its version in the `X-DSP-Report-Schema: 1` header. The schema is
+   generated from the model in serialization mode, so it describes written documents: every field an export always
+   carries, defaults included, is required. A drift test fails when model and file differ. A breaking change needs
+   `schema_version: "2"` and a new file; v1 is never edited in place once released. The field order puts the
+   classification, notice, limitations, tool statuses and coverage before the findings (FR-COV-03).
+2. **Query API.** `GET /api/analyses/{id}/summary` (everything except the findings), `.../findings` (filters on
+   severity, kind, category, tool, suppression, multi-tool, CWE, path prefix and text; sort by severity, path, tool,
+   kind or title; pages of at most 500), `.../tools/{tool}`. Sorting is deterministic (id first, then the key), so
+   pages do not overlap. All of them answer `409` before the analysis is terminal and `410` while it is purged, like the
+   existing results endpoint. The findings pages keep `https:` references only, like the exports (item 3, ST-XSS-04).
+3. **What an export omits.** SonarQube links are dropped from every finding and from the report (the project and its
+   UI are deleted with the analysis, so a link in a kept file would point to nothing or to a later analysis). Finding
+   references keep `https:` URLs only. Titles, descriptions, limitations, tool reasons, notes and coverage reasons are
+   scrubbed again with the same masking as the views. The source descriptor is a per-kind allowlist of fields (`kind`,
+   `url`/`ref` or owner/repo/organization/project/alias/path); no credential, session or token field exists in the
+   model.
+4. **HTML.** One file, Jinja2 with autoescape and `StrictUndefined`, no script, no `style` attribute, no external URL.
+   A CSP meta element `default-src 'none'; style-src 'sha256-…'` (the hash of the one embedded stylesheet) blocks
+   everything else even if an escaping defect ever let markup through. Findings are `<details>` elements, so the file
+   stays readable without JavaScript. English and pt-BR share one key set; a missing key fails the render. The HTML and
+   the PDF print the tool versions, the source descriptor and the vulnerability DB (schema version, date, download
+   time, digest, age, staleness; FR-RES-07).
+5. **PDF in a child process.** WeasyPrint runs in a child process started per export, never in the API process: print
+   HTML on stdin, PDF on stdout. The command is `choom -n 1000 -- prlimit --fsize=0 --core=0 --cpu=150 --nofile=256
+   --as=4294967296 -- python -P -m app.reporting.pdf_child`. util-linux `choom` and `prlimit` (2.41.5, in the image's
+   Debian base, VERSIONS.md; the scanner starts its tools through the same `prlimit`) set the OOM score and the
+   rlimits on themselves and `exec` the next program, so both apply from `exec`, before Python starts in the child. No
+   Python code runs between `fork` and `exec`: there is no `preexec_fn`, which is not safe in a process with threads,
+   and the API runs work in threads. `-P` keeps the working directory `/` off the child's `sys.path`. The entry point
+   (`app.reporting.pdf_child`) sets the same values again (`confine()`) before any third-party code loads, so the
+   child is confined however it is started; only then does it import the renderer (`app.reporting.pdf_worker`, which
+   has no entry point of its own), which reads the input, renders and writes the PDF.
+   - Limits, soft equal to hard: `RLIMIT_FSIZE` 0 (no data can be written into a file; empty files can still be
+     created), `RLIMIT_CORE` 0, 150 s of CPU, 256 open files, 4 GiB of address space; `oom_score_adj` 1000; a 120 s
+     wall-clock timeout on the layout. Without `CAP_SYS_RESOURCE` (the backend drops every capability) the child
+     cannot raise them.
+   - Allowlisted environment (no secret, no proxy, `HOME=/nonexistent`), `cwd` `/`, stderr discarded, its own session
+     and process group; every stop is a `SIGKILL` to the group.
+   - The URL fetcher refuses every URL and raises WeasyPrint's `FatalURLFetchingError`, so a resource reference aborts
+     the render instead of being skipped. Under `RLIMIT_FSIZE` 0 an `@font-face` rule fails even earlier: WeasyPrint
+     cannot create the temporary directory it needs before it fetches.
+   - Fail closed: a spawn the system refuses (pids limit, memory), a missing or failing wrapper, or a failing
+     `confine()` fails the export (`500 EXPORT_FAILED`) and leaves no child (one exception, RR-12 under Consequences).
+
+   Reasons: the single Uvicorn worker (ADR-002) also serves the egress gateway and the SSE streams and must not stall
+   for tens of seconds; the layout memory is returned when the child exits; if the backend's memory limit is ever
+   reached, the OOM killer prefers the child (the export fails) to the API with its sessions and results, though not
+   absolutely (item 11, RR-11); and a discard can kill the child at once (item 7).
+6. **Print layout and its bounds.** WeasyPrint's memory grows with the number of layout boxes. In the PDF each finding
+   is one paragraph with a single text node (`white-space: pre-line`): severity and title, location, kind, tools and
+   rules, CWE/CVE, package. The report itself orders the findings (severity, then path, then line), whatever order the
+   analysis holds them in. The PDF lists the first **10,000 findings** at most, so the most severe ones (FR-EXP-03
+   sizes the PDF for 10,000); above that a banner states how many of how many it lists and that the HTML and JSON list
+   all of them.
+   Rule descriptions are printed once in an appendix, at most 300 entries × 600 characters; a merged finding's
+   description is listed under all of its rules together, because it comes from only one of them. The HTML and JSON
+   always carry every finding and every description in full.
+7. **Lifecycle.** Exports are built on request and streamed (`Cache-Control: no-store`, `Content-Disposition:
+   attachment`); nothing is written to a file, and nginx does not buffer them to disk (`proxy_buffering off`). Each
+   export holds a lease in the `AnalysisManager`. `purge()` (Discard or retention expiry; a cancelled or failed analysis
+   keeps its results for the retention window, and a restart leaves none in memory) marks the analysis purging and
+   cancels every lease before it drops the results: a running PDF child is killed and the transfer is aborted, never
+   completed. The lease registers the child's kill as soon as the child exists, before any input is sent
+   (`PdfJob.start(on_spawn=…)`), so a purge while the input is being sent kills the child at once; a kill registered
+   on a lease that is already cancelled (a purge during the spawn itself) runs as soon as the spawn returns, and a
+   child killed by then is sent no input. Either way the export answers `410`. Local measurements during a review, not
+   validated bounds: with 10,000 findings and the child registered, the `SIGKILL` came 0.02–0.1 ms after the purge
+   started and the `410` after 13–41 ms; a purge that lands during the spawn itself killed the child as soon as the
+   spawn returned, before any input was sent, 3.3–6.3 ms after the purge started at 2,000 findings and 15–37 ms at
+   10,000 (the rest of the spawn's pipe setup). With the registration made only once the start had returned (an
+   earlier design), the child stayed unregistered for the whole start, 1.5–2.5 s. A start that is cancelled kills the
+   child too. New exports get `410` during the purge and `404` after it. An export never extends the retention. A PDF
+   sends no byte until its layout is done; meanwhile the route probes the connection every 0.5 s, and a client that
+   leaves gets its child killed (`503 EXPORT_CANCELLED`) instead of holding the PDF slot until the render or the
+   timeout ends. A stream the server stops after the first bytes (the client went away) kills the child before the
+   response ends.
+8. **Limits.** Rate limit `exports`, one bucket for every client and every format, drawn only by the export route: 20
+   per minute, burst 10 (`429 RATE_LIMITED`, before any export starts). At most 4 exports at a time, of which 1 PDF;
+   beyond that `429 EXPORT_BUSY`. The PDF slot is held from the start of the layout to the end of the transfer. PDF
+   input is capped at 256 MiB of HTML (`500 EXPORT_TOO_LARGE`), and the child stops reading above it. The child's
+   rlimits and timeout are those of item 5.
+9. **Schema validation in tests without a new dependency.** The tests validate exports with a small validator
+   (`backend/tests/schema_validator.py`) that implements exactly the keywords Pydantic emits and fails on any other
+   keyword, instead of adding the `jsonschema` package.
+10. **Dependencies.** Backend: `jinja2` 3.1.6 and `weasyprint` 70.0 with `markupsafe`, `pydyf`, `tinyhtml5`,
+    `tinycss2`, `cssselect2`, `webencodings`, `pyphen`, `pillow`, `fonttools`, `brotli`, `zopfli`, hash-locked; Debian
+    trixie `libpango-1.0-0`, `libpangoft2-1.0-0`, `libharfbuzz-subset0` and `fonts-dejavu-core` at exact versions
+    (VERSIONS.md). Pyphen is tri-licensed GPL-2.0+/LGPL-2.1+/MPL-1.1 and is used unmodified.
+11. **Measured cost (not a validated bound).** Measured on the current launch (item 5, with the `on_spawn`
+    registration of item 7), 2026-12-09, on the development workstation (Docker Desktop on WSL2, Docker VM 4.73 GiB);
+    local measurements, not validated bounds. One CPU (`docker --cpus 1`, dev image), 10,000 findings, four runs:
+    render 34.6 s (the first run after the image rebuild), 19.9 s, 20.5 s and 23.1 s; child peak RSS 309 MiB, parent
+    114 MiB (a two-element-per-finding layout needed 857 MiB and 50.5 s). Running stack
+    (`deploy/tests/report_check.py`, test overlay, three runs, every check passed): PDF in 33.6 s, 39.4 s and 22.0 s;
+    the backend cgroup's `memory.peak` (cumulative since the container started, page cache included, with up to two
+    10,000-finding analyses retained) 461 MiB, 481 MiB and 487 MiB of 512 MiB, no OOM kill. The margin is small
+    (25 MiB in the third run). The backend's limit is unchanged; if it is reached, item 5 makes the OOM killer
+    prefer the child, so normally the PDF export fails and the API survives. That preference is not absolute (RR-11).
+    Local measurements during a review (an ad-hoc harness, not in the repository), not validated bounds:
+    - with about 0.8–1.5 MiB free before the spawn, the API was killed in 4 of 38 runs although the child was already
+      at 1000; with 2 MiB free or more, in none of 74 runs. The kernel weighs each process by its resident pages and
+      page tables plus the points its `oom_score_adj` adds (1000 adds about the whole limit in pages), so an API that
+      alone holds about the whole limit can still outweigh a small child (badness computed from the kernel's task
+      dump of one API kill: 132,638 pages for the API, 132,576 for the child);
+    - event-loop stalls of 0.1–0.5 s injected during the spawn made no difference with this design: in the API kills
+      the child was already at 1000. The earlier parent-`/proc`-write design was exposed to them by construction (the
+      child kept the API's score until the event loop wrote it; see Rejected alternatives), not measured;
+    - with the score set in `preexec_fn` (an earlier design), the API was killed in 18 of 18 runs at about 1 MiB free:
+      the fork itself, a copy of the API at score 0, triggered the OOM kill;
+    - with the backend container at `oom_score_adj` -500 (not applied, see Consequences), the child was killed in 16
+      of 16 runs at about 1–1.7 MiB free.
+
+    No test in the repository exercises an OOM kill (H-33).
+
+**Consequences.**
+
+- The backend image grows by the Pango/HarfBuzz libraries and one font (DejaVu). Reports render the same on every host.
+- A PDF is less detailed than the HTML and JSON (item 6) and, above 10,000 findings, incomplete by design and labelled
+  as such. Its rule appendix says that the HTML and JSON carry the full text.
+- A 10,000-finding PDF comes close to the backend's 512 MiB (item 11). Options for the owner if a larger margin is
+  wanted: raise the backend's `mem_limit` (ARCHITECTURE §12, within the ≤ 6 GiB stack peak), lower the PDF cap, or a
+  chunked render merged with `pypdf` (a new dependency).
+- RR-11: the OOM preference of item 5 is not absolute (item 11): an API that alone holds about the whole 512 MiB can
+  still be the victim, and the backend container then restarts without its sessions and retained results
+  (`restart: unless-stopped`, compose.yaml; derived, not measured, H-35).
+- RR-12, a residual risk without compromise: if asyncio fails to register a child it has already started
+  (`pidfd_open` or the epoll registration failing; injected in a review, how likely it is was not measured), the
+  export answers `500 EXPORT_FAILED` and that child is left waiting on stdin with no input until the container
+  restarts. It never receives report data. Each occurrence holds about 58 MiB of the backend's 512 MiB (resident,
+  measured) and one of its 128 pids until the restart; repeated occurrences accumulate, since the export frees its PDF
+  slot, so a cause that persists (`ENOMEM` or `ENFILE`, not measured) shrinks the API's memory margin (RR-11) and its
+  pids.
+- RR-10, the residual risks of a compromised child. They need code execution inside the renderer, for example a
+  memory-safety defect in Pango, HarfBuzz or fontTools reachable through text. The child runs as the API's uid (10001)
+  in every namespace of the backend container. Measured during reviews with code injected at the child's Python start
+  (ad-hoc harnesses, not in the repository; local measurements, not validated bounds), except where a point says it is
+  derived (H-35: from compose.yaml, bootstrap.sh, the backend Dockerfile and the kernel documentation, not measured):
+  1. OOM: it can lower its own `oom_score_adj` back to 0, the floor (the last value a `CAP_SYS_RESOURCE` process set;
+     -1 is refused; [kernel `/proc` documentation, §3.1](https://docs.kernel.org/filesystems/proc.html)), and raise
+     the API's to 1000, so that the API becomes the OOM victim.
+  2. `prlimit(2)` on the API (same uid; [prlimit(2)](https://man7.org/linux/man-pages/man2/prlimit.2.html)): it can
+     lower the API's hard limits irreversibly (`RLIMIT_NOFILE` measured). An `RLIMIT_CPU` limit makes the kernel
+     `SIGKILL` the API (PID 1; container exit 137 measured), although a `SIGKILL` the child sends to PID 1 is dropped
+     ([pid_namespaces(7)](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)). A `SIGTERM` reaches
+     Uvicorn's handler: the API shuts down and the in-memory sessions and results are lost. After either, the backend
+     container restarts (`restart: unless-stopped`; derived, not measured, H-35).
+  3. It can read `/proc/<API pid>/environ`. Reading `/proc/<API pid>/mem` was refused only because the host's Yama
+     `ptrace_scope` is 1 ([Yama](https://docs.kernel.org/admin-guide/LSM/Yama.html)); at 0 it would be readable
+     (derived, not measured, H-35). `/run/secrets/*` (the SonarQube admin password, the worker secret and the GitHub
+     and Entra client secrets) are mode 0444 (the provider client secrets 0644; bootstrap.sh) in the shared mount
+     namespace, so it can read them (derived, not measured on the stack, H-35).
+  4. The shared `/tmp`: it can read and truncate the API's files and create empty files, directories, symlinks and
+     FIFOs; writing data fails (`EFBIG`, `RLIMIT_FSIZE` 0).
+  5. pids: it forked 124 processes before `EAGAIN`, after which the API could not start threads. A grandchild that
+     calls `setsid()` escapes the process-group kill and outlives the export with the print HTML in its memory,
+     reparented to the API (PID 1), and keeps the access of points 1–6 for later analyses until the container
+     restarts (the escape is measured; the later access is derived, not measured, H-35).
+  6. Networks: the same as the backend's (`edge`, `core`, `egress`); the API listener on the loopback is reachable.
+     The deny-all fetcher stops the renderer's own fetches, not code running in the child. The `egress` network is a
+     non-internal bridge (compose.yaml), so such code has direct outbound Internet access and can send out the print
+     HTML and the readable secrets (point 3 above). The ADR-027 peer checks cannot tell it from the API (same network
+     namespace): with the worker secret and the backend's address it can call the scanner's internal API as the
+     backend, and with the SonarQube admin password it can administer SonarQube on `core` (derived from compose.yaml
+     and bootstrap.sh, not measured; H-35).
+- Decisions for the owner on RR-10…RR-12 (owner decision pending; none is applied; each changes a security control or
+  the container configuration, and needs the owner's approval, by a new ADR where it changes an approved decision):
+  1. accept the residual risks above as documented (THREAT-MODEL §6 RR-10…RR-12, T-43 and T-44; SECURITY §5.6), or
+     choose among 2–5;
+  2. `prctl(PR_SET_DUMPABLE, 0)` in the API at startup, the call the scanner worker already makes
+     (`scanner/engine/process_security.py`): in a review it closed the API's score write, `environ` and `mem` to the
+     child, not `prlimit`, `/tmp`, the loopback or the pids limit;
+  3. an orphan sweep by the API (PID 1, so escaped descendants are reparented to it) after each PDF job, like the
+     scanner's process-table sweep; it needs its own negative test;
+  4. `oom_score_adj: -500` for the backend container: it closed the gap of item 11 in a review, but it changes the
+     host-level OOM order against the other containers, and a compromised child could lower its own score to -500
+     too;
+  5. the PDF child under the ADR-029 Landlock launcher. Hypothesis H-34, not measured: it would restrict signals,
+     ptrace, filesystem access and TCP for the child (and, by ADR-029's scopes, abstract UNIX sockets), but not
+     `prlimit(2)` on the API or the cgroup pids limit.
+
+  A separate uid for the child is not possible: it needs `CAP_SETUID` or a setuid helper, which the hardening forbids
+  (`cap_drop: [ALL]`, `no-new-privileges`).
+- Rejected alternatives: rendering in the API process (stalls the gateway, keeps the memory, makes the API the OOM
+  victim); a PDF with every finding regardless of count (unbounded memory in a shared 512 MiB cgroup); setting the OOM
+  score and the rlimits in `preexec_fn` (Python code between `fork` and `exec` in a process with threads, and the
+  fork itself, a copy of the API at score 0, triggered an OOM kill that took the API in 18 of 18 runs at about 1 MiB
+  free: item 11); the API writing the child's OOM score through `/proc` after the spawn (an intermediate design: the
+  child kept the API's score until the event loop got to the write, so the API, the larger process, stayed the
+  preferred OOM victim until then, and longer if the loop stalled; by construction, not measured. The round-5 review
+  found that stalls no longer matter with `choom`, item 11).

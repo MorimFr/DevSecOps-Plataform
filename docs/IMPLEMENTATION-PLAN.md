@@ -1,10 +1,11 @@
 # Implementation Plan
 
-> Status: **Phase 05 revision (2026-12-08)**; current phase 05 — Reporting Engine (in progress, branch
-> `feat/phase-05-reporting-engine`). Phase 04 approved by the owner (PR #1 merged 2026-12-08; ADR-030 option C,
-> ADR-031…033 approved, RR-9 accepted). Phase 06 starts only after the Phase 05 gate and merge. For every phase: objectives, dependencies, tasks,
-> deliverables, tests and measurable acceptance criteria. **No phase starts without explicit human approval of the
-> previous gate.** Test IDs refer to [TESTING-STRATEGY.md](TESTING-STRATEGY.md).
+> Status: **Phase 05 revision (2026-12-09)**; current phase 05 — Reporting Engine (implemented on branch
+> `feat/phase-05-reporting-engine`, gate pending, not approved; ADR-035 proposed). Phase 04 approved by the owner
+> (PR #1 merged 2026-12-08; ADR-030 option C, ADR-031…033 approved, RR-9 accepted). Phase 06 starts only after the
+> owner approves the Phase 05 gate and merges its PR. For every phase: objectives, dependencies, tasks, deliverables,
+> tests and measurable acceptance criteria. **No phase starts without explicit human approval of the previous gate.**
+> Test IDs refer to [TESTING-STRATEGY.md](TESTING-STRATEGY.md).
 
 ## 0. Repository layout (target)
 
@@ -61,6 +62,9 @@ hypothesis is resolved.**
 | H-30 | Every supported host kernel offers Landlock ABI ≥ 6 (filesystem incl. truncate, TCP rules, signal and abstract-socket scopes) to the scanner container under the default seccomp profile (ADR-029) | 02 (Docker Desktop) / 08 (native Linux, VPS, Azure) | Below ABI 6 the platform refuses every analysis (fail closed: worker `503 SANDBOX_UNAVAILABLE`, preflight blocks; ADR-029 amendment, Phase 03) |
 | H-31 | The pinned SonarJS plugin (14.6.0.46571) uses an already running bridge when `SONARJS_EXISTING_NODE_PROCESS_PORT` is set, and never starts or binds its own Node.js process (ADR-030 option B) | not pursued (ADR-030 approved as option C, 2026-12-08) | Option C stays: JavaScript/TypeScript/CSS `UNAVAILABLE` for SonarQube, reported |
 | H-32 | The GitHub-hosted `ubuntu-24.04` runners (kernel 7.0 azure, per the runner-images readme) offer Landlock ABI ≥ 6 to an unprivileged container, cgroup v2 swap accounting, and enough memory and disk for the stack, so `test-int`, `test-tools`, `test-sources`, `test-sec` and `test-gate` can run there (ADR-034) | first dispatch of `heavy-tests.yml` (runner probe and preflight) | The affected groups stay local; the sandbox is never weakened to fit a runner |
+| H-33 | A 10,000-finding PDF export (ADR-035 items 5, 6 and 11) stays within the backend's 512 MiB (`mem_limit == memswap_limit`) on the reference host (4 vCPU / 8 GiB, ARCHITECTURE §12), with the retained analyses' results in memory, without an OOM kill | 05 (local, heavy `int` group) / 08 (reference host) | Owner decision (ADR-035 consequences): raise the backend's `mem_limit` within the ≤ 6 GiB stack peak, lower the PDF cap, or a chunked render merged with `pypdf` (a new dependency, needs approval). Meanwhile the PDF child runs at `oom_score_adj` 1000 from its `exec` (ADR-035 item 5), so at the limit the OOM killer normally picks it: the export fails and the API survives. Not absolute, and no test in the repository exercises an OOM kill: an API that alone holds about the whole 512 MiB can still be the victim (RR-11; local measurements during a review, not validated bounds: API killed in 4 of 38 runs at about 0.8–1.5 MiB free before the spawn with the child already at 1000, in none of 74 at 2 MiB or more; ADR-035 item 11). A backend `oom_score_adj` of -500 closed that gap in the review (child killed in 16 of 16 runs at about 1–1.7 MiB free), but it changes the host-level OOM order against the other containers and a compromised child could lower its own score to -500 too: owner decision (ADR-035 consequences), not applied |
+| H-34 | Running the PDF child under the ADR-029 Landlock launcher would restrict signals, ptrace, filesystem access and TCP for it, but not `prlimit(2)` on the API or the cgroup pids limit (ADR-035 consequences; not measured) | 05/06, only if the owner picks that option (RR-10) | The other ADR-035 options for RR-10 (THREAT-MODEL §6 RR-10): accept RR-10 as documented (option 1), `prctl(PR_SET_DUMPABLE, 0)` in the API at startup (option 2), an orphan sweep by the API after each PDF job (option 3). ADR-035 option 4, `oom_score_adj: -500` for the backend container, addresses RR-11 only (H-33): a compromised child can lower its own score to -500 too |
+| H-35 | Derived consequences of code execution in the PDF child (RR-10, THREAT-MODEL T-43 residual (1) and T-44) and, for the restart item, of an OOM kill of the API without a compromise (RR-11, RUNBOOK §10.3): `/run/secrets` is readable on the running stack (mode 0444, 0644 for the optional client secrets: `deploy/scripts/bootstrap.sh`); the ADR-027 peer checks cannot tell the child from the API (shared network namespace); with the worker secret and the backend's address it can call the scanner's internal API as the backend; with the SonarQube admin password it can administer SonarQube on `core`; `/proc/<API pid>/mem` is readable at Yama `ptrace_scope` 0 ([Yama](https://docs.kernel.org/admin-guide/LSM/Yama.html); refused at 1 in a review); it has direct outbound Internet access through the non-internal `egress` bridge (`deploy/compose.yaml`); a grandchild that leaves the child's process group with `setsid()` (the escape is measured in review) keeps all of this access while later analyses run, until the container restarts (no orphan sweep kills it); the backend container restarts after the API is killed (`restart: unless-stopped`). Derived from `compose.yaml`, `bootstrap.sh`, the backend Dockerfile and the kernel documentation, not measured | not planned (owner decision on RR-10) | None needed for the other items: RR-10 is assessed as if every consequence holds, and one that proves false only narrows it. The restart is the exception: if the backend does not restart after the API is killed, it stays down until the operator starts it again (`make up`, RUNBOOK §4); RR-10 and RR-11 then also include that downtime, and RUNBOOK §10.3 must tell the operator to look for a stopped backend container instead of a higher RestartCount |
 
 H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: they use named volumes.
 
@@ -115,6 +119,12 @@ H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: t
 | H-14 | **Not tested: needs a real organization and tenant.** Both outcomes are documented (RUNBOOK §9.6/§9.7: PAT fallback). | — |
 | H-18 | **Confirmed for a small fixture on Docker Desktop/WSL2:** a Windows-path bind mount (read-only) is readable by the non-root scanner UID, and a write fails (`Read-only file system`). Performance on large trees is not measured (Phase 08). | `make test-sources` (local section) |
 | H-32 | **Confirmed.** The runner probe of every heavy job on `ubuntu-24.04` (image 20261129.29.1) measured kernel `7.0.0-1020-azure`, LSMs `lockdown,capability,landlock,yama,apparmor,bpf,ima,evm`, Landlock ABI 8 in an unprivileged container, cgroup v2, 15.6 GiB of memory, 3 GiB of swap and 85 GB of free disk. `sec`, `int`, `tools`, `sources` and `gate` run there (ADR-034). | heavy-tests runs 48164750395 and 48166437929 |
+
+### Phase 05 outcomes (2026-12-08/09, same workstation; local results, CI evidence pending for the Phase 05 report)
+
+| ID | Outcome | Evidence |
+|---|---|---|
+| H-33 | **Measured locally on the current launch (`choom`/`prlimit`, `pdf_child`, `on_spawn`; 461/481/487 MiB cgroup peak, no OOM), CI and Phase 08 host pending.** Not a validated bound. 2026-12-09, development workstation (Docker Desktop on WSL2, Docker VM 4.73 GiB). Running stack, `deploy/tests/report_check.py`, test overlay, three runs, all checks passed: PDF in 33.6 s, 39.4 s and 22.0 s; the backend cgroup's `memory.peak` (cumulative since the container started, page cache included, up to two 10,000-finding analyses retained) 461 MiB, 481 MiB and 487 MiB of 512 MiB; no OOM kill. Outside the stack, one CPU (`docker --cpus 1`, dev image, `PdfJob` with the current launch), four runs: render 34.6 s (the first run after the image rebuild), 19.9 s, 20.5 s and 23.1 s; child peak RSS 309 MiB, parent 114 MiB. The margin is small: 25 MiB at the 487 MiB peak (ADR-035 item 11). **OOM preference at the limit: measured during a review only** (an ad-hoc harness in the backend image with the compose limits, not in the repository; local measurements, not validated bounds): API killed in 4 of 38 runs at about 0.8–1.5 MiB free before the spawn although the child was already at 1000, in none of 74 runs at 2 MiB free or more; with the earlier `preexec_fn` design, in 18 of 18 at about 1 MiB; with the backend at `oom_score_adj` -500 (not applied), the child was killed in 16 of 16 at about 1–1.7 MiB. No test in the repository exercises an OOM kill. | `deploy/tests/report_check.py` stage 2 (PT-06), ADR-035 item 11 |
 
 ---
 
@@ -327,7 +337,7 @@ ST-PRV-01…03 (manual for real accounts), ST-EXEC-01…03.
 
 ---
 
-## Phase 05 — Reporting Engine *(in progress, approved to start by the owner 2026-12-08)*
+## Phase 05 — Reporting Engine *(implemented on the branch, gate pending; approved to start by the owner 2026-12-08)*
 
 **Objectives:** result APIs and JSON/HTML/PDF exports with classification, coverage and limitations.
 **Dependencies:** Phase 03.
@@ -336,6 +346,108 @@ PDF with a deny-all fetcher. Streaming with `no-store`. Exports blocked during `
 **Tests:** schema validation, ST-XSS-01…04, FT-COV-03, export size/time (10k findings PDF ≤ 60 s), no stored export
 files.
 **Acceptance criteria:** FR-RES-*, FR-EXP-*, FR-COV-02/03 met. Exports make no external requests.
+
+**Implementation status (2026-12-09, branch `feat/phase-05-reporting-engine`; gate pending, not approved).** Details in
+[ADR-035](DECISIONS.md) (proposed; "item" below refers to it). Implemented with tests; the results are local, and the CI
+evidence on one commit goes to `docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md`.
+- *Tasks:*
+  - result query API: `GET /api/analyses/{id}/summary`, `.../findings` (filters, deterministic sort, pages of at most
+    500, `https:` references only), `.../tools/{tool}`; `409` before the analysis is terminal, `410` while it is
+    purged (item 2);
+  - report contract v1: `shared/dsp_common/report.py`, `shared/schemas/report-v1.schema.json` (draft 2020-12), served
+    at `GET /api/report-schema/v1`, `X-DSP-Report-Schema: 1` on every export; classification, notice, limitations,
+    tool statuses and coverage before the findings; findings ordered by the report itself (severity, path, line);
+    SonarQube links dropped and text masked again (items 1, 3 and 6);
+  - HTML (en, pt-BR): one file, Jinja2 with autoescape and `StrictUndefined`, no script, CSP meta with the hash of
+    its one stylesheet; the HTML and the PDF print the tool versions, the source and the vulnerability DB with its
+    schema version, date, download time, digest, age and staleness (FR-RES-07; item 4);
+  - PDF: WeasyPrint in a child process per export, `choom -n 1000 -- prlimit … -- python -P -m
+    app.reporting.pdf_child`: OOM score 1000 and rlimits from `exec`, no Python code between `fork` and `exec`, the
+    same values set again by the child before any third-party code loads, allowlisted environment, own session and
+    process group, deny-all fetcher that aborts the render, fail closed when a wrapper, the spawn or `confine()`
+    fails; at most 10,000 findings, most severe first, labelled when cut; rule appendix 300 × 600 characters (items 5
+    and 6);
+  - streaming with `no-store` and `attachment`, no file written, nginx `proxy_buffering off`; at most 4 exports at a
+    time, of which 1 PDF (`429 EXPORT_BUSY`); rate limit `exports` (items 7 and 8);
+  - exports blocked during `PURGING`: each export holds an `ExportLease` (`AnalysisManager.open_export`); `purge()`
+    cancels every lease, kills a running PDF child and aborts the transfer; the lease can kill the PDF child from its
+    spawn, before any input is sent; `410` during the purge, `404` after it; a client that leaves during the PDF layout
+    gets its child killed (item 7);
+  - dependencies: Jinja2 3.1.6, WeasyPrint 70.0 and what they require, hash-locked; Pango, HarfBuzz and DejaVu at
+    exact Debian versions ([VERSIONS.md](../VERSIONS.md); item 10).
+- *Tests* (the `backend/tests` files run in `make check`):
+  - schema validation: `backend/tests/test_reporting.py` and `test_report_api.py` validate the exports against the
+    published schema with `backend/tests/schema_validator.py` (item 9; FR-EXP-01); model/file drift:
+    `scanner/tests/test_contracts.py`;
+  - ST-XSS-02…04 and the PDF's no-fetch control (T-11, T-44): `backend/tests/test_report_xss.py` (hostile corpus in
+    en and pt-BR, screen and print HTML; the hostile report renders to PDF with no fetch and no socket, and any
+    resource reference aborts it; the PDF inspector inflates Flate streams and object streams, reads bytes after the
+    zlib end and decodes hex and UTF-16BE strings, each with a positive control; bare URL words are never linked).
+    `https:` references only in the exports (`test_reporting.py`) and in the findings API (`test_report_api.py`).
+    ST-XSS-01 (UI) is Phase 06;
+  - FT-COV-03 (JSON, HTML, print HTML, laid-out PDF text), FR-EXP-04, FR-RES-07 (vulnerability DB rows, en and
+    pt-BR), ST-SEC-01/02 in exports, the report order (severity, path, line, whatever order is stored), the PDF cap
+    with its banner, the 300-entry rule appendix and the 600-character description cut (on the print HTML):
+    `test_reporting.py`, `test_report_xss.py`;
+  - export limits (item 8): the `exports` rate limit (exactly 20 per minute, burst 10, that bucket only), the
+    4-export cap, the single PDF slot (during the layout and after the first chunk): `test_report_api.py`;
+  - export lifecycle (FR-EXP-05, T-43): lease refused while purging; a purge aborts a stream and kills a rendering PDF
+    child; a discard during the start kills the child at once, before `start()` returns; a lease cancelled at the
+    spawn gets the child no input; a cancelled start, a client gone (before and after the first byte) and the server
+    cancelling the stream kill the child; retention not extended; the API process opens no file for writing during
+    the exports (audit hook, with positive controls): `test_report_api.py`;
+  - the PDF child (item 5, T-44): the exact launch argv and no `preexec_fn`; OOM score 1000, the five rlimits (soft
+    equal to hard), its own session and group and the allowlisted environment, read from `/proc` while it renders and
+    already in force at the first observation of Python in it (set by the wrappers); `confine()` before any
+    third-party module or native renderer library, in a direct run of the entry point; fail closed with a missing or
+    failing wrapper, a refused spawn (a JSON `500`) or a failing `confine()`; no data can be written into a file
+    (`File too large`, the file stays absent or empty); the production command fetches nothing:
+    `test_report_api.py`;
+  - running stack: `deploy/tests/report_check.py` stages 1–5 (queries and JSON/HTML exports; 10,000-finding PDF time,
+    backend memory, files in the backend and nginx tmpfs, read-only root filesystems, retention not extended; client
+    gone during the PDF layout; discard and expiry during a PDF export), in `make test-int` and the heavy `int` group;
+    stage 2 is PT-06;
+  - not tested in the repository: an OOM kill at the memory limit (H-33: review measurements only), the CPU,
+    address-space and open-file limits being reached (only checked as set), and the residual risks of the PDF child
+    (RR-10…RR-12, ADR-035 consequences).
+- *Acceptance criteria (local results; measurements, not validated bounds):*
+  - FR-RES-* (API side; FR-RES-01/02 since Phase 03), FR-EXP-01…05 and FR-COV-02/03: implemented, tests above. The UI
+    side of FR-RES-03/04 and FR-COV-03 is Phase 06.
+  - No external requests: the HTML has no URL in any attribute, link or stylesheet (reference URLs appear only as
+    text) and a CSP meta that allows only its stylesheet; the PDF fetcher refuses every URL and the render fails
+    instead of skipping the resource (ST-XSS-03).
+  - 10k findings PDF ≤ 60 s (FR-EXP-03), current launch (`choom`/`prlimit`, `pdf_child`), 2026-12-09: 33.6 s, 39.4 s
+    and 22.0 s on the running stack (three runs); outside it, one CPU, 34.6 s on the first run after the image rebuild,
+    then 19.9 s, 20.5 s and 23.1 s; backend cgroup `memory.peak` 461 MiB, 481 MiB and 487 MiB of 512 MiB (the margin
+    is small: 25 MiB), no OOM kill (H-33).
+  - No stored export files: no new file under the backend or nginx `/tmp` after the stage-2 PDF export; root
+    filesystems read-only. In-process, `test_report_api.py` records every path the API process opens for writing
+    during a JSON, an HTML and a PDF export (none), and the PDF child cannot write data into a file (`RLIMIT_FSIZE`
+    0).
+  - Exports and the purge (same three runs): a client gone during the PDF layout left no PDF child after 1.6 s, 2.3 s
+    and 2.3 s; a discard and an expiry during a PDF export answered `410` and left no child. A discard during the
+    start of a 10,000-finding PDF killed the child 0.02–0.1 ms after the purge began once the child was registered,
+    with the `410` after 13–41 ms; a purge that lands during the spawn itself kills the child as soon as the spawn
+    returns (3.3–6.3 ms at 2,000 findings, 15–37 ms at 10,000), before any input is sent (local measurements during
+    a review, item 7).
+  - Limits of these results: the PDF child's OOM preference at the memory limit is not absolute (RR-11, H-33, ADR-035
+    item 11); a child that runs injected code has the access listed in RR-10 (ADR-035 consequences; derived
+    consequences: H-35); and a child that asyncio fails to register after the spawn is left, with no input, until the
+    backend restarts. Each one holds about 58 MiB (measured in review) and a pid of the backend's limits, and
+    repeated occurrences accumulate, since its export frees the PDF slot (RR-12).
+- *Open before the gate:*
+  1. CI evidence: the fast CI and every heavy group (the affected `int` group first, then all of them) green on one
+     commit; results in the Phase 05 report.
+  2. Owner confirmation of ADR-035 item 6 (PDF cap: 10,000 findings, rule appendix 300 entries × 600 characters) and
+     item 11 (memory margin of a 10,000-finding PDF, H-33), and the owner's decision on ADR-035.
+  3. Owner decisions on the PDF child's residual risks, presented one by one in THREAT-MODEL §6 (owner decision
+     pending for each): RR-10 (compromised PDF renderer in the backend container; T-44 (b), T-43 (1), H-35), RR-11
+     (the API can still be the OOM victim at the backend's memory limit; T-44 (a), H-33) and RR-12 (unregistered PDF
+     child left until the backend restarts; T-43 (2)). Accept them as documented (SECURITY §5.6, THREAT-MODEL T-43
+     and T-44), or choose among the ADR-035 options: `prctl(PR_SET_DUMPABLE, 0)` in the API at startup; an orphan
+     sweep by the API after each PDF job; `oom_score_adj: -500` for the backend container (H-33); the PDF child under
+     the ADR-029 Landlock launcher (H-34, not measured). None of these options is applied; each changes a security
+     control or the container configuration and needs the owner's approval.
 
 ---
 

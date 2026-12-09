@@ -3,12 +3,13 @@
 A private, lightweight, modular, **self-hosted** and **Docker-first** platform that runs security and code-quality
 analyses on demand and consolidates the results of several tools in one web interface.
 
-> **Status: Phase 05 — Reporting Engine in progress** (branch `feat/phase-05-reporting-engine`). **Phases 00–04 are
-> approved** ([Phase 04 report](docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md)): ZIP upload, Git URL and local
-> directories work end to end through the API. GitHub and Azure DevOps sign-in are implemented and tested against
-> fakes and the real MSAL library, but **not yet validated with real registrations** (owner action, RUNBOOK
-> §9.5–9.6). ADR-030 (option C: SonarJS off, reported), ADR-031…033 approved; RR-9 accepted. The web UI arrives in
-> Phase 06.
+> **Status: Phase 05 — Reporting Engine implemented on its branch, under review** (`feat/phase-05-reporting-engine`).
+> Result queries and the JSON, HTML and PDF exports (report schema v1) are available through the API; the web UI
+> arrives in Phase 06. ADR-035 (reporting-engine details) is proposed. **Phases 00–04 are approved**
+> ([Phase 04 report](docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md)): ZIP upload, Git URL and local directories work
+> end to end through the API. GitHub and Azure DevOps sign-in are implemented and tested against fakes and the real
+> MSAL library, but **not yet validated with real registrations** (owner action, RUNBOOK §9.5–9.6). ADR-030 (option
+> C: SonarJS off, reported), ADR-031…034 approved; RR-9 accepted.
 
 ## What it does
 
@@ -70,11 +71,14 @@ out: outbound traffic goes only through short, purpose-bound windows of the back
   Desktop's WSL2 kernel qualifies. Below it the platform refuses every analysis; `make preflight` checks it.
 - ~15 GiB free disk.
 
-## Quick start (Phase 04: five real tools, ZIP, Git URL and local sources through the API)
+## Quick start (Phase 05: five real tools, ZIP, Git URL and local sources, reports through the API)
 
 Sources (RUNBOOK §9): ZIP upload (`POST /api/uploads`), HTTPS Git URL on the `DSP_EGRESS_GIT_HOSTS` allowlist,
 read-only local directories declared in `deploy/compose.local-sources.yaml`, and GitHub / Azure DevOps once their
-registrations exist (client ID in the environment, client secret in `deploy/secrets/`). The UI arrives in Phase 06.
+registrations exist (client ID in the environment, client secret in `deploy/secrets/`). Results of a terminal
+analysis (ADR-035): `GET /api/analyses/{id}/summary`, `.../findings`, `.../tools/{tool}`, and the exports
+`.../export/{json|html|pdf}?lang=en|pt-BR`, built on request, streamed and never written to a file; the report
+schema is at `GET /api/report-schema/v1`. The UI arrives in Phase 06.
 
 ```bash
 make preflight   # read-only checks: Docker version, kernel settings, Landlock ABI, memory, port
@@ -82,7 +86,7 @@ make up          # secrets (first run), build, start, wait for the verified Sona
                  #   SonarQube (read-only, its own origin): http://sonar.localhost:3000/sonarqube/
 make check       # static checks, unit tests and coverage floors (in containers)
 make test-sec    # hardening, network isolation, internal identity and swap checks
-make up-test && make test-int   # test overlay + engine integration checks (fake tools)
+make up-test && make test-int   # test overlay + engine and report integration checks (fake tools)
 make test-tools  # the five real tools on synthetic repositories; updates the Trivy DB through the gateway
 make test-sources               # sessions, OAuth endpoints, ZIP, local and Git URL sources (NETWORK=0: no clone)
 make test-perf   # PT-02b/PT-03 memory peaks (~50k-line and ~1 GiB generated repositories)

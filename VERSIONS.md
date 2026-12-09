@@ -68,6 +68,27 @@ DevOps) and what it requires. Licences as declared in the installed packages' me
 
 `idna` 3.21 is already in the common set. The GitHub client uses the standard library only.
 
+Backend only (Phase 05, ADR-020/ADR-035): **Jinja2 3.1.6** (HTML report) and **WeasyPrint 70.0** (PDF report), with
+what they require. Hashes in `backend/requirements.lock`; licences as declared in the installed packages' metadata:
+
+| Package | Version | Licence | Why |
+|---|---|---|---|
+| jinja2 | 3.1.6 | BSD-3-Clause | HTML report template (autoescape, `StrictUndefined`) |
+| markupsafe | 3.0.4 | BSD-3-Clause | Jinja2 escaping |
+| weasyprint | 70.0 | BSD-3-Clause | PDF rendering in a child process, deny-all URL fetcher |
+| pydyf | 0.13.0 | BSD-3-Clause | WeasyPrint: PDF writer |
+| tinyhtml5 | 2.1.0 | MIT | WeasyPrint: HTML parser |
+| tinycss2 | 1.5.1 | BSD-3-Clause | WeasyPrint: CSS parser |
+| cssselect2 | 0.10.1 | BSD-3-Clause | WeasyPrint: CSS selectors |
+| webencodings | 0.6.1 | BSD-3-Clause | tinycss2 / tinyhtml5 |
+| pyphen | 0.19.0 | GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1 | WeasyPrint: hyphenation dictionaries. Tri-licensed; the platform uses it unmodified under the MPL-1.1 or LGPL-2.1 option (no copyleft obligation on the platform's own code). |
+| pillow | 13.0.0 | MIT-CMU | WeasyPrint: images (the report has none) |
+| fonttools | 4.69.1 | MIT | WeasyPrint: font subsetting |
+| brotli | 1.2.1 | MIT | fonttools (WOFF2) |
+| zopfli | 0.4.3 | Apache-2.0 | fonttools |
+
+`cffi` 2.1.1 (WeasyPrint's binding to Pango) is already in the Phase 04 set.
+
 `opentelemetry-api` is a transitive dependency of FastAPI 0.165. Without an SDK and exporter it is a no-op: nothing is
 emitted, and the backend has no exporter configured (no telemetry, CLAUDE.md).
 
@@ -117,6 +138,19 @@ python 5.33.0.48743, text 2.56.0.14025, vbnet 10.37.0.15768, xml 2.20.0.18555.
 |---|---|---|---|
 | git | `1:2.47.3-0+deb13u1` (git 2.47.3) | Debian 13 (trixie) archive, `apt-get install git=<version>` | Pinned by `ARG GIT_VERSION`. Runs only as a confined process with the platform configuration (SECURITY §5.2). git-lfs is not installed. Update with Debian security releases; the build fails, rather than drifting, once the archive stops serving this version. |
 
+## Backend system packages (Phase 05, `backend/Dockerfile`, `base` stage)
+
+From the Debian 13 (trixie) archive, `apt-get install <package>=<version>`, pinned by `ARG`s. The build fails, rather
+than drifting, once the archive stops serving a version.
+
+| Package | Version | Notes |
+|---|---|---|
+| libpango-1.0-0, libpangoft2-1.0-0 | 1.56.3-1 | WeasyPrint text layout (`ARG PANGO_VERSION`) |
+| libharfbuzz-subset0 | 10.2.0-1+deb13u1 | WeasyPrint font subsetting (`ARG HARFBUZZ_VERSION`) |
+| fonts-dejavu-core | 2.37-8 | The only font in the image (`ARG DEJAVU_VERSION`). No font is ever fetched. |
+| libfontconfig1, libfreetype6, libharfbuzz0b | 2.15.0-2.3, 2.13.3+dfsg-1+deb13u2, 10.2.0-1+deb13u1 | Installed as dependencies of the above (versions observed in the image) |
+| util-linux | 2.41.5-0+deb13u1 | Not installed by the Dockerfile: an Essential package of the Debian base, fixed by the base image digest (version observed in the image). Its `/usr/bin/choom` and `/usr/bin/prlimit` start the PDF child with its OOM score and rlimits applied from `exec` (SECURITY §5.6); the scanner uses the same `prlimit` for its tools. |
+
 ## Project CI (ADR-034, `.github/workflows/`)
 
 | Item | Version | Pin | Notes |
@@ -128,8 +162,7 @@ python 5.33.0.48743, text 2.56.0.14025, vbnet 10.37.0.15768, xml 2.20.0.18555.
 
 ## Not yet pinned (later phases)
 
-WeasyPrint/Jinja2: Phase 05. UI libraries (Tailwind, shadcn/ui,
-TanStack Query, react-i18next): Phase 06.
+UI libraries (Tailwind, shadcn/ui, TanStack Query, react-i18next): Phase 06.
 
 ## References
 
