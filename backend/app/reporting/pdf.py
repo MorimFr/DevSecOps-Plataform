@@ -37,6 +37,7 @@ READ_CHUNK: Final = 64 * 1024
 CPU_SECONDS: Final = 150
 OPEN_FILES: Final = 256
 ADDRESS_SPACE: Final = 4 * 1024**3
+OOM_SCORE_ADJ: Final = 1000  # the first process the OOM killer picks in the backend container
 
 
 class PdfError(Exception):
@@ -66,6 +67,11 @@ def child_environment() -> dict[str, str]:
 
 
 def _limits() -> None:  # pragma: no cover - runs in the child between fork and exec
+    # The child shares the backend's memory limit with the API. If a layout ever outgrows it,
+    # the kernel's OOM killer must pick the child (the export fails), never the API process that
+    # holds the sessions and results: raising one's own score needs no privilege.
+    with open("/proc/self/oom_score_adj", "w", encoding="ascii") as score:
+        score.write(str(OOM_SCORE_ADJ))
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS))

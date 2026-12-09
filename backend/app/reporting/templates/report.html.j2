@@ -141,13 +141,14 @@
 <h2>{{ t("findings") }} ({{ r.summary.total }})</h2>
 {% if not r.findings %}<p>{{ t("no_findings") }}</p>{% endif %}
 {% if print %}
-{% for f in r.findings %}<p class="f">{{ t("severity." ~ f.severity.value) | upper }} &middot; {{ f.title }}
+{% if findings_more %}<p class="banner banner-PARTIAL">{{ t("pdf_findings_cut") | replace("{shown}", findings | length) | replace("{total}", r.findings | length) }}</p>{% endif %}
+{% for f in findings %}<p class="f">{{ t("severity." ~ f.severity.value) | upper }} &middot; {{ f.title }}
 {{ f.location.path }}{% if f.location.start_line %}:{{ f.location.start_line }}{% endif %} &middot; {{ t("kind." ~ f.kind.value) }} &middot; {% for s in f.sources %}{{ s.tool }} {{ s.tool_rule_id }}{% if not loop.last %}, {% endif %}{% endfor %}{% if f.cwe %} &middot; {{ f.cwe | join(", ") }}{% endif %}{% if f.cve %} &middot; {{ f.cve | join(", ") }}{% endif %}{% if f.package %} &middot; {{ f.package.name }} {{ f.package.version }}{% if f.package.fixed_version %} ({{ t("fixed_in") }} {{ f.package.fixed_version }}){% endif %}{% endif %}{% if f.secret_hint %} &middot; {{ t("secret_hint") }}: {{ f.secret_hint }}{% endif %}{% if f.suppressed_in_source %} &middot; {{ t("suppressed_flag") }}{% endif %}</p>
 {% endfor %}
 {% if rules %}
 <h3>{{ t("description") }} &middot; {{ t("rule") }}</h3>
 <p class="muted small">{{ t("description_cut") }}</p>
-{% for rule in rules %}<p class="rule"><b>{{ rule.tool }} {{ rule.rule }}</b>: {{ rule.text }}</p>
+{% for rule in rules %}<p class="rule"><b>{{ rule.label }}</b>: {{ rule.text }}</p>
 {% endfor %}
 {% if rules_more %}<p class="rule muted">+{{ rules_more }} &middot; {{ t("description_cut") }}</p>{% endif %}
 {% endif %}

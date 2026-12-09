@@ -25,6 +25,8 @@ from dsp_common.contracts import (
     CONTRACT_VERSION,
     AnalysisResults,
     AnalysisState,
+    CoverageEntry,
+    CoverageRow,
     Finding,
     FindingKind,
     SourceSpec,
@@ -112,10 +114,15 @@ def export_tool(t: ToolState) -> ToolState:
         update={
             "reason": scrub(t.reason, 500) if t.reason else t.reason,
             "notes": [scrub(n, 500) for n in t.notes],
-            "coverage": [c.model_copy() for c in t.coverage],
+            "coverage": [_scrub_reason(c) for c in t.coverage],
             "metadata": dict(t.metadata),
         }
     )
+
+
+def _scrub_reason[C: (CoverageEntry, CoverageRow)](c: C) -> C:
+    """Coverage reasons are copied from tool reasons: masked again, like every exported text."""
+    return c.model_copy(update={"reason": scrub(c.reason, 500) if c.reason else c.reason})
 
 
 def analysis_block(a: Analysis, state: AnalysisState) -> ReportAnalysis:
@@ -154,7 +161,7 @@ def build_report(a: Analysis, results: AnalysisResults, now: float) -> Report:
         notice=results.notice,
         limitations=[scrub(n, 1000) for n in results.limitations],
         tools=[export_tool(t) for t in results.tools],
-        coverage=[r.model_copy() for r in results.coverage],
+        coverage=[_scrub_reason(r) for r in results.coverage],
         inventory=results.inventory.model_copy() if results.inventory else None,
         source=source_descriptor(a.request.source),
         vulnerability_db=results.vulnerability_db,

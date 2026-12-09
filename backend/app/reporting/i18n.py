@@ -82,6 +82,10 @@ EN: Final[dict[str, str]] = {
     "secret_hint": "Secret",
     "description": "Description",
     "description_cut": "(shortened in the PDF: the HTML and JSON exports carry the full text)",
+    "pdf_findings_cut": (
+        "This PDF lists the first {shown} of {total} findings, the most severe first. "
+        "The HTML and JSON exports list all of them."
+    ),
     "masking": "Secret values are never stored or exported: secret findings show a masked hint, "
     "and tool text is masked before it is kept.",
     "tool_text_note": "Tool messages, reasons and limitation sentences are shown as produced, "
@@ -206,6 +210,10 @@ PT_BR: Final[dict[str, str]] = {
     "secret_hint": "Segredo",
     "description": "Descrição",
     "description_cut": "(resumida no PDF: as exportações HTML e JSON trazem o texto completo)",
+    "pdf_findings_cut": (
+        "Este PDF lista os primeiros {shown} de {total} achados, dos mais graves aos menos graves. "
+        "As exportações HTML e JSON listam todos."
+    ),
     "masking": "Valores de segredos nunca são armazenados nem exportados: achados de segredo "
     "mostram uma dica mascarada, e o texto das ferramentas é mascarado antes de ser guardado.",
     "tool_text_note": "Mensagens das ferramentas, motivos e frases de limitação aparecem como "

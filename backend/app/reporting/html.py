@@ -25,12 +25,16 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from markupsafe import Markup
 
 from app.reporting.i18n import MESSAGES, translator
+from dsp_common.contracts import Finding
 from dsp_common.report import SEVERITY_ORDER, Report
 
 TEMPLATES: Final = Path(__file__).parent / "templates"
 CHUNK_CHARS: Final = 64 * 1024
-# PDF: rule descriptions are listed once per rule, shortened, and capped (the layout cost grows
-# with every line); the HTML and JSON exports carry every description in full.
+# PDF: WeasyPrint's memory grows with every laid-out line, and the PDF child shares the backend's
+# 512 MiB with the API (ADR-035). The PDF lists at most PDF_MAX_FINDINGS findings, the most
+# severe first (FR-EXP-03 sizes it for 10,000), and says so; rule descriptions are listed once,
+# shortened and capped. The HTML and JSON exports always carry everything in full.
+PDF_MAX_FINDINGS: Final = 10_000
 PDF_DESCRIPTION_CHARS: Final = 600
 PDF_MAX_RULES: Final = 300
 
@@ -71,20 +75,26 @@ def _pct(part: int, total: int) -> int:
     return max(1, min(100, round(part * 100 / total)))
 
 
-def _rules(report: Report) -> tuple[list[dict[str, str]], int]:
-    """Unique (tool, rule) descriptions for the PDF appendix, shortened and capped."""
-    seen: dict[tuple[str, str], str] = {}
-    for f in report.findings:
+def _rules(findings: list[Finding]) -> tuple[list[dict[str, str]], int]:
+    """Unique rule descriptions for the PDF appendix, shortened and capped.
+
+    A merged finding carries one description, taken from whichever of its sources was the most
+    severe (findings.normalize), so it is listed under all of its rules together, never credited
+    to each rule alone.
+    """
+    seen: dict[tuple[tuple[str, str], ...], str] = {}
+    for f in findings:
         if not f.description:
             continue
-        for s in f.sources:
-            key = (s.tool, s.tool_rule_id)
-            if key not in seen:
-                seen[key] = f.description
+        key = tuple((s.tool, s.tool_rule_id) for s in f.sources)
+        seen.setdefault(key, f.description)
     items = sorted(seen.items())
     shown = [
-        {"tool": tool, "rule": rule, "text": _shorten(text, PDF_DESCRIPTION_CHARS)}
-        for (tool, rule), text in items[:PDF_MAX_RULES]
+        {
+            "label": ", ".join(f"{tool} {rule}" for tool, rule in key),
+            "text": _shorten(text, PDF_DESCRIPTION_CHARS),
+        }
+        for key, text in items[:PDF_MAX_RULES]
     ]
     return shown, max(len(items) - PDF_MAX_RULES, 0)
 
@@ -97,9 +107,12 @@ def render(report: Report, language: str, *, print_mode: bool = False) -> Iterat
     """Yield the document in chunks of about ``CHUNK_CHARS`` characters."""
     if language not in MESSAGES:
         raise ValueError("unsupported language")
-    rules, more = _rules(report) if print_mode else ([], 0)
+    findings = report.findings[:PDF_MAX_FINDINGS] if print_mode else report.findings
+    rules, more = _rules(findings) if print_mode else ([], 0)
     stream = _ENV.get_template("report.html.j2").generate(
         r=report,
+        findings=findings,
+        findings_more=len(report.findings) - len(findings),
         t=translator(language),
         lang=language,
         print=print_mode,
