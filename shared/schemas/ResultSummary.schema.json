@@ -1,0 +1,859 @@
+{
+  "$comment": "Generated from dsp_common.report, contract v2",
+  "$defs": {
+    "Category": {
+      "enum": [
+        "SAST",
+        "SCA",
+        "SECRETS",
+        "IAC",
+        "QUALITY"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "CoverageEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/CoverageLevel"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "subject": {
+          "maxLength": 64,
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "level"
+      ],
+      "title": "CoverageEntry",
+      "type": "object"
+    },
+    "CoverageLevel": {
+      "enum": [
+        "FULL",
+        "REDUCED",
+        "UNAVAILABLE"
+      ],
+      "title": "CoverageLevel",
+      "type": "string"
+    },
+    "CoverageRow": {
+      "additionalProperties": false,
+      "description": "One cell of the effective coverage matrix: a subject (language, ecosystem, IaC type,\nscope) as covered by one tool in this analysis (COVERAGE-MATRIX, ADR-023).",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/Category"
+        },
+        "level": {
+          "$ref": "#/$defs/CoverageLevel"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "subject": {
+          "maxLength": 64,
+          "title": "Subject",
+          "type": "string"
+        },
+        "tool": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "category",
+        "subject",
+        "level"
+      ],
+      "title": "CoverageRow",
+      "type": "object"
+    },
+    "FindingKind": {
+      "description": "What a finding is (Phase 03, section 6). Kinds are never merged with each other: a code\nsmell is not a vulnerability, a security hotspot is a point to review, not a confirmed\nvulnerability, and a vulnerable dependency is not a flaw in the analysed code.",
+      "enum": [
+        "VULNERABILITY",
+        "BUG",
+        "CODE_SMELL",
+        "SECURITY_HOTSPOT",
+        "VULNERABLE_DEPENDENCY",
+        "MISCONFIGURATION",
+        "SECRET",
+        "LICENSE"
+      ],
+      "title": "FindingKind",
+      "type": "string"
+    },
+    "InventorySummary": {
+      "additionalProperties": false,
+      "description": "What acquisition found in the snapshot (counts only, no paths or content).",
+      "properties": {
+        "bytes": {
+          "default": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "ecosystems": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 64,
+          "title": "Ecosystems",
+          "type": "object"
+        },
+        "files": {
+          "default": 0,
+          "title": "Files",
+          "type": "integer"
+        },
+        "iac": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 32,
+          "title": "Iac",
+          "type": "object"
+        },
+        "languages": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 64,
+          "title": "Languages",
+          "type": "object"
+        },
+        "signals": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 32,
+          "title": "Signals",
+          "type": "object"
+        },
+        "text_files": {
+          "default": 0,
+          "title": "Text Files",
+          "type": "integer"
+        }
+      },
+      "title": "InventorySummary",
+      "type": "object"
+    },
+    "ReportAnalysis": {
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "title": "Complete",
+          "type": "boolean"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "duration_seconds": {
+          "minimum": 0,
+          "title": "Duration Seconds",
+          "type": "number"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "finished_at": {
+          "format": "date-time",
+          "title": "Finished At",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "retention_expires_at": {
+          "format": "date-time",
+          "title": "Retention Expires At",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "COMPLETED",
+            "PARTIAL",
+            "FAILED",
+            "CANCELLED"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "complete",
+        "created_at",
+        "finished_at",
+        "retention_expires_at",
+        "duration_seconds"
+      ],
+      "title": "ReportAnalysis",
+      "type": "object"
+    },
+    "ReportSonar": {
+      "additionalProperties": false,
+      "description": "SonarQube's view of the analysis. The link to the native UI is not exported: the project\nis deleted with the analysis (ADR-007), so the link would point to nothing.",
+      "properties": {
+        "counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 16,
+          "title": "Counts",
+          "type": "object"
+        },
+        "measures": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 32,
+          "title": "Measures",
+          "type": "object"
+        },
+        "project_key": {
+          "maxLength": 64,
+          "title": "Project Key",
+          "type": "string"
+        },
+        "quality_gate": {
+          "anyOf": [
+            {
+              "maxLength": 16,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quality Gate"
+        }
+      },
+      "required": [
+        "project_key"
+      ],
+      "title": "ReportSonar",
+      "type": "object"
+    },
+    "ReportSource": {
+      "additionalProperties": false,
+      "description": "What was analysed, without any credential (FR-EXP-04).\n\n``git``: the HTTPS URL as validated at creation (no user information, query or fragment);\n``github`` / ``azure-devops``: the repository picked from the provider listing; ``local``:\nthe operator's alias and the relative path; ``upload``: a ZIP sent through the UI (its\ncontent is not described here).",
+      "properties": {
+        "alias": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Alias"
+        },
+        "history": {
+          "default": false,
+          "title": "History",
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "synthetic",
+            "upload",
+            "git",
+            "github",
+            "azure-devops",
+            "local"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "organization": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,48}[A-Za-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Organization"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_-](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9_-])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ref"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._-]{1,100}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repo"
+        },
+        "repository": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_-](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9_-])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repository"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "ReportSource",
+      "type": "object"
+    },
+    "ReportSummary": {
+      "additionalProperties": false,
+      "description": "Counts over the findings. A merged finding counts once per tool in ``by_tool``.",
+      "properties": {
+        "by_category": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/Category"
+          },
+          "title": "By Category",
+          "type": "object"
+        },
+        "by_kind": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/FindingKind"
+          },
+          "title": "By Kind",
+          "type": "object"
+        },
+        "by_severity": {
+          "$ref": "#/$defs/SeverityCounts"
+        },
+        "by_tool": {
+          "patternProperties": {
+            "^[a-z][a-z0-9-]{1,31}$": {
+              "type": "integer"
+            }
+          },
+          "title": "By Tool",
+          "type": "object"
+        },
+        "multi_tool": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Multi Tool",
+          "type": "integer"
+        },
+        "suppressed_in_source": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Suppressed In Source",
+          "type": "integer"
+        },
+        "total": {
+          "minimum": 0,
+          "title": "Total",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "by_severity"
+      ],
+      "title": "ReportSummary",
+      "type": "object"
+    },
+    "SeverityCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "critical": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Critical",
+          "type": "integer"
+        },
+        "high": {
+          "default": 0,
+          "minimum": 0,
+          "title": "High",
+          "type": "integer"
+        },
+        "info": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Info",
+          "type": "integer"
+        },
+        "low": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Low",
+          "type": "integer"
+        },
+        "medium": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Medium",
+          "type": "integer"
+        }
+      },
+      "title": "SeverityCounts",
+      "type": "object"
+    },
+    "ToolState": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage": {
+          "items": {
+            "$ref": "#/$defs/CoverageEntry"
+          },
+          "title": "Coverage",
+          "type": "array"
+        },
+        "display_name": {
+          "maxLength": 64,
+          "title": "Display Name",
+          "type": "string"
+        },
+        "findings": {
+          "default": 0,
+          "title": "Findings",
+          "type": "integer"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finished At"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "title": "Metadata",
+          "type": "object"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Notes",
+          "type": "array"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "status": {
+          "$ref": "#/$defs/ToolStatus"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "id",
+        "display_name",
+        "status"
+      ],
+      "title": "ToolState",
+      "type": "object"
+    },
+    "ToolStatus": {
+      "enum": [
+        "NOT_SELECTED",
+        "NOT_APPLICABLE",
+        "PENDING",
+        "RUNNING",
+        "SUCCEEDED",
+        "LIMITED",
+        "FAILED",
+        "TIMED_OUT",
+        "CANCELLED"
+      ],
+      "title": "ToolStatus",
+      "type": "string"
+    },
+    "VulnDbInfo": {
+      "additionalProperties": false,
+      "description": "The Trivy vulnerability database in the scanner's tool cache (ADR-013).",
+      "properties": {
+        "age_hours": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Age Hours"
+        },
+        "digest": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Digest"
+        },
+        "downloaded_at": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Downloaded At"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "next_update": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next Update"
+        },
+        "present": {
+          "title": "Present",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Schema Version"
+        },
+        "stale": {
+          "default": true,
+          "title": "Stale",
+          "type": "boolean"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        }
+      },
+      "required": [
+        "present"
+      ],
+      "title": "VulnDbInfo",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "``GET /api/analyses/{id}/summary``: everything about the results except the findings.\n\nThe classification, limitations and coverage are always part of it, so no client can show\nfindings without them (FR-COV-03).",
+  "properties": {
+    "analysis": {
+      "$ref": "#/$defs/ReportAnalysis"
+    },
+    "coverage": {
+      "items": {
+        "$ref": "#/$defs/CoverageRow"
+      },
+      "title": "Coverage",
+      "type": "array"
+    },
+    "inventory": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InventorySummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Limitations",
+      "type": "array"
+    },
+    "notice": {
+      "title": "Notice",
+      "type": "string"
+    },
+    "retention_seconds_left": {
+      "minimum": 0,
+      "title": "Retention Seconds Left",
+      "type": "integer"
+    },
+    "sonarqube": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReportSonar"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "sonarqube_url": {
+      "anyOf": [
+        {
+          "maxLength": 512,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sonarqube Url"
+    },
+    "source": {
+      "$ref": "#/$defs/ReportSource"
+    },
+    "summary": {
+      "$ref": "#/$defs/ReportSummary"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/ToolState"
+      },
+      "title": "Tools",
+      "type": "array"
+    },
+    "truncated": {
+      "default": false,
+      "title": "Truncated",
+      "type": "boolean"
+    },
+    "vulnerability_db": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VulnDbInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "analysis",
+    "notice",
+    "limitations",
+    "tools",
+    "coverage",
+    "source",
+    "summary",
+    "retention_seconds_left"
+  ],
+  "title": "ResultSummary",
+  "type": "object"
+}
