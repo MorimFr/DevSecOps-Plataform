@@ -363,9 +363,17 @@ deterministic, so consecutive pages do not overlap.
   `retention_seconds_left` before a large PDF. A purge stops every export of the analysis: a PDF render is killed and
   a transfer in progress is aborted, so the download ends incomplete, never as a complete file. New exports then get
   `410 ANALYSIS_DISCARDED` until the cleanup is confirmed, and `404 ANALYSIS_NOT_FOUND` after it.
+- **The purge, not the expiry time, ends access** (observed behaviour; the owner's decision is open). The purge runs
+  at the first retention pass after the expiry, and the pass runs every 5 s. Until then an expired analysis is still
+  served, its results and its exports, up to about 5 s after the expiry plus the time the passes spend purging other
+  analyses (about 0.35 s each with a SonarQube cleanup), while `retention_seconds_left` reads 0: the platform does not
+  check the expiry time on each request. This is within FR-RET-01 (gone by the expiry + 30 s). In a CI run a complete
+  PDF was delivered 3.3 s after the expiry and a JSON export 3.4–3.6 s after it. Do not rely on this grace: the owner
+  decides whether to keep it documented or to refuse every request at the expiry time
+  ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §10.15, §14).
 - **Client gone.** A PDF sends no byte until its layout is done. If the client disconnects meanwhile, the PDF child is
-  killed (the connection is probed every 0.5 s; in four local runs, no child was left 1.6 s, 2.3 s, 2.3 s and 1.5 s
-  after the client left) instead of holding the PDF slot until the render or the timeout ends.
+  killed (the connection is probed every 0.5 s; in six local runs, no child was left 1.6 s, 2.3 s, 2.3 s, 1.5 s,
+  1.7 s and 1.5 s after the client left) instead of holding the PDF slot until the render or the timeout ends.
 - **Filenames.** `dsp-report-<id12>.json`, `dsp-report-<id12>-<lang>.html` and `dsp-report-<id12>-<lang>.pdf`, where
   `<id12>` is the first 12 characters of the analysis ID (for example `dsp-report-3f9c0a1b2d4e-pt-BR.pdf`).
 - **Content.** Classification, limitation notice, limitations, tool statuses and coverage come before the findings
@@ -395,15 +403,20 @@ backend's 512 MiB limit with the API and the retained results (ADR-035 item 5). 
 that limit. Local measurements on a development workstation (Docker Desktop on WSL2, 4.73 GiB VM, 2026-12-09), not
 a validated bound (H-33). Outside the stack, with one CPU, four renders took 34.6 s (the first; its cause is not
 established), 19.9 s, 20.5 s and 23.1 s, with a child peak RSS of 309 MiB (parent 114 MiB). On the running stack (test
-overlay, four runs), the PDF export took 33.6 s, 39.4 s, 22.0 s and 22.1 s, and the backend cgroup's `memory.peak`
-reached 461 MiB, 481 MiB, 487 MiB and 496 MiB of 512 MiB, with no OOM kill. That peak counts from the container's
-start and includes the page cache, with up to two 10,000-finding analyses retained. Runs 3 and 4 ran after a host
-reboot, in the same restarted backend container, so run 4's peak covers both; all four used the same images, whose
-backend code equals commit `ab06d52` except docstrings and comments in `backend/app/reporting/pdf.py`. The margin is
-small: 16 MiB in the highest run, the fourth. In CI (commit `ab06d52`, `int` group of heavy-tests runs 48315991609
-and 48317876620, GitHub-hosted runner with 4 CPUs and 15 GiB, the backend at its own limits), the PDF export took
-16.6 s in both runs, with `memory.peak` 434 MiB and 435 MiB and no OOM kill (78 and 77 MiB of margin; Phase 05 report
-§9). The reference host is Phase 08.
+overlay, six runs), the PDF export took 33.6 s, 39.4 s, 22.0 s, 22.1 s, 17.9 s and 16.7 s, and the backend cgroup's
+`memory.peak` reached 461 MiB, 481 MiB, 487 MiB, 496 MiB, 501 MiB and 512 MiB of 512 MiB, with no OOM kill. That peak
+counts from the container's start and includes the page cache, with up to two 10,000-finding analyses retained. Runs
+3–6 ran after a host reboot, in the same restarted backend container, so each of their peaks covers the earlier ones;
+all six used the same images, whose backend code equals commit `ab06d52` except docstrings and comments in
+`backend/app/reporting/pdf.py`. Locally the margin is gone: run 6's stage-2 reading showed the cumulative peak at the
+limit, and `memory.events` counted 54 limit hits (`max`) and no OOM kill (`oom_kill` 0), while `memory.current` read
+220–245 MiB between renders. Repeated 10,000-finding exports in one long-lived container therefore took the backend
+to its limit at some point (when is not recorded); at the limit the kernel reclaims memory and an OOM kill becomes
+possible (see below). In CI (commit `ab06d52`, `int` group of
+heavy-tests runs 48315991609 and 48317876620, GitHub-hosted runner with 4 CPUs and 15 GiB, the backend at its own
+limits), the PDF export took 16.6 s in both runs, with `memory.peak` 434 MiB and 435 MiB and no OOM kill (78 and
+77 MiB of margin); on commit `3ee9225` (run 48367007105), 9.6 s and 435 MiB (Phase 05 report §9, §10.15). The
+reference host is Phase 08.
 
 If the limit is reached, the kernel's OOM killer normally picks the PDF child, whose `oom_score_adj` is 1000 from the
 start of `choom`, before Python runs in it: the PDF export fails with `500 EXPORT_FAILED`, and the API, the sessions
@@ -418,7 +431,8 @@ H-35): the sessions and every retained analysis are lost, as after any backend r
 code (a renderer defect) can also undo the preference (SECURITY §5.6, THREAT-MODEL T-44, RR-10).
 
 To tell a memory kill of the child apart, read `oom_kill` (kills since the container started) in
-`docker exec "$(docker compose -p dsp ps -q backend)" cat /sys/fs/cgroup/memory.events`. A kill of the API is
+`docker exec "$(docker compose -p dsp ps -q backend)" cat /sys/fs/cgroup/memory.events`; its `max` line counts the
+times the backend reached its limit since it started. A kill of the API is
 expected to show as a backend restart instead (H-35), counted by
 `docker inspect -f '{{.RestartCount}}' "$(docker compose -p dsp ps -q backend)"`. The platform changes neither the
 backend's limit nor its OOM score; the options are the owner's (ADR-035, consequences; RR-11).

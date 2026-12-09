@@ -419,16 +419,19 @@ stdin, PDF on stdout.
 - **Measured, not a validated bound** (ADR-035 item 11; current launch, 2026-12-09):
   - Development workstation, local runs: one CPU, 10,000 findings, four runs: render 34.6 s (the first run; its
     cause is not established), 19.9 s, 20.5 s and 23.1 s; child peak RSS 309 MiB, parent 114 MiB. Running stack
-    (`report_check.py`, test overlay, four runs): PDF in 33.6 s, 39.4 s, 22.0 s and 22.1 s; backend cgroup
-    `memory.peak` (cumulative since the container started, page cache included, up to two 10,000-finding analyses
-    retained) 461 MiB, 481 MiB, 487 MiB and 496 MiB of 512 MiB, no OOM kill. Runs 3 and 4 ran after a host reboot,
-    in the same restarted backend container, so run 4's peak covers both; all four used the same images, whose
-    backend code equals commit `ab06d52` except docstrings and comments in `backend/app/reporting/pdf.py`. The margin
-    is small (as small as 16 MiB, in the fourth run).
+    (`report_check.py`, test overlay, six runs): PDF in 33.6 s, 39.4 s, 22.0 s, 22.1 s, 17.9 s and 16.7 s; backend
+    cgroup `memory.peak` (cumulative since the container started, page cache included, up to two 10,000-finding
+    analyses retained) 461 MiB, 481 MiB, 487 MiB, 496 MiB, 501 MiB and 512 MiB of 512 MiB, no OOM kill. Runs 3–6 ran
+    after a host reboot, in the same restarted backend container, so each of their peaks covers the earlier ones; all
+    six used the same images, whose backend code equals commit `ab06d52` except docstrings and comments in
+    `backend/app/reporting/pdf.py`. Locally the margin is gone: run 6's stage-2 reading showed the cumulative peak at
+    the limit, with 54 limit hits (`memory.events` `max`) and no OOM kill (an environment failure of that check on a
+    long-lived container, not gate evidence, but evidence for H-33 and RR-11).
   - CI, commit `ab06d52`, `int` group of heavy-tests runs 48315991609 and 48317876620 (GitHub-hosted runner, 4 CPUs,
     15 GiB; the backend at its own 1 CPU and 512 MiB): PDF in 16.6 s in both runs, `memory.peak` 434 MiB and 435 MiB
-    of 512 MiB (78 and 77 MiB of margin), no OOM kill
-    ([Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9). Reference host: Phase 08.
+    of 512 MiB (78 and 77 MiB of margin), no OOM kill. On commit `3ee9225` (documentation only, heavy-tests run
+    48367007105): 9.6 s, 435 MiB, no OOM kill
+    ([Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9, §10.15). Reference host: Phase 08.
 
 ## 6. Web application security
 
@@ -544,6 +547,14 @@ stdin, PDF on stdout.
   HTML (§5.6). A PDF export cancelled before its first byte answers `410 ANALYSIS_DISCARDED`; a JSON or HTML stream
   stops mid-transfer, so the client sees an incomplete download.
 - New exports get `410` during the purge and `404` after it. An export never extends the retention.
+- The purge, not `retention_expires_at`, is the boundary (observed; the owner's decision is open): `get()` and
+  `open_export` do not check `retention_expires_at`, so an expired analysis (its results and its exports) stays served
+  until the next retention pass, up to about 5 s after the expiry plus the time the passes spend purging other
+  analyses (about 0.35 s each with a SonarQube cleanup), while `retention_seconds_left` reads 0. This is within
+  FR-RET-01 (gone by the expiry + 30 s). In heavy-tests run 48367007105 a complete PDF was delivered 3.3 s after the
+  expiry and a JSON export 3.4–3.6 s after it. Options: document this one-pass grace, or fail closed at
+  `retention_expires_at` (a product change)
+  ([Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §10.15, §14).
 - A PDF sends no byte until its layout is done; meanwhile the route probes the connection every 0.5 s, and a client
   that leaves gets its child killed instead of holding the PDF slot until the render or the timeout ends. Once bytes
   flow, a client that leaves (the server cancels the stream) gets its child killed too.
@@ -567,13 +578,25 @@ stdin, PDF on stdout.
   gone during the PDF layout: no PDF child left within 10 s, then a JSON export is served; this does not show the PDF
   slot freed, which only the in-process `test_client_gone_before_the_first_byte_kills_the_pdf_child` and
   `test_one_pdf_export_at_a_time` assert), stages 4 and 5 (discard and expiry during a PDF export: no complete PDF
-  delivered, no child left; a later export answers `404` after the discard, `404` or `410` after the expiry).
-- Measured locally on the current launch (2026-12-09, `report_check.py`, four runs on the same images, runs 3 and 4
-  after a host reboot; not CI evidence): a client gone during the layout left no PDF child after 1.6 s, 2.3 s, 2.3 s
-  and 1.5 s; discard and expiry during a PDF export answered `410`, delivered no complete PDF and left no child, and
-  a later export answered `404` after the discard, `404` or `410` after the expiry. The same stages passed in the CI
-  `int` group on commit `ab06d52` (runs 48315991609 and 48317876620: no child 1.9 s and 1.3 s after the client left;
-  [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §8). In review (not validated bounds),
+  delivered, no child left; a later export answers `404` after the discard, `404` or `410` after the expiry). Stage 5
+  starts the render (render time of stage 2 − 5 s)/2 before the expiry, within 1.5–6 s, and asserts from the backend
+  log that the retention pass found the export in progress; an attempt where the pass (every 5 s) landed outside the
+  layout is repeated, at most three attempts, only when the timing explains it (the render ended first and the
+  analysis was gone within one pass + 2 s of the expiry, or the pass came before the PDF child was seen, found the
+  export in progress and the export was not delivered complete), never counts as a pass, and the last attempt is
+  checked as it is (`5be7ff9`). Neither stage asserts that the interrupted download ended promptly after the purge (the
+  child killed rather than left to finish); the in-process tests above cover the kill.
+- Measured locally on the current launch (2026-12-09, `report_check.py`, six runs on the same images, runs 3–6 after
+  a host reboot, runs 5 and 6 with the stage-5 fix; not CI evidence): a client gone during the layout left no PDF
+  child after 1.6 s, 2.3 s, 2.3 s, 1.5 s, 1.7 s and 1.5 s; discard and expiry during a PDF export answered `410`,
+  delivered no complete PDF and left no child, and a later export answered `404` after the discard, `404` or `410`
+  after the expiry; in runs 5 and 6 the backend log showed that the purge found the export in progress. The same
+  stages passed in the CI `int` group on commit `ab06d52` (runs 48315991609 and 48317876620: no child 1.9 s and 1.3 s
+  after the client left; [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §8). On commit
+  `3ee9225` (documentation only, run 48367007105) stage 5 failed: that runner rendered the PDF in about 10 s, so the
+  export ended before the first retention pass after the expiry and was delivered complete, and the purge found no
+  export in progress. A test defect (the harness's timing assumption), fixed in `5be7ff9`; the runs on the PR head
+  have not run yet (§10.15 of that report). In review (not validated bounds),
   a purge during the start killed the child 0.02–0.1 ms after the purge began once the child was registered; a purge
   that landed during the spawn itself killed it as soon as the spawn returned (3.3–6.3 ms at 2,000 findings,
   15–37 ms at 10,000). In both cases nothing was written to the child's stdin after the kill, and the child killed

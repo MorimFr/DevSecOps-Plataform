@@ -940,17 +940,26 @@ RR-10…RR-12) and the hardening options the owner decides on; none of those opt
     WSL2, Docker VM 4.73 GiB); local measurements, not validated bounds. One CPU (`docker --cpus 1`, dev image, no
     `on_spawn`), 10,000 findings, four runs: render 34.6 s (the first run; its cause is not established), 19.9 s, 20.5 s
     and 23.1 s; child peak RSS 309 MiB, parent 114 MiB (a two-element-per-finding layout needed 857 MiB and 50.5 s).
-    Running stack (`deploy/tests/report_check.py`, test overlay, four runs, every check passed): PDF in 33.6 s, 39.4 s,
-    22.0 s and 22.1 s; the backend cgroup's `memory.peak` (cumulative since the container started, page cache included,
-    with up to two 10,000-finding analyses retained) 461 MiB, 481 MiB, 487 MiB and 496 MiB of 512 MiB, no OOM kill. Runs
-    3 and 4 ran after a host reboot, in the same restarted backend container, so run 4's peak covers both; all four used
-    the same images, whose backend code equals commit `ab06d52` except docstrings and comments in
-    `backend/app/reporting/pdf.py`. The margin is small (as small as 16 MiB, in the fourth run). In CI (commit
-    `ab06d52`, `int` group of heavy-tests runs 48315991609 and 48317876620, GitHub-hosted runner with 4 CPUs and 15 GiB,
-    the backend at its own 1 CPU and 512 MiB): PDF in 16.6 s in both runs, `memory.peak` 434 MiB and 435 MiB of 512 MiB
-    (78 and 77 MiB of margin), no OOM kill ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9). The
-    reference host is Phase 08 (H-33). The backend's limit is unchanged; if it is reached, item 5 makes the OOM killer
-    prefer the child, so normally the PDF export fails and the API survives. That preference is not absolute (RR-11).
+    Running stack (`deploy/tests/report_check.py`, test overlay, six runs, every check passed except run 6's
+    memory-peak check): PDF in 33.6 s, 39.4 s, 22.0 s, 22.1 s, 17.9 s and 16.7 s; the backend cgroup's `memory.peak`
+    (cumulative since the container started, page cache included, with up to two 10,000-finding analyses retained)
+    461 MiB, 481 MiB, 487 MiB, 496 MiB, 501 MiB and 512 MiB of 512 MiB, no OOM kill. Runs 3–6 ran after a host reboot,
+    in the same restarted backend container, so each of their peaks covers the earlier ones; all six used the same
+    images, whose backend code equals commit `ab06d52` except docstrings and comments in
+    `backend/app/reporting/pdf.py`. Locally the margin is gone: run 6's stage-2 reading showed the cumulative peak at
+    the limit, with 54 limit hits (`memory.events` `max`: usage about to go over the limit, which triggers reclaim) and
+    no OOM kill ([cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)). That check's failure
+    is classified environment (a cumulative counter on a long-lived container; CI and a fresh `make up` start a new
+    one) and is not gate evidence, but it shows that repeated 10,000-finding renders in one container leave no margin
+    ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §10.15). In CI (commit `ab06d52`, `int` group of
+    heavy-tests runs 48315991609 and 48317876620, GitHub-hosted runner with 4 CPUs and 15 GiB, the backend at its own
+    1 CPU and 512 MiB): PDF in 16.6 s in both runs, `memory.peak` 434 MiB and 435 MiB of 512 MiB (78 and 77 MiB of
+    margin), no OOM kill; on commit `3ee9225` (documentation only, run 48367007105): 9.6 s, 435 MiB, no OOM kill
+    ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9). The reference host is Phase 08 (H-33). This
+    local evidence strengthens the case for one of the options under Consequences (a higher `mem_limit`, a lower cap or
+    a chunked render) before Phase 08; the choice is the owner's. The backend's limit is unchanged; if it is reached,
+    item 5 makes the OOM killer prefer the child, so normally the PDF export fails and the API survives. That
+    preference is not absolute (RR-11).
     Local measurements during a review (an ad-hoc harness, not in the repository), not validated bounds:
     - with about 0.8–1.5 MiB free before the spawn, the API was killed in 4 of 38 runs although the child was already
       at 1000; with 2 MiB free or more, in none of 74 runs. The kernel weighs each process by its resident pages and
@@ -972,9 +981,10 @@ RR-10…RR-12) and the hardening options the owner decides on; none of those opt
 - The backend image grows by the Pango/HarfBuzz libraries and one font (DejaVu). Reports render the same on every host.
 - A PDF is less detailed than the HTML and JSON (item 6) and, above 10,000 findings, incomplete by design and labelled
   as such. Its rule appendix says that the HTML and JSON carry the full text.
-- A 10,000-finding PDF comes close to the backend's 512 MiB (item 11). Options for the owner if a larger margin is
-  wanted: raise the backend's `mem_limit` (ARCHITECTURE §12, within the ≤ 6 GiB stack peak), lower the PDF cap, or a
-  chunked render merged with `pypdf` (a new dependency).
+- A 10,000-finding PDF comes close to the backend's 512 MiB (item 11); locally, repeated renders in one long-lived
+  container reached it, with no OOM kill. Options for the owner if a larger margin is wanted: raise the backend's
+  `mem_limit` (ARCHITECTURE §12, within the ≤ 6 GiB stack peak), lower the PDF cap, or a chunked render merged with
+  `pypdf` (a new dependency).
 - RR-11: the OOM preference of item 5 is not absolute (item 11): an API that alone holds about the whole 512 MiB can
   still be the victim, and the backend container then restarts without its sessions and retained results
   (`restart: unless-stopped`, compose.yaml; derived, not measured, H-35).

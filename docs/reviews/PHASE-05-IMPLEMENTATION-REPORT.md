@@ -5,19 +5,33 @@
 >   "Phase 05 & 06" brief). Phase 06 has not started.
 > - Branch `feat/phase-05-reporting-engine`, draft PR #2 to `main` (not merged). Evidence commit **`ab06d52`**
 >   (`ab06d5233b836766ae61da3ec3673f506ce212ec`), the branch head when the gate runs started. This report is not part
->   of that commit and changes no code. The commit that adds it changes only documentation: this report, the
->   doc-sync and the Debian licences in VERSIONS.md (§13). That commit will be the PR head; the fast CI and the heavy
->   `all` group will be run again on it, and their results recorded in PR #2 (pending, §14).
+>   of that commit. Three commits follow it:
+>   - `3ee9225` (pushed; the PR head when this revision was written) adds this report and changes only documentation:
+>     the doc-sync and the Debian licences in VERSIONS.md (§13). Its fast CI (run 48367008611) is green. Its heavy
+>     `all` run (48367007105) is green except `test-int`, which failed in `report_check.py` stage 5: a test defect
+>     (§10.15);
+>   - `5be7ff9` (not yet pushed when this revision was written; pushed with the documentation commit below) fixes
+>     that stage: `deploy/tests/report_check.py` only (§10.15);
+>   - the documentation commit that records this revision follows `5be7ff9` and becomes the PR head once pushed. Its
+>     runs have **not run yet**: the fast CI, then the heavy `int` group first, then `all`. Their results will be
+>     recorded in PR #2 (pending, §14).
 > - Author: AI assistant, for owner review.
 > - Scope: the owner's Phase 05 brief (result query API, JSON export with JSON Schema v1, HTML in EN and PT-BR, PDF,
 >   export lifecycle, tests, VERSIONS.md, completion gate) and the global constraints.
 
 > **How the results were produced**
-> - The gate results (§6.1) come from **one commit, `ab06d52`**: the fast CI and the heavy groups on GitHub-hosted
->   runners (ADR-034). CI runs: fast CI (workflow `ci`) 48315980009; heavy-tests 48315991609 (`int` alone) and
->   48317876620 (`all`). The heavy runs checked out `ab06d52` itself. The fast CI is a `pull_request` run: both its
->   jobs checked out the merge ref `dca1b63` ("Merge ab06d52… into 0fc49a6"), whose tree equals `ab06d52` because
->   `0fc49a6` (`main`) is an ancestor of `ab06d52`; Gitleaks scanned 24 commits (`ci_fast_full.log`).
+> - The green gate results so far (§6.1) come from **one commit, `ab06d52`**: the fast CI and the heavy groups on
+>   GitHub-hosted runners (ADR-034). The same results are still needed on the PR head (pending, §14). CI runs: fast
+>   CI (workflow `ci`) 48315980009; heavy-tests 48315991609 (`int` alone) and 48317876620 (`all`). The heavy runs
+>   checked out `ab06d52` itself. The fast CI is a `pull_request` run: both its jobs checked out the merge ref
+>   `dca1b63` ("Merge ab06d52… into 0fc49a6"), whose tree equals `ab06d52` because `0fc49a6` (`main`) is an ancestor
+>   of `ab06d52`; Gitleaks scanned 24 commits (`ci_fast_full.log`).
+> - The runs on `3ee9225` (§6.1, §10.15): fast CI 48367008611 (`pull_request`) and heavy-tests 48367007105 (`all`),
+>   which checked out `3ee9225` itself. `3ee9225` changes only documentation, so its product code and harness are
+>   those of `ab06d52`. Runner probes: kernel `7.0.0-1018-aws` for `test-int` and `test-gate`, `7.0.0-1020-azure`
+>   for the other heavy jobs; Landlock ABI 8 on all; for `test-int` also 4 CPUs, 15 GiB and Docker 28.0.4
+>   (`runner.md` of the `diagnostics-int` artifact, in `art_head_int/`). Logs: `ci_head_int_failed.log`,
+>   `ci_head_int_full.log`; PASS counts of the other heavy jobs read from their job logs (`gh run view --log`).
 > - Heavy-job runners (each heavy job's runner probe, H-32): `ubuntu-24.04` (Ubuntu 24.04.5 LTS), 4 CPUs, 15 GiB of
 >   memory (15.33–15.61 GiB visible to Docker), 3 GiB of swap, cgroup v2, Docker 28.0.4, Landlock ABI 8; kernel
 >   `7.0.0-1020-azure` for every heavy job except `test-sec` of run 48317876620 (`7.0.0-1018-aws`). The fast CI jobs
@@ -39,7 +53,11 @@
 >   - after the draft of this report (11:23–11:42): a fourth `report_check.py` run, `test-browser` and `test-perf`,
 >     with the harness from the `ab06d52` tree, on the running stack (backend and scanner images built 2026-12-09 at
 >     01:29–01:30 from the working tree, frontend container created 2026-12-08 at 21:22; provenance per image in
->     §10.13; §10.14), and the backend image sizes (`local_seq_ab06d52.log`).
+>     §10.13; §10.14), and the backend image sizes (`local_seq_ab06d52.log`);
+>   - after the stage-5 failure on `3ee9225` (15:20–15:38): `report_check.py` runs 5 and 6 with the stage-5 fix, a
+>     forced-miss run of stage 5 and a stage-2 render that reads `memory.events`, on the same running stack, with the
+>     harness from the working tree (`local_report_fix.log`, `local_report_fix2.log`, `local_memevents.log`); then
+>     `make check` on the working tree just before `5be7ff9` (`check_r9.log`, 15:38) (§10.15).
 > - Results labelled **review** were measured during the adversarial review rounds, in ad-hoc harnesses that are not
 >   in the repository (code injected into the PDF child, OOM headroom series, kill timings, mutation runs). They are
 >   local measurements, not validated bounds. The RR-10, RR-11 and RR-12 figures and the kill timings of §8 are
@@ -47,8 +65,10 @@
 > - Workstation: Windows 11, Docker Desktop with Engine 29.7.2, WSL2 kernel `6.18.58.1-microsoft-standard-WSL2`, Docker
 >   VM with 4.73 GiB of memory, Landlock ABI 7 (preflight, `local_up.log`).
 > - Raw logs: CI logs and diagnostics artifacts (7 days) on GitHub; the CI logs were also saved locally
->   (`ci_fast_full.log`, `ci_int_full.log`, `ci_all_full.log`). Local and review logs are in the session scratchpad on
->   the workstation, outside the repository and not committed; their file names are given where a figure is quoted.
+>   (`ci_fast_full.log`, `ci_int_full.log`, `ci_all_full.log`; for `3ee9225`, the `test-int` job's log and its
+>   `diagnostics-int` artifact, `ci_head_int_full.log` and `art_head_int/`). Local and review logs are in the session
+>   scratchpad on the workstation, outside the repository and not committed; their file names are given where a
+>   figure is quoted.
 > - **Fixtures.** The Phase 05 tests use synthetic data only: a hostile corpus and random canaries
 >   (`backend/tests/report_fixtures.py`), and on the running stack one fresh synthetic analysis per stage, whose single
 >   fake tool (test overlay) reports 10,000 findings. The heavy `sources` group still clones GitHub's public sample
@@ -83,10 +103,20 @@
   to `ab06d52`): `make check` and Gitleaks over the full history ("no leaks found"). Heavy `int` alone (run
   48315991609): 207 PASS, 0 FAIL. Heavy `all` (run 48317876620): `sec` 234 PASS, `int` 207, `tools` 122, `sources`
   70, `gate` 36, each with 0 FAIL (`[PASS]` lines per job log, preflight and summary lines included, as in Phase 04).
-- **A 10,000-finding PDF within 60 s is measured in CI and locally, not on the reference host.** CI `int` group, both
-  runs: 16.6 s, backend `memory.peak` 434 and 435 MiB of 512 MiB, no OOM kill. Locally, four runs on the running
-  stack: 33.6 s, 39.4 s, 22.0 s and 22.1 s, `memory.peak` 461, 481, 487 and 496 MiB, no OOM kill. The margin is small:
-  78 and 77 MiB in CI, as little as 16 MiB locally. Not a validated bound; reference host: Phase 08 (H-33).
+- **Commit `3ee9225` (documentation only on top of `ab06d52`): one test defect, fixed in `5be7ff9`; the PR head's runs
+  are pending.** Fast CI (run 48367008611) green. Heavy `all` (run 48367007105): `sec` 234 PASS, `tools` 122,
+  `sources` 70, `gate` 36, each with 0 FAIL; `int` 204 PASS and 2 FAIL, both in `report_check.py` stage 5 ("Retention
+  expiring during a PDF export"). That runner rendered the PDF in about 10 s, so the export ended before the first
+  retention pass after the expiry and was delivered complete: the harness assumed a longer render. The product
+  behaved as specified (FR-RET-01). `5be7ff9` times stage 5 on the measured render and adds a check that the purge
+  found the export in progress (§10.15). The documentation commit that records this follows `5be7ff9` and becomes the
+  PR head; its fast CI and heavy runs (`int` first, then `all`) have not run yet.
+- **A 10,000-finding PDF within 60 s is measured in CI and locally, not on the reference host.** CI `int` group:
+  16.6 s in both `ab06d52` runs and 9.6 s on `3ee9225`, backend `memory.peak` 434, 435 and 435 MiB of 512 MiB, no OOM
+  kill. Locally, six runs on the running stack: 33.6 s, 39.4 s, 22.0 s, 22.1 s, 17.9 s and 16.7 s, `memory.peak` 461,
+  481, 487, 496, 501 and 512 MiB, no OOM kill. The margin is 77–78 MiB in CI and gone locally: run 6's stage-2
+  reading showed the cumulative peak at the limit, with 54 limit hits (`memory.events` `max`, read at 15:37) and no
+  OOM kill (§9, §10.15). Not a validated bound; reference host: Phase 08 (H-33).
 - **Defects found by review and fixed** (§10.12):
   - 13 product defects. Among them: a PDF child that kept laying out the report after a Discard; a PDF slot held by
     a client that had left; coverage reasons exported unmasked; non-`https` references in the findings API; and an
@@ -97,7 +127,9 @@
   child's residual risks RR-10, RR-11 and RR-12 and their options; the dependencies of ADR-035 item 10 and the
   reliance on util-linux `choom`; the `schema_version` field name against ADR-011; T-45, which is open; the
   VERSIONS.md gaps (unpinned transitive Debian packages, the Pyphen dictionaries' licences; the Debian licences are
-  now recorded); the process deviations of §10.13.
+  now recorded); the process deviations of §10.13; the one-pass retention grace observed in CI (an expired analysis
+  served until the next retention pass, up to about 5 s plus the time the passes spend purging; §10.15): document
+  it, or fail closed at the expiry.
 - **Local runs after the draft** (not gate evidence; §10.13, §10.14): `test-browser` (26 checks, 13 per browser, all
   passed, 0 FAIL) and `test-perf` (all checks passed; stack peaks 3,066 and 3,844 MiB) ran on images built before
   `ab06d52`, whose backend code was compared with the commit. The backend runtime image's compressed content size grew
@@ -270,7 +302,9 @@ tmpfs 64m.
 ## 3. Files modified
 
 Phase 05 only. `git diff --stat origin/main...ab06d52`: 46 files, +12,245 / −99. The commit that adds this report
-changes only documentation files already listed below, plus the report itself (§13, docs).
+(`3ee9225`) changes only documentation files already listed below, plus the report itself (§13, docs). `5be7ff9`
+changes only `deploy/tests/report_check.py` (stage 5, §10.15), and the documentation commit after it only
+documentation files listed below.
 
 | Area | Files |
 |---|---|
@@ -388,7 +422,7 @@ scanner, SonarQube, PostgreSQL: not involved.
 
 ## 6. Tests executed
 
-### 6.1 Runs on commit `ab06d52`
+### 6.1 Runs on commits `ab06d52` and `3ee9225`
 
 | Group | Where | Result |
 |---|---|---|
@@ -407,6 +441,16 @@ alone) and 48317876620 (`all`), which checked out `ab06d52` itself. Every heavy 
 jobs have no runner probe. The PASS counts are `[PASS]` lines per job log, preflight (printed twice) and summary lines
 included, as in Phase 04 (header).
 
+**Runs on `3ee9225`** (the commit that adds this report; documentation only, so the product code and the harness are
+those of `ab06d52`):
+
+| Group | Where | Result |
+|---|---|---|
+| Fast CI: `make check` and Gitleaks over the full history | GitHub | **Green** (workflow `ci`, run 48367008611, `pull_request`): job "make check (lint, types, unit tests, coverage floors)" success; job "secret scan (Gitleaks, full history)" success |
+| `test-int` (engine and report), in `all` | GitHub | **Failed** (heavy-tests run 48367007105, `workflow_dispatch`, group `all`): 204 PASS, 2 FAIL. Every engine check and report stages 1–4 passed: PDF of 10,000 findings in 9.6 s, backend `memory.peak` 435 MiB, no OOM kill; client gone: child killed within 1.3 s. Stage 5 failed two checks: "expiry: the interrupted export is not delivered as a complete PDF" (`{'status': 200, 'body': 381630}`) and "expiry: a later export -> 404 or 410" (`200`). A test defect, fixed in `5be7ff9` (§10.15). Runner: kernel `7.0.0-1018-aws`, 4 CPUs, 15 GiB, Docker 28.0.4, Landlock ABI 8 (`runner.md`) |
+| `test-sec`, `test-tools`, `test-sources`, `test-gate`, in `all` | GitHub | **Green** (run 48367007105): `sec` 234, `tools` 122, `sources` 70, `gate` 36 PASS, each with 0 FAIL |
+| PR head: the documentation commit after `5be7ff9` | GitHub | **Not run yet.** Planned: the fast CI, then the heavy `int` group first, then `all` (§14) |
+
 **Local runs (not gate evidence).**
 
 | Run | Where | Result |
@@ -416,6 +460,11 @@ included, as in Phase 04 (header).
 | Backend and scanner test stages on a clean `ab06d52` tree, rebuilt with `--no-cache-filter test` | workstation | Backend: Ruff and `mypy --strict` clean, 638 passed, coverage 94 % in the 90 % group and 91 % overall. Scanner: Ruff and `mypy --strict` clean, 432 passed, 95 % in its 90 % group (`engine/sandbox`, `engine/sources`) and 89 % overall (`counts_backend.log`, `counts_scanner.log`) |
 | `report_check.py`, 10,000 findings, runs 1–3 | workstation, running stack, test overlay | every check passed in each run (`report_check3.log`, `report_check4.log`, `report_check5.log`) |
 | `report_check.py`, run 4, after the draft, harness from the `ab06d52` tree | workstation, the same running stack (images of §10.13), test overlay | every check passed; PDF 22.1 s, backend `memory.peak` 496 MiB of 512 MiB, no OOM kill; client gone: child killed within 1.5 s (`local_report_ab06d52.log`) |
+| `report_check.py`, run 5, first version of the stage-5 fix, harness from the working tree (15:20–15:22) | workstation, the same running stack and backend container, test overlay | every check passed; PDF 17.9 s, backend `memory.peak` 501 MiB, no OOM kill; client gone: child killed within 1.7 s; stage 5 on attempt 1, render started 6.0 s before the expiry, the purge found the export in progress, the export answered `410`, a later export `404` (`local_report_fix.log`) |
+| Stage 5 alone, lead forced to 25–30 s (a local change, not committed; 15:31–15:34) | workstation, the same stack | Attempts 1 and 2 repeated (analysis gone 0.1 s and 0.2 s after the expiry); attempt 3 failed "the retention pass found the export in progress" (`False`) and "not delivered as a complete PDF" (`200`, 381,551 bytes): a scenario never reached does not pass (`local_report_fix2.log`) |
+| `report_check.py`, run 6, the final harness (code of `5be7ff9`) (15:34–15:36) | workstation, the same stack and backend container | every check passed except "backend: memory peak below its 512 MiB limit" (512 MiB; classified environment, §10.15); no OOM kill (`0, 0`); PDF 16.7 s; client gone: child killed within 1.5 s; stage 5 on attempt 1, render started 5.9 s before the expiry, API `404`/`410` by 2.9 s after it, the purge found the export in progress, `410`, a later export `404` (`local_report_fix2.log`) |
+| Stage 2 alone, reading `memory.events` before and after (15:37) | workstation, the same stack and backend container | PDF 16.4 s; `max` 54 before and after, `oom_kill` 0; `memory.current` 245 → 220 MiB, `anon` 187 → 164 MiB, `file` 50 MiB; the peak check failed again (512 MiB, cumulative) (`local_memevents.log`) |
+| `make check` on the working tree just before `5be7ff9` (15:38; equality with `5be7ff9` not recorded) | workstation | 10 checks PASS and the summary line, exit 0 (`check_r9.log`) |
 | `test-browser`, after the draft | workstation, the same running stack | 26 checks, 13 in Edge 158 and 13 in Firefox 162, all passed, 0 FAIL (27 `[PASS]` lines with the summary "all browser checks passed") (H-27, H-29) (`local_browser_ab06d52.log`) |
 | `test-perf`, after the draft | workstation, the same running stack | All performance checks passed. PT-02b and PT-03 `PARTIAL` as classified, no OOM kill; stack peaks 3,066 and 3,844 MiB (§9, §10.14; `local_perf_ab06d52.log`) |
 | PDF render outside the stack, one CPU (`PdfJob` without `on_spawn`; `docker run --network none --cpus 1` on `dsp/backend:dev`, the working tree bind-mounted, `bench_cmd.txt`; code not hashed; §10.13), four runs | workstation | 34.6 s, 19.9 s, 20.5 s, 23.1 s (`pdfbench_r5.log`, `measure_r5c.log`) |
@@ -468,7 +517,7 @@ Group: **check** is `make check` (backend and scanner test stages; fast CI). **i
 | No external requests | HTML: no URL in any attribute, no `url(` or `@import`, a CSP meta. PDF: ST-XSS-03. On the stack: the CSP and no-script checks only | as ST-XSS-02 and ST-XSS-03 | check, int |
 | FR-EXP-05 (no file) | An audit hook sees no file opened for writing by the API during JSON, HTML and PDF exports (with positive controls). The PDF child cannot write data (`File too large`), with `confine()` and with the wrappers alone. On the stack: file counts under the backend and nginx `/tmp` before and after the PDF export; read-only roots | `test_report_api.py` (`test_exports_write_no_file`, `test_pdf_child_cannot_write_files`); `report_check.py` stage 2 | check, int |
 | T-43 (races) | A discarded analysis answers `410` for every export and the summary. A purge aborts a JSON or HTML stream and kills a rendering PDF. A purge or a discard during the child's start kills it at once. A lease cancelled at the spawn gets the child no input. A cancelled start, a client gone (before and after the first byte) and a stream the server cancels kill the child. The retention is not extended. The process probes see a live child (positive control) | `test_report_api.py`: 13 tests, listed in §8 (export lease) | check |
-| T-43 (stack) | Client gone during the layout: no child within 10 s, then a JSON export is served. Discard and expiry during a PDF: the transfer is not delivered complete, no child is left, a later export answers `404` (`404` or `410` after the expiry). The interrupted export's `410` is observed, not asserted | `report_check.py` stages 3–5 (stage 5 skipped below 5,000 findings) | int |
+| T-43 (stack) | Client gone during the layout: no child within 10 s, then a JSON export is served. Discard and expiry during a PDF: the transfer is not delivered complete, no child is left, a later export answers `404` (`404` or `410` after the expiry). The interrupted export's `410` is observed, not asserted. Stage 5 (since `5be7ff9`, §10.15) starts the render (render time of stage 2 − 5 s)/2 before the expiry, within 1.5–6 s, and asserts from the backend log that the retention pass found the export in progress ("expiry: the retention pass found the export in progress"). An attempt where the pass landed outside the layout is repeated, at most three attempts, only when the timing explains it (the render ended first and the analysis was gone within one pass + 2 s of the expiry, or the pass came before the PDF child was seen, found the export in progress and the export was not delivered complete); a repeated attempt never counts as a pass, and the last attempt is checked as it is | `report_check.py` stages 3–5 (stage 5 skipped below 5,000 findings) | int |
 | T-44 (PDF child) | Exact launch argv, no `preexec_fn`. Score 1000, five rlimits soft = hard, own session and group, exact environment: read from `/proc` and already in force at the first observation of Python. `confine()` before any third-party module and before the renderer import. Fail closed when `choom` is missing, when `prlimit` does not exec (5 and 2,000 findings), when the spawn is refused (a JSON `500`), when `confine()` fails. Timeout, oversize input, killed child | `test_report_api.py` (`test_pdf_child_*`, `test_export_fails_closed_*`, `test_a_refused_spawn_fails_the_export_with_a_json_error`, `test_an_export_fails_when_the_pdf_child_cannot_confine_itself`, `test_pdf_job_failures`, `test_a_killed_child_fails_the_stream`, `test_pdf_worker_main_reads_stdin_and_writes_stdout`) | check |
 | ADR-035 item 8 (limits) | Exactly 10 exports, then `429 RATE_LIMITED` for every format with no lease taken; one token per 3 s; only the `exports` bucket drawn. 4 exports at a time. 1 PDF at a time, during the layout and after the first chunk, while a JSON export is still served. An unsupported language is refused | `test_report_api.py` (`test_export_route_rate_limit`, `test_at_most_four_exports_at_a_time`, `test_one_pdf_export_at_a_time`, `test_an_export_in_an_unsupported_language_is_refused`) | check |
 | FR-EXP-03 (PDF content) | Rule descriptions once and bounded; a merged finding's description under all its rules; the 600-character cut, with the HTML keeping descriptions whole; the cap and its notice (cap lowered to 5); no notice at or under the cap; the cap keeps the most severe of findings stored out of order | `test_reporting.py` (`test_pdf_source_*`, `test_pdf_cap_keeps_the_most_severe_of_findings_stored_out_of_order`) | check |
@@ -485,9 +534,14 @@ Group: **check** is `make check` (backend and scanner test stages; fast CI). **i
   that the PDF is served (`application/pdf`, `%PDF-`).
 - `report_check.py` stage 1 does not validate the export against the schema on the running stack.
 - No test searches the PDF bytes for canaries. The masking checks cover the print HTML the PDF is made from.
-- Stages 4 and 5 do not assert the interrupted export's `410`; it is printed as check detail only.
+- Stages 4 and 5 do not assert the interrupted export's `410`; it is printed as check detail only. Nor do they assert
+  that the interrupted download ended promptly after the purge, that is, that the child was killed rather than left
+  to finish; the in-process tests of `test_report_api.py` cover the kill (§8).
 - The stage-2 file check compares counts, so it cannot see a file created and deleted during the export. The JSON
   and HTML exports are covered in-process only.
+- The stage-2 memory check reads `memory.peak`, cumulative since the container started: on a long-lived container it
+  can fail for an earlier export (§10.15), and it does not show whether this export made the cgroup hit its limit. A
+  check on the `memory.events` `max` delta during the export would; it is not implemented.
 - Stage 3 cannot show that the PDF slot is free again; that is asserted in-process only.
 - The HTML "suppressed" flag line has no explicit test.
 - `test_summary_and_tool_routes` is tagged FR-RES-03 and `test_findings_route_filters_sorts_and_pages` FR-RES-04,
@@ -499,16 +553,19 @@ Group: **check** is `make check` (backend and scanner test stages; fast CI). **i
 
 ## 7. Results and coverage
 
-- **Queries on the running stack** (`report_check.py` stage 1: CI `int` group, both runs; locally, four runs): a
-  10,000-finding analysis. The summary counts 10,000 findings. The first page holds 500 of 10,000 and the last page
-  the remainder. The severity filter returns no low finding. `limit` 501 and an invalid tool answer `422`. The
-  per-tool route answers `200`.
+- **Queries on the running stack** (`report_check.py` stage 1: CI `int` group, the two `ab06d52` runs and the
+  `3ee9225` run; locally, six runs): a 10,000-finding analysis. The summary counts 10,000 findings. The first page
+  holds 500 of 10,000 and the last page the remainder. The severity filter returns no low finding. `limit` 501 and an
+  invalid tool answer `422`. The per-tool route answers `200`.
 - **Exports on the running stack** (CI, `int` alone, run 48315991609; the times are the same in the `all` run):
   - JSON: 10,000 findings, not truncated, no SonarQube link; 7.6 MiB in 0.5 s;
   - HTML: one CSP meta, no script, 10,000 findings listed; 5.0 MiB in 1.8 s (en) and 1.7 s (pt-BR);
   - PDF: a complete file of 381,561 bytes in 16.6 s.
   - Local, run 3 (`report_check5.log`): JSON 1.3 s, HTML 2.1 s (en) and 2.3 s (pt-BR), PDF of 381,490 bytes in
-    22.0 s. Run 4 (`local_report_ab06d52.log`): JSON 0.6 s, HTML 2.9 s and 2.5 s, PDF 22.1 s.
+    22.0 s. Run 4 (`local_report_ab06d52.log`): JSON 0.6 s, HTML 2.9 s and 2.5 s, PDF 22.1 s. Runs 5 and 6
+    (`local_report_fix.log`, `local_report_fix2.log`): JSON 1.1 s and 0.6 s, HTML 2.0 s and 1.9 s (en), 2.1 s and
+    1.9 s (pt-BR), PDF 17.9 s and 16.7 s.
+  - CI on `3ee9225` (run 48367007105, `int`): JSON 0.2 s, HTML 1.1 s (en) and 1.0 s (pt-BR), PDF 9.6 s.
 - **Coverage report in the exports.** Every export carries the classification, the notice, the limitations, the
   tool statuses and the coverage before the findings, in the JSON, the HTML and the PDF. A PDF above 10,000 findings
   is incomplete by design and says so. The tool coverage of Phase 03 is unchanged (COVERAGE-MATRIX).
@@ -602,9 +659,12 @@ Control → code → tests → check on the running stack. Group results: §6.1.
     purge during the spawn itself: kill as soon as the spawn returned, 3.3–6.3 ms at 2,000 findings and 15–37 ms at
     10,000, with no byte written to stdin. The earlier order left the child unregistered for 1.5–2.5 s
     (`r5_reviews.txt`).
-  - Stack: no child 1.9 s and 1.3 s after the client left in the two CI `int` runs; locally 1.6 s, 2.3 s, 2.3 s and
-    1.5 s (four runs). Discard and expiry during a PDF, in CI and locally: `410` observed, the PDF not delivered
-    complete, no child left, a later export `404` (`404` or `410` after the expiry).
+  - Stack: no child 1.9 s and 1.3 s after the client left in the two CI `int` runs on `ab06d52`, and 1.3 s on
+    `3ee9225`; locally 1.6 s, 2.3 s, 2.3 s, 1.5 s, 1.7 s and 1.5 s (six runs). Discard and expiry during a PDF, in
+    the two CI runs on `ab06d52` and in the six local runs: `410` observed, the PDF not delivered complete, no child
+    left, a later export `404` (`404` or `410` after the expiry). On `3ee9225` the discard stage passed and the
+    expiry stage failed: its render ended before the retention pass, a test defect (§10.15). With the fix, in local
+    runs 5 and 6, the backend log showed the purge finding the export in progress.
 - **No file written (FR-EXP-05).** Streamed only, `attachment`, `no-store`; nginx `proxy_buffering off`; child
   `RLIMIT_FSIZE` 0. Tests: the audit hook and the child write tests. Stack: `/tmp` file counts, read-only roots,
   retention unchanged. Residual: the child can still create empty files, directories, symlinks and FIFOs (SECURITY
@@ -635,14 +695,16 @@ Control → code → tests → check on the running stack. Group results: §6.1.
 | Measurement | Where | Value | Target |
 |---|---|---|---|
 | PT-06: 10,000-finding PDF through nginx, to the last byte | runner (`int` alone, run 48315991609; `int` in `all`, run 48317876620) | 16.6 s and 16.6 s; a complete PDF; no OOM kill | ≤ 60 s, no OOM kill |
+| PT-06 on `3ee9225` (same code as `ab06d52`) | runner (`int` in `all`, run 48367007105; kernel `7.0.0-1018-aws`) | 9.6 s; a complete PDF; no OOM kill; `memory.peak` 435 MiB. That job failed in stage 5 (§10.15) | ≤ 60 s, no OOM kill |
 | Backend `memory.peak` at the end of stage 2 | runner (`int`, both runs) | 434 MiB and 435 MiB of 512 MiB | < 512 MiB, no OOM kill |
-| Client gone during the layout: no PDF child left after | runner (`int`, both runs) | 1.9 s and 1.3 s | within 10 s |
+| Client gone during the layout: no PDF child left after | runner (`int`, both runs; and run 48367007105) | 1.9 s and 1.3 s; 1.3 s | within 10 s |
 | JSON and HTML exports, 10,000 findings | runner (`int`, both runs) | JSON 7.6 MiB in 0.5 s; HTML 5.0 MiB in 1.8 s (en) and 1.7 s (pt-BR) | — |
 | Stack at rest (PT-01) | runner (`sec`) | TOTAL 1.94 GiB | ≤ 3 GiB |
 | Stack with the five real tools | runner (`tools`) | at rest 1,990 MiB; analysis peak 2,655 MiB, of which SonarQube 1,866 MiB (small fixture) | ≤ 6 GiB |
 | Backend runtime image, compressed content size (`docker image inspect` `.Size`, Docker Desktop's containerd image store) | workstation (local) | `main` (`0fc49a6`, built in a worktree) 55,669,567 bytes; the running image (§10.13) 85,864,880 bytes: +30.2 MB compressed (`local_seq_ab06d52.log`). Unpacked, the running image uses 359 MB on disk (`docker image ls`); `main`'s unpacked size was not recorded | — |
-| PT-06, four runs | workstation (local) | 33.6 s, 39.4 s, 22.0 s, 22.1 s | ≤ 60 s |
-| Backend `memory.peak` at the end of stage 2 | workstation (local) | 461, 481, 487 and 496 MiB of 512 MiB; no OOM kill | < 512 MiB, no OOM kill |
+| PT-06, six runs | workstation (local) | 33.6 s, 39.4 s, 22.0 s, 22.1 s, 17.9 s, 16.7 s; one more stage-2 render at 15:37: 16.4 s | ≤ 60 s |
+| Backend `memory.peak` at the end of stage 2 | workstation (local) | 461, 481, 487, 496, 501 and 512 MiB of 512 MiB (run 6: the check failed, environment, §10.15); no OOM kill | < 512 MiB, no OOM kill |
+| Backend `memory.events` (cumulative since the container started, 10:18:54) | workstation (local, 15:37, before and after a stage-2 render) | `max` 54 before and after, `oom_kill` 0; `memory.current` 245 → 220 MiB (`anon` 187 → 164 MiB, `file` 50 MiB) (`local_memevents.log`) | no OOM kill |
 | PDF render outside the stack, one CPU, four runs | workstation (local) | 34.6 s (the first run; its cause is not established), 19.9 s, 20.5 s, 23.1 s; child peak RSS 309 MiB, parent 114 MiB (`pdfbench_r5.log`, `measure_r5c.log`) | — |
 | JSON export, 10,000 findings | workstation (local, runs 3 and 4) | 7.6 MiB in 1.3 s and 0.6 s | — |
 | HTML export, 10,000 findings | workstation (local, runs 3 and 4) | 5.0 MiB; 2.1 s and 2.9 s (en), 2.3 s and 2.5 s (pt-BR) | — |
@@ -650,10 +712,19 @@ Control → code → tests → check on the running stack. Group results: §6.1.
 | PT-03, worst case ~1 GiB: stack peak (`test-perf`) | workstation (local, §10.14) | 3,844 MiB (scanner 1,881, SonarQube 1,968, backend 143 MiB); `PARTIAL`, Gitleaks and SonarQube `LIMITED`; no OOM kill. Phase 04: 3,686 MiB | ≤ 6 GiB |
 | A child left by RR-12 | review (injected `pidfd_open` `EMFILE`) | 59,384 kB resident, unchanged from 6 s to 56 s; 1 of 128 pids (`r5_reviews.txt`) | — |
 
-- `memory.peak` counts from the container's start and includes the page cache, in CI as locally. Locally it was
-  measured with up to two 10,000-finding analyses retained. The margin is small: 78 and 77 MiB in CI (434 and
-  435 MiB) and as little as 16 MiB locally (496 MiB, run 4). Runs 3 and 4 ran on the same container, restarted after
-  the host reboot, so run 4's value is cumulative over both: run 4 raised the peak from 487 MiB to 496 MiB.
+- `memory.peak` counts from the container's start and includes the page cache, in CI as locally
+  ([cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html), `memory.peak`). Locally it was measured with up
+  to two 10,000-finding analyses retained. The margin is 78 and 77 MiB in CI on `ab06d52` (434 and 435 MiB) and
+  77 MiB on `3ee9225` (435 MiB); each CI job starts a new container.
+- Locally the margin is gone. Runs 3 to 6 ran in the same backend container, started after the host reboot
+  (10:18:54, `RestartCount` 0), so each value is cumulative over the earlier ones: the stage-2 readings rose from
+  487 MiB (run 3) to 496 MiB (run 4), 501 MiB (run 5) and the 512 MiB limit (run 6; that check failed). The cgroup's
+  `memory.events`, read at 15:37:25, counted 54 limit hits (`max`: the usage was about to go over `memory.max`, which
+  triggers reclaim; cgroup v2, `memory.events`) and no OOM kill (`oom_kill` 0). When the hits happened is not
+  recorded. Derived from the readings: the peak was still 501 MiB at run 5's stage 2 (about 15:20), so they came
+  after it; the peak had reached the limit by run 6's stage-2 reading (about 15:35), and all 54 came before 15:37:25,
+  that is during run 5's stages 3–5, the forced-miss run or any stage of run 6. The stage-2 render at 15:37 added
+  none. Between 10:18 and 15:36 the container also served runs 3 and 4, `test-browser` and `test-perf` (11:26–11:42).
 - Derived from the code, not measured: there is one active analysis at a time, but a retained analysis does not block
   a new one, and no cap on the number of retained analyses was found. A backend that holds more retained results
   than in these runs has less margin.
@@ -676,12 +747,13 @@ Control → code → tests → check on the running stack. Group results: §6.1.
    of FT-COV-03 (IMPLEMENTATION-PLAN, TESTING-STRATEGY). No UI exists: results and exports are reachable through the
    API only (ARCHITECTURE §11, RUNBOOK §10).
 2. **A 10,000-finding PDF within 60 s is measured in CI and locally, not on the reference host.** CI `int` group
-   (4-CPU runner; the backend at its own 1.0 CPU, 512m and 128 pids): 16.6 s in both runs. Running stack locally:
-   33.6 s, 39.4 s, 22.0 s and 22.1 s. One CPU outside the stack: 34.6 s, 19.9 s, 20.5 s and 23.1 s. Pending: the
-   reference host in Phase 08 (H-33). Not a validated bound.
-3. **The memory margin is small.**
-   - `memory.peak` 434 and 435 MiB of 512 MiB in CI (78 and 77 MiB of margin); 461, 481, 487 and 496 MiB locally,
-     so as little as 16 MiB (ADR-035 item 11), with the caveats of §9.
+   (4-CPU runner; the backend at its own 1.0 CPU, 512m and 128 pids): 16.6 s in both `ab06d52` runs, 9.6 s on
+   `3ee9225`. Running stack locally: 33.6 s, 39.4 s, 22.0 s, 22.1 s, 17.9 s and 16.7 s. One CPU outside the stack:
+   34.6 s, 19.9 s, 20.5 s and 23.1 s. Pending: the reference host in Phase 08 (H-33). Not a validated bound.
+3. **The memory margin is small in CI and gone locally.**
+   - `memory.peak` 434, 435 and 435 MiB of 512 MiB in CI (77–78 MiB of margin); 461, 481, 487, 496, 501 and 512 MiB
+     locally (ADR-035 item 11), with the caveats of §9. Run 6's stage-2 reading showed the cumulative peak at the
+     limit; 54 limit hits (read at 15:37), no OOM kill (§10.15).
    - No repository test exercises an OOM kill. The OOM preference for the child is not absolute: in the review the
      API was killed in 4 of 38 runs at about 0.8–1.5 MiB free, with the child already at 1000 (RR-11).
    - The owner must still confirm ADR-035 item 11.
@@ -883,7 +955,16 @@ Control → code → tests → check on the running stack. Group results: §6.1.
       nginx files that equal it, not from images built from the commit. `local_seq_ab06d52.log` labels the running
       backend image "ab06d52": it is the image above, built before the commit.
     - CI: fast CI run 48315980009 (on the merge ref `dca1b63`, tree equal to `ab06d52`) and heavy-tests runs
-      48315991609 (`int`) and 48317876620 (`all`), on `ab06d52` itself.
+      48315991609 (`int`) and 48317876620 (`all`), on `ab06d52` itself. Then, on `3ee9225`: fast CI run
+      48367008611 and heavy-tests run 48367007105 (`all`; `test-int` failed, §10.15).
+    - Local runs after the stage-5 failure on `3ee9225` (2026-12-09, 15:20–15:38; §10.15), all with the harness from
+      the working tree, on the same running stack (the images above; the backend container started at 10:18:54,
+      `RestartCount` 0): `report_check.py` run 5 (15:20–15:22, the first version of the fix), a forced-miss run of
+      stage 5 (15:31–15:34), run 6 (15:34–15:36, the final harness, committed at 15:38:45 and amended before the push
+      as `5be7ff9` to correct its docstring, one comment and its message, with the code unchanged (AST-equal); the
+      harness that ran was not hashed against the commit) and a stage-2 render that reads `memory.events` (15:37). Then
+      `make check` passed on the working tree at 15:38:34 (`check_r9.log`); that tree's equality with `5be7ff9` is
+      not recorded. The `memory.peak` of runs 3–6 is cumulative over all of them (§9).
 14. **`test-browser` and `test-perf` ran locally after the draft, not on images built from `ab06d52`.** ADR-034 keeps
     both local, and Phase 04 ran both.
     - They ran on 2026-12-09 at 11:25–11:42, with the harness from the `ab06d52` tree, on the running stack: backend
@@ -906,6 +987,93 @@ Control → code → tests → check on the running stack. Group results: §6.1.
       (`docker image ls`); `main`'s unpacked size was not recorded, so the unpacked growth is not known.
     - Not measured: these runs on images rebuilt from `ab06d52` or from the PR head, and on the reference host
       (Phase 08).
+15. **`report_check.py` stage 5 failed on `3ee9225`: a test defect, fixed in `5be7ff9`.**
+    - **What failed.** Heavy-tests run 48367007105 (`all`, on `3ee9225`, documentation only on top of `ab06d52`):
+      `test-int` 204 PASS and 2 FAIL, both in stage 5, "Retention expiring during a PDF export": "expiry: the
+      interrupted export is not delivered as a complete PDF" (`{'status': 200, 'body': 381630}`) and "expiry: a
+      later export -> 404 or 410" (`200`). Everything else in `test-int` passed: `engine_check.py` and report stages
+      1–4 (PDF 9.6 s, `memory.peak` 435 MiB, no OOM kill; client gone 1.3 s). Runner: kernel `7.0.0-1018-aws` (the
+      `ab06d52` runs: `7.0.0-1020-azure`), 4 CPUs, 15 GiB, Docker 28.0.4, Landlock ABI 8 (`runner.md`). The other
+      heavy jobs and the fast CI were green (§6.1).
+    - **Timeline** (backend log of the `diagnostics-int` artifact, `log-dsp-backend-1.txt`; UTC). The stage-5
+      analysis `6cf3a9d6…` reached `COMPLETED` at 18:00:43.187; with the test overlay's 60-s retention it expired at
+      about 18:01:43.19. The old harness started the render when the truncated `retention_seconds_left` read 6, about
+      6.6 s before the expiry; it saw the PDF child at 18:01:37.04. The complete PDF was delivered at 18:01:46.50,
+      3.3 s after the expiry, and the later JSON export answered `200` at 18:01:46.81. The purge ran at the first
+      retention pass after the expiry, at about 18:01:46.94 (its "purged (expired): cleanup confirmed" line at
+      18:01:47.293), 3.75 s after the expiry, and logged no "export(s) in progress cancelled by the purge" line for
+      that analysis: no export was in progress. The retention pass is `AnalysisManager.maintenance_loop`: it sleeps
+      5 s, then runs one pass, so passes are about 5.35 s apart when a pass purges (its SonarQube cleanup).
+    - **Classification: test defect** (the harness's timing assumption). The render had to outlast the start lead
+      (up to 7 s, since the reading is truncated) plus one retention pass (about 5.35 s). The earlier runners rendered
+      in 16.6 s; this one in about 10 s, so the render ended before the purge. The product behaved as specified:
+      FR-RET-01's acceptance is "gone by 60:00 + 30 s" (REQUIREMENTS.md), and the analysis was gone 3.75 s after the
+      expiry. The one-pass grace that this exposed is presented below.
+    - **Fix, `5be7ff9`** (`deploy/tests/report_check.py` only):
+      - stage 2 returns its render time, and stage 5 starts the render (render time − 5 s)/2 before the expiry,
+        within 1.5–6 s (6 s when stage 2 gave no complete PDF), timed on the whole-second readings of
+        `retention_seconds_left`;
+      - after each attempt it waits for the purge (the API answering `404` or `410`), then reads the whole backend log
+        until the purge's "(expired)" line; whether that analysis also logged "cancelled by the purge" tells whether
+        the export was in progress;
+      - an attempt where the pass landed outside the layout is repeated, at most three attempts, only when the timing
+        explains it: the render ended first and the analysis was gone within one pass + 2 s of the expiry (the next
+        lead 1.5 s shorter), or the pass came before the PDF child was seen, found the export in progress and the
+        export was not delivered complete (the next lead 1.5 s longer). The next expiry is shifted by a third of a
+        pass. A repeated attempt never counts as a pass, and the last attempt is checked as it is;
+      - the earlier checks are unchanged, and one is added: "expiry: the retention pass found the export in progress";
+    - **Stricter, not weaker.** Every earlier check remains. The new check also requires the backend's own record
+      that the purge found the export in progress, so a download left incomplete for another reason no longer
+      passes. A retry happens only for an attempt that did not reach the case under test and whose timing explains
+      it; it never counts as a pass, and the last attempt is checked as it is. An export delivered complete is retried
+      only when the purge found no export in progress and came within one pass + 2 s of the expiry; a later purge goes
+      to the checks, so an export that kept the analysis past its expiry fails them. The other retry, for a pass that
+      came before the PDF child was seen, needs the purge to have found the export in progress and the download to be
+      incomplete; it has no timing guard (its reading comes after the harness has waited up to 30 s for the child).
+      The forced-miss run below shows that a scenario never reached fails.
+    - **Reviews.** Two independent adversarial reviews agreed with the classification and found no false-pass path.
+      Their should-fix items were applied before the commit: a whole-log read instead of a `--since` window cut on the
+      Windows clock; the end anchor (the purge's "(expired)" line); the timing guard (one pass + 2 s); the "child not
+      started" retry only for an export not delivered complete; the phase shift of the next expiry.
+    - **Local verification** (the running stack, the images of runs 1–4, the backend container started at 10:18:54
+      with `RestartCount` 0, the harness from the working tree; local time, −03:00):
+      - run 5 (15:20–15:22, `local_report_fix.log`, the first version of the fix): every check passed; stage 5 on
+        attempt 1, lead 6.0 s, the purge found the export in progress, the export answered `410`, a later export
+        `404`; PDF 17.9 s; `memory.peak` 501 MiB;
+      - forced miss (15:31–15:34, `local_report_fix2.log`): stage 5 alone with the lead forced to 25–30 s (a local
+        change, not committed). Attempts 1 and 2 were repeated (the analysis gone 0.1 s and 0.2 s after the expiry);
+        attempt 3 failed "the retention pass found the export in progress" (`False`) and "not delivered as a
+        complete PDF" (`200`), as designed: a scenario never reached does not pass;
+      - run 6 (15:34–15:36, `local_report_fix2.log`, the final harness, committed as `5be7ff9`): stage 5 passed on
+        attempt 1 (lead 5.9 s; the API answered `404`/`410` by 2.9 s after the expiry; the purge found the export in
+        progress; `410`; a later export `404`); PDF 16.7 s. The stage-2 check "backend: memory peak below its 512 MiB
+        limit" failed at 512 MiB; "no OOM kill during the export" passed (`0, 0`);
+      - 15:37 (`local_memevents.log`): one more 10,000-finding PDF, stage 2 alone (16.4 s): `memory.events` `max` 54
+        before and after (no limit hit during that render), `oom_kill` 0; `memory.current` 245 → 220 MiB, `anon`
+        187 → 164 MiB, `file` 50 MiB;
+      - `make check` on the working tree just before the commit: PASS (`check_r9.log`, 15:38:34).
+    - **The run-6 memory failure: environment.** The 512 MiB is the cgroup's cumulative peak in one long-lived
+      container (runs 3–6, `test-browser`, `test-perf` and the forced run since 10:18; when the 54 limit hits
+      happened is not recorded, and §9 derives a narrower window from the readings); CI and a fresh `make up` start
+      a new container. It is still evidence for H-33,
+      ADR-035 item 11 and RR-11: locally, under repeated 10,000-finding renders in one container, the margin is gone
+      (54 limit hits, no OOM kill). Not gate evidence. A possible harness improvement, not implemented: also assert
+      no memory-limit hit during the export (the `memory.events` `max` delta).
+    - **Product behaviour for the owner** (not a defect under FR-RET-01; found by the reviews). `AnalysisManager.get()`
+      and `open_export` do not check `retention_expires_at`, so an expired analysis (its results and its exports) stays
+      served until the next retention pass, up to about 5 s after the expiry plus the time the retention passes spend
+      purging other analyses (about 0.35 s per purge with a SonarQube cleanup in the CI backend log, where a pass
+      that purged two analyses was followed by the next about 5.7 s after its start), while `retention_seconds_left`
+      reads 0. In run 48367007105 a complete PDF was delivered 3.3 s after the expiry and a JSON export 3.4–3.6 s after
+      it. This one-pass grace was not documented (RUNBOOK §10.2 said that exports work only while the analysis is
+      retained; THREAT-MODEL T-43 names the purge as the boundary). RUNBOOK §10.2, SECURITY §9 and THREAT-MODEL T-43
+      (§5) now record it as observed behaviour, with the decision open. Options: document the grace, or fail closed at
+      `retention_expires_at` in `get()` and `open_export` (a product change). The owner decides (§14).
+    - **Known harness limitation** (pre-existing; found by the reviews): stages 4 and 5 do not assert that the
+      interrupted download ended promptly after the purge, that is, that the child was killed rather than left to
+      finish. The in-process tests of `test_report_api.py` cover the kill (§6.3, §8).
+    - **Pending.** The documentation commit that records this follows `5be7ff9` and becomes the PR head. Its fast CI,
+      then the heavy `int` group, then `all` have not run yet (§14).
 
 ## 11. Residual risks
 
@@ -967,10 +1135,10 @@ A separate uid for the child is not possible: it needs `CAP_SETUID` or a setuid 
 
 | ID | Status |
 |---|---|
-| H-33 | 10,000-finding PDF within the backend's 512 MiB on the reference host, without an OOM kill. **Measured in CI and locally** on the current launch (§9): CI `int` group, both runs, 16.6 s, `memory.peak` 434 and 435 MiB, no OOM kill; locally, four runs, up to 39.4 s and 496 MiB (16 MiB of margin), no OOM kill. Reference host: Phase 08. Not a validated bound. No repository test exercises an OOM kill |
+| H-33 | 10,000-finding PDF within the backend's 512 MiB on the reference host, without an OOM kill. **Measured in CI and locally** on the current launch (§9): CI `int` group, 16.6 s in both `ab06d52` runs and 9.6 s on `3ee9225`, `memory.peak` 434, 435 and 435 MiB, no OOM kill; locally, six runs, up to 39.4 s, `memory.peak` 461, 481, 487, 496, 501 and 512 MiB, no OOM kill. **Locally the margin is gone:** run 6's stage-2 reading showed the cumulative peak of one long-lived container at the limit, with 54 limit hits (`memory.events` `max`, read at 15:37) and no OOM kill (§10.15; that check's failure is classified environment). Reference host: Phase 08. Not a validated bound. No repository test exercises an OOM kill |
 | H-34 | The Landlock launcher would restrict the child's signals, ptrace, filesystem access and TCP, but not `prlimit(2)` on the API or the pids limit. **Not measured**; only if the owner picks that option |
 | H-35 | Derived consequences of code execution in the child and of an API OOM kill. **Not measured**, validation not planned (owner decision on RR-10); RR-10 is assessed as if every consequence holds. Exception, the restart: if the backend does not restart after the API is killed, it stays down until `make up`, and RUNBOOK §10.3 must then tell the operator to look for a stopped container |
-| H-32 | Confirmed in Phase 04; a precondition of the heavy groups. **Still holds** on the Phase 05 heavy runs (48315991609, 48317876620): `ubuntu-24.04` (Ubuntu 24.04.5 LTS), 4 CPUs, 15 GiB, 3 GiB of swap, cgroup v2, Docker 28.0.4, Landlock ABI 8 in an unprivileged container; kernel `7.0.0-1020-azure`, except `test-sec` of run 48317876620 on `7.0.0-1018-aws` |
+| H-32 | Confirmed in Phase 04; a precondition of the heavy groups. **Still holds** on the Phase 05 heavy runs (48315991609, 48317876620): `ubuntu-24.04` (Ubuntu 24.04.5 LTS), 4 CPUs, 15 GiB, 3 GiB of swap, cgroup v2, Docker 28.0.4, Landlock ABI 8 in an unprivileged container; kernel `7.0.0-1020-azure`, except `test-sec` of run 48317876620 on `7.0.0-1018-aws`. Also on run 48367007105 (`3ee9225`): Landlock ABI 8 on every heavy job; kernel `7.0.0-1018-aws` for `test-int` and `test-gate`, `7.0.0-1020-azure` for the others |
 | H-07 | Confirmed in Phase 01 (Docker Desktop's VM at 1048576 with no host change). **Not stable on this workstation:** on 2026-12-09 the VM reported 1048576 at 01:29 and 262144 at 11:23, after the 10:12 reboot, and the preflight blocked a local rebuild (§10.13). The cause is not established; hypothesis, not tested: the WSL2 VM and its kernel settings are shared by every WSL distribution, so the earlier 1048576 may have come from another WSL distribution, not from Docker Desktop (§10.13). The restore methods in RUNBOOK §6.2 come from Elastic's documentation and were not tested here |
 | H-31, H-06 | Phase 04 gate housekeeping by `866efec`: H-31 not pursued (ADR-030 option C); the H-06 entry cites ADR-032 as approved |
 | H-11…H-14 | Unchanged: not tested, they need real registrations (owner action, RUNBOOK §9.5–9.6); not affected by Phase 05 |
@@ -995,7 +1163,7 @@ IMPLEMENTATION-PLAN, Phase 05:
 | FR-RES-08 (suppressions, S) | **Partly.** API side met and tested: the `suppressed_in_source` count and the `suppressed` filter (fast CI green, local `make check`). The "suppressed" flag line in the HTML is implemented but has no test (§6.3). UI: Phase 06 |
 | FR-EXP-01 | Met in-process: validation, drift, required fields, the schema route (fast CI green). On the stack the schema is served and the export carries `schema_version` "1", without validation against the schema (CI `int` green). ADR-035 item 1 revises ADR-011's field name (`schema_version`); owner confirmation pending (§10.5, §14) |
 | FR-EXP-02 | Met: self-contained, scriptless, CSP-hashed, ST-XSS-02 (fast CI green, local `make check`); on the stack, en and pt-BR with 10,000 findings (CI `int` green in both runs, and locally) |
-| FR-EXP-03 | **Partly.** Deny-all fetcher and fail-closed render: met (fast CI green, local `make check`). 10,000 findings in ≤ 60 s: within target in CI (`int`, both runs: 16.6 s, `memory.peak` 434 and 435 MiB, no OOM kill) and locally (four runs, up to 39.4 s and 496 MiB); reference host Phase 08 (H-33, §10.2). Owner confirmation of ADR-035 items 6 and 11 pending |
+| FR-EXP-03 | **Partly.** Deny-all fetcher and fail-closed render: met (fast CI green, local `make check`). 10,000 findings in ≤ 60 s: within target in CI (`int`: 16.6 s in both `ab06d52` runs and 9.6 s on `3ee9225`, `memory.peak` 434, 435 and 435 MiB, no OOM kill) and locally (six runs, up to 39.4 s; `memory.peak` up to 512 MiB, the limit, in run 6, cumulative, with no OOM kill, §10.15); reference host Phase 08 (H-33, §10.2). Owner confirmation of ADR-035 items 6 and 11 pending |
 | FR-EXP-04 | Met (fast CI green, local `make check`) |
 | FR-EXP-05 | Met (audit hook; streamed, `no-store`; no file in the backend or nginx tmpfs; read-only roots): in-process in the fast CI, on the stack in the CI `int` group (both runs), and locally |
 | FR-COV-02 | **Partly.** Met in all three exports (fast CI green, local `make check`). UI: Phase 06 |
@@ -1006,12 +1174,12 @@ The owner's brief:
 
 | Item | Status |
 |---|---|
-| Blocked during `PURGING`; no race with cleanup or Discard | Met (in-process race tests: fast CI green, local `make check`; `report_check.py` stages 4–5 on the stack: CI `int` green in both runs, and locally) except in two residual cases awaiting the owner: RR-10 point 5 (compromised child, `setsid()` grandchild) and RR-12 (no compromise: an unregistered child left without input). It also relies on the two assumptions of §10.12 (examined in review and set aside) |
+| Blocked during `PURGING`; no race with cleanup or Discard | Met (in-process race tests: fast CI green, local `make check`; `report_check.py` stages 4–5 on the stack: CI `int` green in both `ab06d52` runs, and locally in six runs) except in two residual cases awaiting the owner: RR-10 point 5 (compromised child, `setsid()` grandchild) and RR-12 (no compromise: an unregistered child left without input). It also relies on the two assumptions of §10.12 (examined in review and set aside). On `3ee9225` stage 5 failed because its render ended before the purge: a test defect, fixed in `5be7ff9` and verified locally (§10.15); the PR head's `int` run is pending. An expired analysis stays served until the next retention pass, up to about 5 s plus the time the passes spend purging (the one-pass grace, §10.15): the owner decides |
 | Does not extend the retention | Met (in-process: fast CI green, local `make check`; stage 2 on the stack: CI `int` green in both runs, and locally) |
 | On demand, streamed, `Cache-Control: no-store`, never persisted | Met, with the caveats of §10.6 (in-process: fast CI green, local `make check`; stages 1–2 on the stack: CI `int` green in both runs, and locally) |
-| Tests: JSON Schema, ST-XSS-02…04, FT-COV-03 (exports), consistency, masking, no external requests, no persistent files, races | Implemented (§6.3). Results: fast CI green (run 48315980009); `int` green, 207 PASS, 0 FAIL (runs 48315991609 and 48317876620) |
+| Tests: JSON Schema, ST-XSS-02…04, FT-COV-03 (exports), consistency, masking, no external requests, no persistent files, races | Implemented (§6.3). Results on `ab06d52`: fast CI green (run 48315980009); `int` green, 207 PASS, 0 FAIL (runs 48315991609 and 48317876620). On `3ee9225`: fast CI green (run 48367008611); `int` 204 PASS, 2 FAIL in stage 5 (run 48367007105; a test defect, fixed in `5be7ff9`, §10.15). The PR head's runs are pending |
 | ST-XSS-01 | Pending (Phase 06) |
-| 10,000-finding PDF performance | Within target in CI: 16.6 s in both `int` runs, `memory.peak` 434 and 435 MiB of 512 MiB, no OOM kill. Locally: four runs, 22.0–39.4 s, up to 496 MiB (16 MiB of margin). Reference host: Phase 08 (H-33). Owner confirmation of ADR-035 item 11 pending |
+| 10,000-finding PDF performance | Within target in CI: 16.6 s in both `ab06d52` `int` runs and 9.6 s on `3ee9225`, `memory.peak` 434, 435 and 435 MiB of 512 MiB, no OOM kill. Locally: six runs, 16.7–39.4 s, `memory.peak` 461–512 MiB; the margin is gone (run 6: the cumulative peak at the limit, 54 limit hits, no OOM kill; §10.15). Reference host: Phase 08 (H-33). Owner confirmation of ADR-035 item 11 pending |
 | VERSIONS.md: pinned versions, hashes and licences | **Partly.** Python packages: met. Debian packages: versions pinned and licences recorded (VERSIONS.md, in the commit that adds this report; §10.7); their transitive dependencies are still not pinned |
 | Dependencies approved | **Pending:** ADR-035 items 5 and 10 are proposed |
 
@@ -1019,14 +1187,14 @@ Completion gate:
 
 | Item | Status |
 |---|---|
-| `make check` on the commit | Met: green in the fast CI (run 48315980009, merge ref `dca1b63`, tree equal to `ab06d52`). A local PASS exists on the working tree just before the commit batch (`check_r6.log`; its equality with `ab06d52` is not recorded, §10.13); local counts on a clean `ab06d52` tree: backend 638 and scanner 432 tests passed (§6.2) |
-| Security and integration tests; heavy GitHub Actions groups | Met. `int` alone green (run 48315991609: 207 PASS, 0 FAIL). `all` green (run 48317876620): `sec` 234, `int` 207, `tools` 122, `sources` 70, `gate` 36 PASS, each with 0 FAIL |
-| One commit SHA for every result | Met for every gate (CI) result: `ab06d52` (fast CI 48315980009 on the merge ref `dca1b63`, same tree; heavy-tests 48315991609 and 48317876620). Not for the local results: `make check`, `report_check.py` runs 1–4, the one-CPU bench, `test-browser`, `test-perf` and the image sizes ran on working trees or on images built before the commit (§10.13); only the test counts come from a clean `ab06d52` tree (§6.2). The commit that adds this report changes only documentation (this report, the doc-sync, VERSIONS.md). It will be the PR head; the fast CI and the heavy `all` group will be run again on it, and their results recorded in PR #2 (pending, §14) |
-| No weakened control | Met: no diff in `scanner/`, compose, nginx, `frontend/` or `.github/`; no existing test file changed (the branch only adds test files); `.gitleaks.toml` unchanged; coverage floors only raised (`app/reporting/*` joined the 90 % group); no ADR-035 option applied; no skip or xfail marker in the report tests |
+| `make check` on the commit | Met: green in the fast CI (run 48315980009, merge ref `dca1b63`, tree equal to `ab06d52`). A local PASS exists on the working tree just before the commit batch (`check_r6.log`; its equality with `ab06d52` is not recorded, §10.13); local counts on a clean `ab06d52` tree: backend 638 and scanner 432 tests passed (§6.2). Also green on `3ee9225` (run 48367008611); a local PASS on the working tree just before `5be7ff9` (`check_r9.log`); the PR head's fast CI is pending |
+| Security and integration tests; heavy GitHub Actions groups | **Met on `ab06d52`; pending on the PR head.** On `ab06d52`: `int` alone green (run 48315991609: 207 PASS, 0 FAIL); `all` green (run 48317876620): `sec` 234, `int` 207, `tools` 122, `sources` 70, `gate` 36 PASS, each with 0 FAIL. On `3ee9225` (run 48367007105, `all`): `sec` 234, `tools` 122, `sources` 70, `gate` 36 PASS, each with 0 FAIL; `int` 204 PASS, 2 FAIL in `report_check.py` stage 5, a test defect fixed in `5be7ff9` (§10.15). The PR head (the documentation commit after `5be7ff9`): not run yet; `int` first, then `all` |
+| One commit SHA for every result | **Met for `ab06d52`, not yet for the PR head.** Every gate (CI) result of `ab06d52` comes from that one commit (fast CI 48315980009 on the merge ref `dca1b63`, same tree; heavy-tests 48315991609 and 48317876620). Not for the local results: `make check`, `report_check.py` runs 1–6, the one-CPU bench, `test-browser`, `test-perf` and the image sizes ran on working trees or on images built before the commit (§10.13); only the test counts come from a clean `ab06d52` tree (§6.2). After `ab06d52`: `3ee9225` (documentation only; its heavy `int` job failed, §10.15), `5be7ff9` (`deploy/tests/report_check.py` only) and the documentation commit that records this, which becomes the PR head. The product code is that of `ab06d52`, but the harness changed, so the gate needs every group green on the new head: its fast CI, then `int`, then `all` have not run yet (§14) |
+| No weakened control | Met: no diff in `scanner/`, compose, nginx, `frontend/` or `.github/`; no test file from `main` changed (the branch only adds test files); `.gitleaks.toml` unchanged; coverage floors only raised (`app/reporting/*` joined the 90 % group); no ADR-035 option applied; no skip or xfail marker in the report tests. `5be7ff9` changes `deploy/tests/report_check.py`, added on this branch, and makes stage 5 stricter, not weaker: every earlier check stays, a check is added (the purge found the export in progress, from the backend log), and a repeated attempt is allowed only when the timing explains a miss, never counts as a pass, and the last attempt is checked as it is; the forced-miss run fails as designed (§10.15) |
 | Full diff review | Done in adversarial review rounds (§10.12); their evidence is outside the repository |
-| Docs updated | Met. `ab06d52` updated 11 files. The commit that adds this report carries the doc-sync: IMPLEMENTATION-PLAN ("Phase 05 outcomes" heading, H-33 with the CI figures, new Phase 05 rows for H-32 and H-07, the implementation status linking this report, the CI figures in the status bullets, "open before the gate" item 1 done and items 4–7 aligned with §14), RUNBOOK (§6.2: `vm.max_map_count` found at 262144 after the reboot, the hypothesis on its cause, how to check and restore it; §10: link to this report, the CI figures in §10.3 and §10.5's reference to them), SECURITY (header; the §5.6 "Not tested" line on the memory bound; the CI figures in §5.6 and §9), TESTING-STRATEGY (two status lines; §6a's CI results with commit and run IDs), THREAT-MODEL (T-43 and T-44 test rows: CI green; T-44 with the CI figures), DECISIONS (ADR-035 item 1 states that it revises ADR-011's field name, and the index row, the header, the heading and the preamble of ADR-035 say so; item 11 with the CI figures), ARCHITECTURE (status header links this report), ROADMAP (status), README (docs table), CLAUDE.md (link to this report) and VERSIONS.md (licence column for the Debian packages). It also adds the fourth local `report_check.py` run (496 MiB, 16 MiB of margin, with the image provenance of §10.13) where the local figures are quoted, says that runs 3 and 4 both ran after the reboot, and no longer attributes the bench's 34.6 s to an image rebuild: ADR-035 item 11 (DECISIONS.md, proposed), IMPLEMENTATION-PLAN, RUNBOOK §10, SECURITY, TESTING-STRATEGY §6a and THREAT-MODEL (T-43, T-44) |
+| Docs updated | Met. `ab06d52` updated 11 files. The commit that adds this report carries the doc-sync: IMPLEMENTATION-PLAN ("Phase 05 outcomes" heading, H-33 with the CI figures, new Phase 05 rows for H-32 and H-07, the implementation status linking this report, the CI figures in the status bullets, "open before the gate" item 1 done and items 4–7 aligned with §14), RUNBOOK (§6.2: `vm.max_map_count` found at 262144 after the reboot, the hypothesis on its cause, how to check and restore it; §10: link to this report, the CI figures in §10.3 and §10.5's reference to them), SECURITY (header; the §5.6 "Not tested" line on the memory bound; the CI figures in §5.6 and §9), TESTING-STRATEGY (two status lines; §6a's CI results with commit and run IDs), THREAT-MODEL (T-43 and T-44 test rows: CI green; T-44 with the CI figures), DECISIONS (ADR-035 item 1 states that it revises ADR-011's field name, and the index row, the header, the heading and the preamble of ADR-035 say so; item 11 with the CI figures), ARCHITECTURE (status header links this report), ROADMAP (status), README (docs table), CLAUDE.md (link to this report) and VERSIONS.md (licence column for the Debian packages). It also adds the fourth local `report_check.py` run (496 MiB, 16 MiB of margin, with the image provenance of §10.13) where the local figures are quoted, says that runs 3 and 4 both ran after the reboot, and no longer attributes the bench's 34.6 s to an image rebuild: ADR-035 item 11 (DECISIONS.md, proposed), IMPLEMENTATION-PLAN, RUNBOOK §10, SECURITY, TESTING-STRATEGY §6a and THREAT-MODEL (T-43, T-44). **The documentation commit after `5be7ff9`** records the stage-5 failure on `3ee9225`, its fix, local runs 5 and 6 and the memory events (§10.15): this report (header, §1, §3, §6.1, §6.3, §7, §8, §9, §10.2, §10.3, §10.13, §10.15, §12, §13, §14); TESTING-STRATEGY (§6a's local figures and CI paragraph; the `make test-int` row's stage 5); SECURITY (§5.6's figures; §9: the one-pass grace, stage 5, the local runs and the `3ee9225` failure); THREAT-MODEL (the T-43 and T-44 rows of §5); IMPLEMENTATION-PLAN (H-33; the Phase 05 tests and acceptance criteria; "Open before the gate" items 1, 2 and 7, and a new item 8); DECISIONS (ADR-035 item 11 and its Consequences, proposed); RUNBOOK (§10.2: the one-pass grace as observed behaviour, the owner's decision open; §10.3: the memory paragraph and `memory.events` `max`) |
 | This report with GO/NO-GO | §14 |
-| PR from draft to ready | Pending: PR #2 is a draft until the runs on the PR head are green (CLAUDE.md workflow rule 11) |
+| PR from draft to ready | Pending: PR #2 stays a draft until the fast CI and every heavy group are green on the same commit, the PR head (CLAUDE.md workflow rule 11). The runs on `3ee9225` were not (`test-int` failed, §10.15); the runs on the documentation commit after `5be7ff9` have not run yet |
 
 Global constraints:
 
@@ -1035,21 +1203,28 @@ Global constraints:
 | No merge, release, tag or push to `main` | Met: `origin/main` is still `0fc49a6`, the owner's merge of PR #1 (2026-12-08); no tag exists; PR #2 is a draft, not merged |
 | No unapproved dependency or service | No new container, service, network, volume or database (§5). Jinja2 and WeasyPrint are approved by name (ADR-011, ADR-020); the 11 Python packages they require, the four Debian packages and the reliance on util-linux `choom` await ADR-035 items 5 and 10 (**pending**, §4) |
 | Stop and present alternatives for an architecture change, a new dependency or a weaker control | Met: ADR-035 options 2–5 (each changes a control or the container configuration) are presented and none is applied (§11); a chunked render with `pypdf` was not added (§4) |
-| Repository free of secrets and local reports | Gitleaks over the full history (fast CI run 48315980009: "no leaks found"); `deploy/secrets` git-ignored and untracked (§6.2); local and review logs and harnesses not committed; the tests use synthetic fixtures only |
+| Repository free of secrets and local reports | Gitleaks over the full history (fast CI run 48315980009: "no leaks found"; on `3ee9225`, run 48367008611: the secret-scan job succeeded; the PR head's run is pending); `deploy/secrets` git-ignored and untracked (§6.2); local and review logs and harnesses not committed; the tests use synthetic fixtures only |
 | Never claim physical erasure | Met: exports are never written to a file, and memory is not scrubbed (RR-4, now also the export snapshot and the PDF child); SonarQube remanence (RR-3) is unchanged; no erasure is claimed |
 
 ## 14. GO / NO-GO
 
-**Technical GO for human review.** Every gate check is green on `ab06d52`, and the approval depends on the owner's
-decisions below; nothing is merged and Phase 06 has not started.
+**Technical GO for human review, only if the PR head's runs come back green.** Every gate check is green on
+`ab06d52`. On `3ee9225` (documentation only) the heavy `test-int` job failed in `report_check.py` stage 5: a test
+defect, fixed in `5be7ff9` and verified locally, not yet in CI (§10.15). The documentation commit after `5be7ff9`
+becomes the PR head; its fast CI and heavy runs (`int` first, then `all`) have not run yet. If any of them fails, this
+is NO-GO until it is fixed. The approval also depends on the owner's decisions below; nothing is merged and Phase 06
+has not started.
 
 Conditions the owner must decide:
 1. **ADR-035** (proposed) as a whole, in particular:
    - item 6: the PDF cap (10,000 findings, most severe first, with a banner; rule appendix 300 entries × 600
      characters);
-   - item 11: the memory margin of a 10,000-finding PDF (78 and 77 MiB in CI, as little as 16 MiB locally; H-33), or
-     one of its options: raise the backend's `mem_limit`, lower the cap, or a chunked render merged with `pypdf` (a
-     new dependency);
+   - item 11: the memory margin of a 10,000-finding PDF (77–78 MiB in CI; H-33), or one of its options: raise the
+     backend's `mem_limit`, lower the cap, or a chunked render merged with `pypdf` (a new dependency). New local
+     evidence (§10.15): in one long-lived backend container, repeated 10,000-finding renders brought the cumulative
+     `memory.peak` to the 512 MiB limit, with 54 limit hits (`memory.events` `max`) and no OOM kill. It is not gate
+     evidence (CI and a fresh `make up` start a new container), but it strengthens the case for choosing one of item
+     11's options before Phase 08 rather than relying on the margin; the choice is the owner's;
    - item 10: the dependencies that ADR-011 and ADR-020 do not name (11 Python packages, four Debian packages), and
      item 5's reliance on util-linux `choom` and `prlimit` from the base image;
    - item 1: `schema_version` instead of ADR-011's `schemaVersion` (§10.5).
@@ -1071,6 +1246,17 @@ Conditions the owner must decide:
    statements and cannot be corrected without a force-push; `make check` run on the working tree before each commit
    batch, not on each commit, so no branch commit before `ab06d52` is recorded as passing it alone (§10.13;
    CLAUDE.md workflow rule 2). Acknowledge them, or ask for a different remedy.
+8. **The one-pass retention grace** (§10.15; not a defect under FR-RET-01): `get()` and `open_export` do not check
+   `retention_expires_at`, so an expired analysis (its results and its exports) stays served until the next retention
+   pass, up to about 5 s after the expiry plus the time the retention passes spend purging other analyses (about
+   0.35 s per purge with a SonarQube cleanup), while `retention_seconds_left` reads 0. In run 48367007105 a complete PDF
+   was delivered 3.3 s after the expiry and a JSON export 3.4–3.6 s after it. Either accept and document it (RUNBOOK
+   §10.2 now records it as observed behaviour), or fail closed at `retention_expires_at` in `get()` and `open_export` (a
+   product change, with its own test).
+
+Known harness limitation, not an owner decision (pre-existing; §6.3, §10.15): stages 4 and 5 of `report_check.py` do
+not assert that the interrupted download ended promptly after the purge (that the child was killed rather than left to
+finish); the in-process tests of `test_report_api.py` cover the kill.
 
 Note: `test-browser` and `test-perf` ran locally after the draft and passed (§10.14): 26 browser checks (13 in Edge
 158, 13 in Firefox 162); stack peaks of 3,066 MiB (PT-02b) and 3,844 MiB (PT-03), no OOM kill. They are not gate
@@ -1079,10 +1265,12 @@ image in §10.13). A local rebuild first needs the owner to restore the WSL VM's
 
 Pending before the gate, not an owner decision:
 - done: every CI group green on `ab06d52` (fast CI 48315980009; heavy-tests 48315991609 and 48317876620);
-- done: the doc-sync of §13 ("Docs updated"), in the commit that adds this report;
-- the fast CI and the heavy `all` group run again on the PR head, the commit that adds this report and the doc-sync;
-  their results to be recorded in PR #2;
-- then PR #2 from draft to ready. Do not merge.
+- done: the doc-sync of §13 ("Docs updated"), in the commit that adds this report (`3ee9225`);
+- done, not green: the runs on `3ee9225`. Fast CI 48367008611 green; heavy-tests 48367007105 (`all`) green except
+  `test-int`, which failed in stage 5 (a test defect); the fix is `5be7ff9`, verified locally (§10.15);
+- pending, not run yet: on the PR head (the documentation commit after `5be7ff9`), the fast CI, then the heavy `int`
+  group first, then `all`; their results to be recorded in PR #2;
+- then, only if they are all green on that commit, PR #2 from draft to ready. Do not merge.
 
 Still open from Phase 04, not affected by Phase 05: the real GitHub App and Entra registrations (ST-PRV-03,
 H-11…H-14), the Phase 04 report's condition 2 (owner action).

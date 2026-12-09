@@ -5,9 +5,10 @@
 > GitHub Actions approved by the owner (ADR-034, revises Q-07). **Phase 05 — Reporting Engine in progress** under the
 > owner's Phase 05 & 06 brief: implemented on its branch and under review (result queries, report contract v1,
 > JSON/HTML/PDF exports through the API; ADR-035 proposed); the fast CI and every heavy group are green on one commit
-> (`ab06d52`), and the owner's gate review is pending. Phase 06 does not start before the Phase 05 gate is approved and
-> its PR merged. Each phase ends with a gate that requires explicit human approval; the owner's brief allowed Phase 04
-> to start once the Phase 03 technical gate passed. Detailed per-phase content:
+> (`ab06d52`); the runs on the PR head (after the stage-5 harness fix `5be7ff9`) are pending, and so is the owner's
+> gate review. Phase 06 does not start before the Phase 05 gate is approved and its PR merged. Each phase ends with a
+> gate that requires explicit human approval; the owner's brief allowed Phase 04 to start once the Phase 03 technical
+> gate passed. Detailed per-phase content:
 > [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
 
 ## 1. Phases
