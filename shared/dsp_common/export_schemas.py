@@ -28,8 +28,12 @@ JSON_SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 
 
 def report_schema() -> dict[str, Any]:
-    """The published report schema v1 (FR-EXP-01): identified, versioned, draft 2020-12."""
-    schema = Report.model_json_schema()
+    """The published report schema v1 (FR-EXP-01): identified, versioned, draft 2020-12.
+
+    It describes the documents the platform writes (serialization mode): every field an export
+    always carries, defaults included, is required.
+    """
+    schema = Report.model_json_schema(mode="serialization")
     schema["$schema"] = JSON_SCHEMA_DIALECT
     schema["$id"] = REPORT_SCHEMA_ID
     schema["title"] = f"DevSecOps Platform analysis report, schema v{REPORT_SCHEMA_VERSION}"

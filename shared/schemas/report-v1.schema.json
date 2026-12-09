@@ -39,7 +39,8 @@
       },
       "required": [
         "subject",
-        "level"
+        "level",
+        "reason"
       ],
       "title": "CoverageEntry",
       "type": "object"
@@ -91,7 +92,8 @@
         "tool",
         "category",
         "subject",
-        "level"
+        "level",
+        "reason"
       ],
       "title": "CoverageRow",
       "type": "object"
@@ -202,7 +204,14 @@
         "kind",
         "severity",
         "title",
-        "location"
+        "description",
+        "location",
+        "cwe",
+        "cve",
+        "package",
+        "references",
+        "suppressed_in_source",
+        "secret_hint"
       ],
       "title": "Finding",
       "type": "object"
@@ -270,7 +279,9 @@
       "required": [
         "tool",
         "tool_rule_id",
-        "tool_version"
+        "tool_version",
+        "tool_severity",
+        "url"
       ],
       "title": "FindingSource",
       "type": "object"
@@ -327,6 +338,15 @@
           "type": "integer"
         }
       },
+      "required": [
+        "files",
+        "bytes",
+        "text_files",
+        "languages",
+        "ecosystems",
+        "iac",
+        "signals"
+      ],
       "title": "InventorySummary",
       "type": "object"
     },
@@ -366,7 +386,9 @@
         }
       },
       "required": [
-        "path"
+        "path",
+        "start_line",
+        "end_line"
       ],
       "title": "Location",
       "type": "object"
@@ -407,7 +429,9 @@
       },
       "required": [
         "ecosystem",
-        "name"
+        "name",
+        "version",
+        "fixed_version"
       ],
       "title": "PackageRef",
       "type": "object"
@@ -472,6 +496,7 @@
         "id",
         "state",
         "complete",
+        "error_code",
         "created_at",
         "finished_at",
         "retention_expires_at",
@@ -501,6 +526,7 @@
         }
       },
       "required": [
+        "name",
         "version",
         "contract_version"
       ],
@@ -547,7 +573,10 @@
         }
       },
       "required": [
-        "project_key"
+        "project_key",
+        "quality_gate",
+        "measures",
+        "counts"
       ],
       "title": "ReportSonar",
       "type": "object"
@@ -692,7 +721,17 @@
         }
       },
       "required": [
-        "kind"
+        "kind",
+        "url",
+        "ref",
+        "history",
+        "owner",
+        "repo",
+        "organization",
+        "project",
+        "repository",
+        "alias",
+        "path"
       ],
       "title": "ReportSource",
       "type": "object"
@@ -753,7 +792,12 @@
       },
       "required": [
         "total",
-        "by_severity"
+        "by_severity",
+        "by_kind",
+        "by_category",
+        "by_tool",
+        "suppressed_in_source",
+        "multi_tool"
       ],
       "title": "ReportSummary",
       "type": "object"
@@ -803,6 +847,13 @@
           "type": "integer"
         }
       },
+      "required": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ],
       "title": "SeverityCounts",
       "type": "object"
     },
@@ -904,7 +955,15 @@
       "required": [
         "id",
         "display_name",
-        "status"
+        "status",
+        "reason",
+        "started_at",
+        "finished_at",
+        "findings",
+        "coverage",
+        "notes",
+        "version",
+        "metadata"
       ],
       "title": "ToolState",
       "type": "object"
@@ -1028,7 +1087,15 @@
         }
       },
       "required": [
-        "present"
+        "present",
+        "schema_version",
+        "updated_at",
+        "next_update",
+        "downloaded_at",
+        "age_hours",
+        "stale",
+        "digest",
+        "error"
       ],
       "title": "VulnDbInfo",
       "type": "object"
@@ -1136,13 +1203,20 @@
     }
   },
   "required": [
+    "schema_version",
     "generator",
     "generated_at",
     "analysis",
     "notice",
+    "limitations",
     "tools",
+    "coverage",
+    "inventory",
     "source",
+    "vulnerability_db",
+    "sonarqube",
     "summary",
+    "truncated",
     "findings"
   ],
   "title": "DevSecOps Platform analysis report, schema v1",
