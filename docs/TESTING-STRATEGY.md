@@ -192,8 +192,8 @@ whitespace runs longer than 64 KiB; URLs inside encoded strings (hexadecimal UTF
 nested literals, UTF-8, escapes), outside streams and in an object stream; and the hexadecimal UTF-16BE bookmark
 title that the real WeasyPrint writes.
 
-Status: implemented; tests as listed. The CI results will be recorded in the Phase 05 implementation report
-(pending).
+Status: implemented; tests as listed. The CI results are in the
+[Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md).
 
 ## 6. Functional test families (selected)
 
@@ -320,8 +320,8 @@ Not tested in the repository:
 - A child that asyncio fails to register after starting it (`pidfd_open` or the epoll registration failing; injected
   only during review). It is left waiting on stdin, with no input, until the container restarts (T-43, RR-12).
 
-Status: implemented; tests as listed. The CI results will be recorded in the Phase 05 implementation report
-(pending).
+Status: implemented; tests as listed. The CI results are in the
+[Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md).
 
 ## 6a. Performance benchmarks (owner targets, P-02)
 
@@ -356,15 +356,23 @@ workstation (Docker Desktop on WSL2, Docker VM 4.73 GiB). They are not validated
 
 | Where | PDF time | Memory |
 |---|---|---|
-| Outside the stack, one CPU (`docker --cpus 1`), dev image, `PdfJob`, 10,000 findings, render only, four runs | 34.6 s (first run after the image rebuild), 19.9 s, 20.5 s and 23.1 s | child peak RSS 309 MiB, parent 114 MiB |
-| Running stack, test overlay, `report_check.py`, 10,000 findings, three runs, all checks passed | 33.6 s, 39.4 s and 22.0 s | backend `memory.peak` 461 MiB, 481 MiB and 487 MiB of 512 MiB, no OOM kill |
+| Outside the stack, one CPU (`docker --cpus 1`), dev image, `PdfJob`, 10,000 findings, render only, four runs | 34.6 s (the first run; its cause is not established), 19.9 s, 20.5 s and 23.1 s | child peak RSS 309 MiB, parent 114 MiB |
+| Running stack, test overlay, `report_check.py`, 10,000 findings, four runs on the same images (runs 3 and 4 after a host reboot, in the same restarted backend container), all checks passed | 33.6 s, 39.4 s, 22.0 s and 22.1 s | backend `memory.peak` 461 MiB, 481 MiB, 487 MiB and 496 MiB of 512 MiB, no OOM kill |
 
-The margin to the backend's limit is small: 25 MiB in the 487 MiB run. These `memory.peak` values are cumulative since
-the container started, page cache included, with up to two 10,000-finding analyses retained. On the running stack,
-stage 3 also found no PDF child left 1.6 s, 2.3 s and 2.3 s after its client left during the layout. In stages 4 and 5
-(a discard and a retention expiry during a PDF export), the export answered 410 and was not delivered complete, no
-PDF child was left, and a later export answered 404 after the discard and 404 or 410 after the expiry. The results on
-the CI and on the reference host will be recorded in the Phase 05 implementation report (pending).
+The margin to the backend's limit is small: 16 MiB in the 496 MiB run (the fourth). These `memory.peak` values are
+cumulative since the container started, page cache included, with up to two 10,000-finding analyses retained. Runs 3
+and 4 ran after a host reboot, in the same restarted backend container, so run 4's peak covers both; all four used
+the same images, whose backend code equals commit `ab06d52` except docstrings and comments in
+`backend/app/reporting/pdf.py`. On the running stack, stage 3 also found no PDF child left 1.6 s, 2.3 s, 2.3 s and
+1.5 s after its client left during the layout. In stages 4 and 5 (a discard and a retention expiry during a PDF
+export), the export answered 410 and was not delivered complete, no PDF child was left, and a later export answered
+404 after the discard and 404 or 410 after the expiry.
+
+CI results, not local: commit `ab06d52`, `int` group of heavy-tests runs 48315991609 and 48317876620, on a
+GitHub-hosted runner (4 CPUs, 15 GiB; the backend at its own 1 CPU and 512 MiB). PT-06: PDF in 16.6 s in both runs,
+`memory.peak` 434 MiB and 435 MiB of 512 MiB (78 and 77 MiB of margin), no OOM kill; stage 3: no PDF child left 1.9 s
+and 1.3 s after the client left. Details in the
+[Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9; the reference host is Phase 08 (H-33).
 
 ## 7. Adapter test protocol (per tool and pinned version)
 

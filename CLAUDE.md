@@ -13,6 +13,7 @@ Phase 04 PR #1 merged 2026-12-08; ADR-030 approved as option C, ADR-031…034 ap
 notice as its condition). ADR-035 (reporting-engine details) is proposed and awaits the owner's decision. Phase 06
 (Frontend & UX) starts only after the owner approves the Phase 05 gate and merges its PR, on its own branch
 `feat/phase-06-frontend-ux`. See
+[docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md),
 [docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md) and
 [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
 

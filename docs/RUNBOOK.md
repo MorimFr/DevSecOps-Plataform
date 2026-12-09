@@ -120,8 +120,27 @@ RR-7: disable swap or use encrypted swap (`cryptswap`), disable hibernation, and
 
 ### 6.2 Windows 11 + Docker Desktop (WSL2 backend)
 
-- Observed on the development workstation: Docker Desktop's VM reports `vm.max_map_count = 1048576`, which already
-  meets the requirement (H-07, see the Phase 01 report).
+- `vm.max_map_count` (H-07). On the development workstation Docker Desktop's VM reported 1048576 with no host change
+  (Phase 01 report), which meets the requirement. The value is not guaranteed to persist: on 2026-12-09 the same VM
+  reported 1048576 before a Windows reboot and 262144 after it, and the preflight blocked a local rebuild (Phase 05
+  report §10.13). The cause is not established. Hypothesis, not tested: one VM runs every WSL 2 distribution
+  ([Advanced settings configuration in WSL][wsl-config]), so these kernel settings apply to all of them, and the
+  earlier 1048576 may have been set by another WSL distribution's sysctl settings, not by Docker Desktop
+  (`fs.file-max` changed in the same interval, from 9223372036854775807 to 493217).
+  - Check before every start: `make preflight` (without make: `bash deploy/scripts/preflight.sh`). It only reads the
+    value and fails below 524288.
+  - Restore (owner action). Elastic documents these methods for Docker Desktop's WSL 2 backend ([Configure
+    Elasticsearch Docker images in production][elastic-docker-wsl]), shown here with this platform's value; none was
+    tested on this workstation:
+    - until the next restart of Docker Desktop or WSL: `wsl -d docker-desktop -u root`, then
+      `sysctl -w vm.max_map_count=524288`;
+    - on Windows 11 or on Windows 10 22H2 with the Microsoft Store WSL: append `vm.max_map_count = 524288` to
+      `/etc/sysctl.conf` inside the `docker-desktop` distribution (opened with `wsl -d docker-desktop -u root`).
+      The page does not say whether the value survives a restart of WSL or Docker Desktop, or an update;
+    - persistent for every WSL2 VM, on older WSL versions that ignore `/etc/sysctl.conf`: in
+      `%UserProfile%\.wslconfig`, under `[wsl2]`, `kernelCommandLine = "sysctl.vm.max_map_count=524288"`, applied
+      with `wsl --shutdown`.
+  - The platform never changes this value; run the preflight again afterwards.
 - VM memory and swap are set in `%UserProfile%\.wslconfig`. Example (applied with `wsl --shutdown`, which stops
   every WSL distribution and Docker Desktop):
 
@@ -137,6 +156,9 @@ RR-7: disable swap or use encrypted swap (`cryptswap`), disable hibernation, and
   Recovery → Write debugging information: *None* or *Small memory dump*).
 - The Windows host itself must have enough free RAM. If Windows pages the WSL2 VM, SonarQube stalls (observed in
   Phase 01; see the report).
+
+[elastic-docker-wsl]: https://www.elastic.co/docs/deploy-manage/deploy/self-managed/install-elasticsearch-docker-prod
+[wsl-config]: https://learn.microsoft.com/en-us/windows/wsl/wsl-config
 
 ### 6.3 Windows 11 + Docker Engine inside WSL2
 
@@ -342,8 +364,8 @@ deterministic, so consecutive pages do not overlap.
   a transfer in progress is aborted, so the download ends incomplete, never as a complete file. New exports then get
   `410 ANALYSIS_DISCARDED` until the cleanup is confirmed, and `404 ANALYSIS_NOT_FOUND` after it.
 - **Client gone.** A PDF sends no byte until its layout is done. If the client disconnects meanwhile, the PDF child is
-  killed (the connection is probed every 0.5 s; in three local runs, no child was left 1.6 s, 2.3 s and 2.3 s after
-  the client left) instead of holding the PDF slot until the render or the timeout ends.
+  killed (the connection is probed every 0.5 s; in four local runs, no child was left 1.6 s, 2.3 s, 2.3 s and 1.5 s
+  after the client left) instead of holding the PDF slot until the render or the timeout ends.
 - **Filenames.** `dsp-report-<id12>.json`, `dsp-report-<id12>-<lang>.html` and `dsp-report-<id12>-<lang>.pdf`, where
   `<id12>` is the first 12 characters of the analysis ID (for example `dsp-report-3f9c0a1b2d4e-pt-BR.pdf`).
 - **Content.** Classification, limitation notice, limitations, tool statuses and coverage come before the findings
@@ -371,11 +393,17 @@ deterministic, so consecutive pages do not overlap.
 **Memory.** The PDF is rendered by a short-lived child process inside the backend container, so it shares the
 backend's 512 MiB limit with the API and the retained results (ADR-035 item 5). A 10,000-finding PDF comes close to
 that limit. Local measurements on a development workstation (Docker Desktop on WSL2, 4.73 GiB VM, 2026-12-09), not
-a validated bound (H-33). Outside the stack, with one CPU, four renders took 34.6 s (the first after an image
-rebuild), 19.9 s, 20.5 s and 23.1 s, with a child peak RSS of 309 MiB (parent 114 MiB). On the running stack (test
-overlay, three runs), the PDF export took 33.6 s, 39.4 s and 22.0 s, and the backend cgroup's `memory.peak` reached
-461 MiB, 481 MiB and 487 MiB of 512 MiB, with no OOM kill. That peak counts from the container's start and includes
-the page cache, with up to two 10,000-finding analyses retained. The margin is small: 25 MiB in the highest run.
+a validated bound (H-33). Outside the stack, with one CPU, four renders took 34.6 s (the first; its cause is not
+established), 19.9 s, 20.5 s and 23.1 s, with a child peak RSS of 309 MiB (parent 114 MiB). On the running stack (test
+overlay, four runs), the PDF export took 33.6 s, 39.4 s, 22.0 s and 22.1 s, and the backend cgroup's `memory.peak`
+reached 461 MiB, 481 MiB, 487 MiB and 496 MiB of 512 MiB, with no OOM kill. That peak counts from the container's
+start and includes the page cache, with up to two 10,000-finding analyses retained. Runs 3 and 4 ran after a host
+reboot, in the same restarted backend container, so run 4's peak covers both; all four used the same images, whose
+backend code equals commit `ab06d52` except docstrings and comments in `backend/app/reporting/pdf.py`. The margin is
+small: 16 MiB in the highest run, the fourth. In CI (commit `ab06d52`, `int` group of heavy-tests runs 48315991609
+and 48317876620, GitHub-hosted runner with 4 CPUs and 15 GiB, the backend at its own limits), the PDF export took
+16.6 s in both runs, with `memory.peak` 434 MiB and 435 MiB and no OOM kill (78 and 77 MiB of margin; Phase 05 report
+§9). The reference host is Phase 08.
 
 If the limit is reached, the kernel's OOM killer normally picks the PDF child, whose `oom_score_adj` is 1000 from the
 start of `choom`, before Python runs in it: the PDF export fails with `500 EXPORT_FAILED`, and the API, the sessions
@@ -442,7 +470,8 @@ environment read from `/proc`, in force from the moment Python runs in it) and i
 expiry, client gone and cancellation during a PDF export. Also the five report stages of `make test-int`
 (`deploy/tests/report_check.py`: queries and JSON/HTML exports; a 10,000-finding PDF with its time, the backend's
 memory, no file written and the retention not extended; a client gone during the layout; a discard and an expiry
-during a PDF export). Not tested in the repository: an OOM kill at the memory limit (H-33, RR-11; the figures in
-§10.3 are local measurements), the CPU, address-space and open-file limits being reached (only checked as set), and
-the residual cases of a PDF child (SECURITY §5.6; RR-10, RR-12). The results per commit, including the CI heavy
-groups, will be recorded in the Phase 05 implementation report (pending).
+during a PDF export). Not tested in the repository: an OOM kill at the memory limit (H-33, RR-11; the OOM-preference
+figures in §10.3 are local review measurements, and its CI figures show no OOM kill), the CPU, address-space and
+open-file limits being reached (only checked as set), and the residual cases of a PDF child (SECURITY §5.6; RR-10,
+RR-12). The results per commit, including the CI heavy groups, are in the
+[Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md).

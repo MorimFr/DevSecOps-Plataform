@@ -1,10 +1,10 @@
 # Security
 
 > Status: **Phase 05 revision (2026-12-09)**. Controls are **designed** unless marked *implemented (Phase 01–05)*;
-> implemented controls list their tests, and the phase reports record which tests passed. A control counts as
-> validated only when it is implemented and its tests (IDs in [TESTING-STRATEGY.md](TESTING-STRATEGY.md)) pass
-> (NFR-SEC-13). Phase 05 adds the report exports (§5.6, §8, §9, ADR-035, proposed); their CI results (fast CI and the
-> heavy groups) will be recorded in the Phase 05 implementation report (pending). Figures quoted from the Phase 05
+> implemented controls list their tests, and the phase reports record which tests passed. A control counts as validated
+> only when it is implemented and its tests (IDs in [TESTING-STRATEGY.md](TESTING-STRATEGY.md)) pass (NFR-SEC-13). Phase
+> 05 adds the report exports (§5.6, §8, §9, ADR-035, proposed); their CI results (fast CI and the heavy groups) are in
+> the [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md). Figures quoted from the Phase 05
 > adversarial reviews are local measurements during review, made with harnesses outside the repository: they are not
 > validated bounds and not CI evidence. Threats are in [THREAT-MODEL.md](THREAT-MODEL.md).
 
@@ -414,13 +414,21 @@ stdin, PDF on stdout.
     appendix (300 entries, then one `+N` line) and the 600-character cut (counted on the raw text, cut to 599
     characters and "…", trailing whitespace stripped, escaped after the cut; the HTML and JSON keep the full text).
   - Not tested: the banner at the production cap (more than 10,000 findings); the memory bound is checked only by
-    PT-06 (`report_check.py` stage 2) on a local running stack (no CI run yet, reference host pending: H-33).
-- **Measured, not a validated bound** (ADR-035 item 11; current launch, 2026-12-09, development workstation, local
-  runs): one CPU, 10,000 findings, four runs: render 34.6 s (the first run after the image rebuild), 19.9 s, 20.5 s
-  and 23.1 s; child peak RSS 309 MiB, parent 114 MiB. Running stack (`report_check.py`, test overlay, three runs):
-  PDF in 33.6 s, 39.4 s and 22.0 s; backend cgroup `memory.peak` (cumulative since the container started, page cache
-  included, up to two 10,000-finding analyses retained) 461 MiB, 481 MiB and 487 MiB of 512 MiB, no OOM kill. The
-  margin is small (25 MiB in the third run).
+    PT-06 (`report_check.py` stage 2) on the running stack, locally and in the CI `int` group (reference host
+    pending: H-33).
+- **Measured, not a validated bound** (ADR-035 item 11; current launch, 2026-12-09):
+  - Development workstation, local runs: one CPU, 10,000 findings, four runs: render 34.6 s (the first run; its
+    cause is not established), 19.9 s, 20.5 s and 23.1 s; child peak RSS 309 MiB, parent 114 MiB. Running stack
+    (`report_check.py`, test overlay, four runs): PDF in 33.6 s, 39.4 s, 22.0 s and 22.1 s; backend cgroup
+    `memory.peak` (cumulative since the container started, page cache included, up to two 10,000-finding analyses
+    retained) 461 MiB, 481 MiB, 487 MiB and 496 MiB of 512 MiB, no OOM kill. Runs 3 and 4 ran after a host reboot,
+    in the same restarted backend container, so run 4's peak covers both; all four used the same images, whose
+    backend code equals commit `ab06d52` except docstrings and comments in `backend/app/reporting/pdf.py`. The margin
+    is small (as small as 16 MiB, in the fourth run).
+  - CI, commit `ab06d52`, `int` group of heavy-tests runs 48315991609 and 48317876620 (GitHub-hosted runner, 4 CPUs,
+    15 GiB; the backend at its own 1 CPU and 512 MiB): PDF in 16.6 s in both runs, `memory.peak` 434 MiB and 435 MiB
+    of 512 MiB (78 and 77 MiB of margin), no OOM kill
+    ([Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9). Reference host: Phase 08.
 
 ## 6. Web application security
 
@@ -560,13 +568,16 @@ stdin, PDF on stdout.
   slot freed, which only the in-process `test_client_gone_before_the_first_byte_kills_the_pdf_child` and
   `test_one_pdf_export_at_a_time` assert), stages 4 and 5 (discard and expiry during a PDF export: no complete PDF
   delivered, no child left; a later export answers `404` after the discard, `404` or `410` after the expiry).
-- Measured locally on the current launch (2026-12-09, `report_check.py`, three runs; not CI evidence): a client gone
-  during the layout left no PDF child after 1.6 s, 2.3 s and 2.3 s; discard and expiry during a PDF export answered
-  `410`, delivered no complete PDF and left no child, and a later export answered `404` after the discard, `404` or
-  `410` after the expiry. In review (not validated bounds), a purge during the start killed the child 0.02–0.1 ms
-  after the purge began once the child was registered; a purge that landed during the spawn itself killed it as soon
-  as the spawn returned (3.3–6.3 ms at 2,000 findings, 15–37 ms at 10,000). In both cases nothing was written to the
-  child's stdin after the kill, and the child killed during the spawn got no input at all (§5.6).
+- Measured locally on the current launch (2026-12-09, `report_check.py`, four runs on the same images, runs 3 and 4
+  after a host reboot; not CI evidence): a client gone during the layout left no PDF child after 1.6 s, 2.3 s, 2.3 s
+  and 1.5 s; discard and expiry during a PDF export answered `410`, delivered no complete PDF and left no child, and
+  a later export answered `404` after the discard, `404` or `410` after the expiry. The same stages passed in the CI
+  `int` group on commit `ab06d52` (runs 48315991609 and 48317876620: no child 1.9 s and 1.3 s after the client left;
+  [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §8). In review (not validated bounds),
+  a purge during the start killed the child 0.02–0.1 ms after the purge began once the child was registered; a purge
+  that landed during the spawn itself killed it as soon as the spawn returned (3.3–6.3 ms at 2,000 findings,
+  15–37 ms at 10,000). In both cases nothing was written to the child's stdin after the kill, and the child killed
+  during the spawn got no input at all (§5.6).
 
 **Additional measures:**
 - PostgreSQL autovacuum stays enabled, so dead tuples are reclaimed sooner. This does not guarantee erasure.

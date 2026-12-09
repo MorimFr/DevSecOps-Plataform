@@ -120,11 +120,13 @@ H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: t
 | H-18 | **Confirmed for a small fixture on Docker Desktop/WSL2:** a Windows-path bind mount (read-only) is readable by the non-root scanner UID, and a write fails (`Read-only file system`). Performance on large trees is not measured (Phase 08). | `make test-sources` (local section) |
 | H-32 | **Confirmed.** The runner probe of every heavy job on `ubuntu-24.04` (image 20261129.29.1) measured kernel `7.0.0-1020-azure`, LSMs `lockdown,capability,landlock,yama,apparmor,bpf,ima,evm`, Landlock ABI 8 in an unprivileged container, cgroup v2, 15.6 GiB of memory, 3 GiB of swap and 85 GB of free disk. `sec`, `int`, `tools`, `sources` and `gate` run there (ADR-034). | heavy-tests runs 48164750395 and 48166437929 |
 
-### Phase 05 outcomes (2026-12-08/09, same workstation; local results, CI evidence pending for the Phase 05 report)
+### Phase 05 outcomes (2026-12-08/09; local results on the workstation, CI evidence on commit `ab06d52`)
 
 | ID | Outcome | Evidence |
 |---|---|---|
-| H-33 | **Measured locally on the current launch (`choom`/`prlimit`, `pdf_child`, `on_spawn`; 461/481/487 MiB cgroup peak, no OOM), CI and Phase 08 host pending.** Not a validated bound. 2026-12-09, development workstation (Docker Desktop on WSL2, Docker VM 4.73 GiB). Running stack, `deploy/tests/report_check.py`, test overlay, three runs, all checks passed: PDF in 33.6 s, 39.4 s and 22.0 s; the backend cgroup's `memory.peak` (cumulative since the container started, page cache included, up to two 10,000-finding analyses retained) 461 MiB, 481 MiB and 487 MiB of 512 MiB; no OOM kill. Outside the stack, one CPU (`docker --cpus 1`, dev image, `PdfJob` with the current launch), four runs: render 34.6 s (the first run after the image rebuild), 19.9 s, 20.5 s and 23.1 s; child peak RSS 309 MiB, parent 114 MiB. The margin is small: 25 MiB at the 487 MiB peak (ADR-035 item 11). **OOM preference at the limit: measured during a review only** (an ad-hoc harness in the backend image with the compose limits, not in the repository; local measurements, not validated bounds): API killed in 4 of 38 runs at about 0.8–1.5 MiB free before the spawn although the child was already at 1000, in none of 74 runs at 2 MiB free or more; with the earlier `preexec_fn` design, in 18 of 18 at about 1 MiB; with the backend at `oom_score_adj` -500 (not applied), the child was killed in 16 of 16 at about 1–1.7 MiB. No test in the repository exercises an OOM kill. | `deploy/tests/report_check.py` stage 2 (PT-06), ADR-035 item 11 |
+| H-33 | **Measured locally and in CI on the current launch (`choom`/`prlimit`, `pdf_child`, `on_spawn`; cgroup peak 461/481/487/496 MiB locally, 434/435 MiB in CI; no OOM kill); Phase 08 host pending.** Not a validated bound. CI, commit `ab06d52`, `int` group on a GitHub-hosted runner (4 CPUs, 15 GiB; heavy-tests runs 48315991609 and 48317876620): PDF in 16.6 s in both runs, `memory.peak` 434 MiB and 435 MiB of 512 MiB, no OOM kill ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9). Local, 2026-12-09, development workstation (Docker Desktop on WSL2, Docker VM 4.73 GiB). Running stack, `deploy/tests/report_check.py`, test overlay, four runs, all checks passed: PDF in 33.6 s, 39.4 s, 22.0 s and 22.1 s; the backend cgroup's `memory.peak` (cumulative since the container started, page cache included, up to two 10,000-finding analyses retained) 461 MiB, 481 MiB, 487 MiB and 496 MiB of 512 MiB; no OOM kill. Runs 3 and 4 ran after a host reboot, in the same restarted backend container, so run 4's peak covers both; all four used the same images, whose backend code equals commit `ab06d52` except docstrings and comments in `backend/app/reporting/pdf.py`. Outside the stack, one CPU (`docker --cpus 1`, dev image, `PdfJob` with the current launch, without `on_spawn`), four runs: render 34.6 s (the first run; its cause is not established), 19.9 s, 20.5 s and 23.1 s; child peak RSS 309 MiB, parent 114 MiB. The margin is small: 16 MiB at the 496 MiB peak, in the fourth run (ADR-035 item 11). **OOM preference at the limit: measured during a review only** (an ad-hoc harness in the backend image with the compose limits, not in the repository; local measurements, not validated bounds): API killed in 4 of 38 runs at about 0.8–1.5 MiB free before the spawn although the child was already at 1000, in none of 74 runs at 2 MiB free or more; with the earlier `preexec_fn` design, in 18 of 18 at about 1 MiB; with the backend at `oom_score_adj` -500 (not applied), the child was killed in 16 of 16 at about 1–1.7 MiB. No test in the repository exercises an OOM kill. | `deploy/tests/report_check.py` stage 2 (PT-06), ADR-035 item 11 |
+| H-32 | **Still holds** on the Phase 05 heavy runs (commit `ab06d52`, runs 48315991609 and 48317876620): Landlock ABI 8 in an unprivileged container, cgroup v2, 4 CPUs, 15 GiB of memory, 3 GiB of swap, Docker 28.0.4; kernel `7.0.0-1020-azure`, except the `sec` job of run 48317876620 on `7.0.0-1018-aws`. | heavy-tests runner probe |
+| H-07 | **Not stable on this workstation.** Confirmed in Phase 01 (Docker Desktop's VM at 1048576 with no host change), but on 2026-12-09 the same VM reported 1048576 before a Windows reboot and 262144 after it, and the preflight blocked a local rebuild. The cause is not established. Hypothesis, not tested: one VM runs every WSL2 distribution and these kernel settings apply to all of them (`fs.file-max` changed in the same interval), so the earlier 1048576 may have been set by another WSL distribution's sysctl settings, not by Docker Desktop; if so, the Phase 01 outcome depended on that distribution. The owner restores it; the restore methods (RUNBOOK §6.2, from Elastic's documentation for Docker Desktop's WSL 2 backend) were not tested here. The platform never changes it. | `make preflight` ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §10.13) |
 
 ---
 
@@ -348,8 +350,8 @@ files.
 **Acceptance criteria:** FR-RES-*, FR-EXP-*, FR-COV-02/03 met. Exports make no external requests.
 
 **Implementation status (2026-12-09, branch `feat/phase-05-reporting-engine`; gate pending, not approved).** Details in
-[ADR-035](DECISIONS.md) (proposed; "item" below refers to it). Implemented with tests; the results are local, and the CI
-evidence on one commit goes to `docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md`.
+[ADR-035](DECISIONS.md) (proposed; "item" below refers to it). Implemented with tests; the local results and the CI
+evidence on one commit are in the [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md).
 - *Tasks:*
   - result query API: `GET /api/analyses/{id}/summary`, `.../findings` (filters, deterministic sort, pages of at most
     500, `https:` references only), `.../tools/{tool}`; `409` before the analysis is terminal, `410` while it is
@@ -410,36 +412,42 @@ evidence on one commit goes to `docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md`.
   - not tested in the repository: an OOM kill at the memory limit (H-33: review measurements only), the CPU,
     address-space and open-file limits being reached (only checked as set), and the residual risks of the PDF child
     (RR-10…RR-12, ADR-035 consequences).
-- *Acceptance criteria (local results; measurements, not validated bounds):*
+- *Acceptance criteria (local results, and CI results on `ab06d52`; measurements, not validated bounds):*
   - FR-RES-* (API side; FR-RES-01/02 since Phase 03), FR-EXP-01…05 and FR-COV-02/03: implemented, tests above. The UI
     side of FR-RES-03/04 and FR-COV-03 is Phase 06.
   - No external requests: the HTML has no URL in any attribute, link or stylesheet (reference URLs appear only as
     text) and a CSP meta that allows only its stylesheet; the PDF fetcher refuses every URL and the render fails
     instead of skipping the resource (ST-XSS-03).
-  - 10k findings PDF ≤ 60 s (FR-EXP-03), current launch (`choom`/`prlimit`, `pdf_child`), 2026-12-09: 33.6 s, 39.4 s
-    and 22.0 s on the running stack (three runs); outside it, one CPU, 34.6 s on the first run after the image rebuild,
-    then 19.9 s, 20.5 s and 23.1 s; backend cgroup `memory.peak` 461 MiB, 481 MiB and 487 MiB of 512 MiB (the margin
-    is small: 25 MiB), no OOM kill (H-33).
+  - 10k findings PDF ≤ 60 s (FR-EXP-03), current launch (`choom`/`prlimit`, `pdf_child`), 2026-12-09: 33.6 s, 39.4 s,
+    22.0 s and 22.1 s on the running stack (four runs on the same images, with backend code equal to `ab06d52` except
+    docstrings and comments in `pdf.py`; runs 3 and 4 after a host reboot, in the same restarted backend container,
+    so run 4's peak covers both); outside it, one CPU, 34.6 s on the first run (its cause is not established), then
+    19.9 s, 20.5 s and 23.1 s; backend cgroup `memory.peak` 461 MiB, 481 MiB, 487 MiB and 496 MiB of 512 MiB (the
+    margin is small: as small as 16 MiB, in the fourth run), no OOM kill (H-33). In CI (commit `ab06d52`, `int` group
+    of heavy-tests runs 48315991609 and 48317876620, GitHub-hosted runner with 4 CPUs and 15 GiB): 16.6 s in both
+    runs, `memory.peak` 434 MiB and 435 MiB of 512 MiB (78 and 77 MiB of margin), no OOM kill.
   - No stored export files: no new file under the backend or nginx `/tmp` after the stage-2 PDF export; root
     filesystems read-only. In-process, `test_report_api.py` records every path the API process opens for writing
     during a JSON, an HTML and a PDF export (none), and the PDF child cannot write data into a file (`RLIMIT_FSIZE`
     0).
-  - Exports and the purge (same three runs): a client gone during the PDF layout left no PDF child after 1.6 s, 2.3 s
-    and 2.3 s; a discard and an expiry during a PDF export answered `410` and left no child. A discard during the
-    start of a 10,000-finding PDF killed the child 0.02–0.1 ms after the purge began once the child was registered,
-    with the `410` after 13–41 ms; a purge that lands during the spawn itself kills the child as soon as the spawn
-    returns (3.3–6.3 ms at 2,000 findings, 15–37 ms at 10,000), before any input is sent (local measurements during
-    a review, item 7).
+  - Exports and the purge (same four runs): a client gone during the PDF layout left no PDF child after 1.6 s, 2.3 s,
+    2.3 s and 1.5 s (in CI, 1.9 s and 1.3 s); a discard and an expiry during a PDF export answered `410` and left no
+    child. A discard during the start of a 10,000-finding PDF killed the child 0.02–0.1 ms after the purge began once
+    the child was registered, with the `410` after 13–41 ms; a purge that lands during the spawn itself kills the
+    child as soon as the spawn returns (3.3–6.3 ms at 2,000 findings, 15–37 ms at 10,000), before any input is sent
+    (local measurements during a review, item 7).
   - Limits of these results: the PDF child's OOM preference at the memory limit is not absolute (RR-11, H-33, ADR-035
     item 11); a child that runs injected code has the access listed in RR-10 (ADR-035 consequences; derived
     consequences: H-35); and a child that asyncio fails to register after the spawn is left, with no input, until the
     backend restarts. Each one holds about 58 MiB (measured in review) and a pid of the backend's limits, and
     repeated occurrences accumulate, since its export frees the PDF slot (RR-12).
 - *Open before the gate:*
-  1. CI evidence: the fast CI and every heavy group (the affected `int` group first, then all of them) green on one
-     commit; results in the Phase 05 report.
-  2. Owner confirmation of ADR-035 item 6 (PDF cap: 10,000 findings, rule appendix 300 entries × 600 characters) and
-     item 11 (memory margin of a 10,000-finding PDF, H-33), and the owner's decision on ADR-035.
+  1. CI evidence: done. The fast CI and every heavy group (`int` first, then all of them) are green on commit
+     `ab06d52` (Phase 05 report §6.1).
+  2. Owner confirmation of ADR-035 item 1 (`schema_version`, which revises Approved ADR-011's `schemaVersion`),
+     item 6 (PDF cap: 10,000 findings, rule appendix 300 entries × 600 characters), item 10 (the dependencies that
+     ADR-011 and ADR-020 do not name, and item 5's use of util-linux `choom` and `prlimit`) and item 11 (memory
+     margin of a 10,000-finding PDF, H-33), and the owner's decision on ADR-035.
   3. Owner decisions on the PDF child's residual risks, presented one by one in THREAT-MODEL §6 (owner decision
      pending for each): RR-10 (compromised PDF renderer in the backend container; T-44 (b), T-43 (1), H-35), RR-11
      (the API can still be the OOM victim at the backend's memory limit; T-44 (a), H-33) and RR-12 (unregistered PDF
@@ -448,6 +456,21 @@ evidence on one commit goes to `docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md`.
      sweep by the API after each PDF job; `oom_score_adj: -500` for the backend container (H-33); the PDF child under
      the ADR-029 Landlock launcher (H-34, not measured). None of these options is applied; each changes a security
      control or the container configuration and needs the owner's approval.
+  4. Owner confirmation that T-45 (bidirectional-text spoofing in exports, open and not mitigated) is deferred to the
+     Phase 06/07 review.
+  5. Owner decision on the VERSIONS.md gaps: the Debian packages' transitive dependencies are not pinned (as for the
+     scanner's git), and Pyphen's bundled hyphenation dictionaries may carry narrower licences than Pyphen's code
+     (the platform's reading is not a legal review).
+  6. Owner acknowledgement of the process deviations recorded in the Phase 05 report §10.13: regression tests in
+     later commits than their fixes, documents and dependencies committed before the decisions that cover them,
+     commit messages with superseded statements that cannot be corrected without a force-push, and `make check` run
+     on the working tree before each commit batch, not on each commit, so no branch commit before `ab06d52` is
+     recorded as passing it alone (CLAUDE.md workflow rule 2).
+  7. Not an owner decision: the fast CI and the heavy `all` group run again on the PR head (the commit that adds the
+     Phase 05 report and the doc-sync), their results recorded in PR #2, then PR #2 from draft to ready (CLAUDE.md
+     workflow rule 11). No merge.
+
+  The [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §14 lists the same items.
 
 ---
 

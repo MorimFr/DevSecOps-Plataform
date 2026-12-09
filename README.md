@@ -55,6 +55,7 @@ out: outbound traffic goes only through short, purpose-bound windows of the back
 | [docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-02-IMPLEMENTATION-REPORT.md) | Phase 02 implementation report: corrections 1.1–1.5, scan engine, gateway, evidence |
 | [docs/reviews/PHASE-03-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-03-IMPLEMENTATION-REPORT.md) | Phase 03 implementation report: five tools, normalization, coverage, evidence, GO/NO-GO |
 | [docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md) | Phase 04 implementation report: sessions, GitHub, Azure DevOps (Entra), Git URL, local directories, ZIP, evidence, GO/NO-GO |
+| [docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md) | Phase 05 implementation report: result API, JSON/HTML/PDF exports, PDF child, evidence, GO/NO-GO |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | Installation and operation (draft) |
 | [VERSIONS.md](VERSIONS.md) | Pinned versions and digests |
 | [CLAUDE.md](CLAUDE.md) | Working rules for AI-assisted development |

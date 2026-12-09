@@ -1,13 +1,14 @@
 # Roadmap
 
-> Status (2026-12-08): **Phases 00–04 approved by the owner** (Phase 04 PR #1 merged; ADR-030 option C and
-> ADR-031…033 approved, RR-9 accepted; GitHub/Azure DevOps still need real registrations for ST-PRV-03 and
-> H-11…H-14). Project CI on GitHub Actions approved by the owner (ADR-034, revises Q-07). **Phase 05 — Reporting
-> Engine in progress** under the owner's Phase 05 & 06 brief: implemented on its branch and under review (result
-> queries, report contract v1, JSON/HTML/PDF exports through the API; ADR-035 proposed); the CI evidence on one commit
-> is still pending. Phase 06 does not start before the Phase 05 gate is approved and its PR merged. Each phase ends
-> with a gate that requires explicit human approval; the owner's brief allowed Phase 04 to start once the Phase 03
-> technical gate passed. Detailed per-phase content: [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
+> Status (2026-12-09): **Phases 00–04 approved by the owner** (Phase 04 PR #1 merged; ADR-030 option C and ADR-031…033
+> approved, RR-9 accepted; GitHub/Azure DevOps still need real registrations for ST-PRV-03 and H-11…H-14). Project CI on
+> GitHub Actions approved by the owner (ADR-034, revises Q-07). **Phase 05 — Reporting Engine in progress** under the
+> owner's Phase 05 & 06 brief: implemented on its branch and under review (result queries, report contract v1,
+> JSON/HTML/PDF exports through the API; ADR-035 proposed); the fast CI and every heavy group are green on one commit
+> (`ab06d52`), and the owner's gate review is pending. Phase 06 does not start before the Phase 05 gate is approved and
+> its PR merged. Each phase ends with a gate that requires explicit human approval; the owner's brief allowed Phase 04
+> to start once the Phase 03 technical gate passed. Detailed per-phase content:
+> [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
 
 ## 1. Phases
 

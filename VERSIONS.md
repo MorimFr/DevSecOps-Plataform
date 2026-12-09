@@ -141,15 +141,20 @@ python 5.33.0.48743, text 2.56.0.14025, vbnet 10.37.0.15768, xml 2.20.0.18555.
 ## Backend system packages (Phase 05, `backend/Dockerfile`, `base` stage)
 
 From the Debian 13 (trixie) archive, `apt-get install <package>=<version>`, pinned by `ARG`s. The build fails, rather
-than drifting, once the archive stops serving a version.
+than drifting, once the archive stops serving a version. Their own dependencies are not pinned (as for the scanner's
+git): apt resolves them from the archive at build time. Licences as the Debian copyright file in the image states them
+for the package's main files (`/usr/share/doc/<package>/copyright`, read 2026-12-09): the `Files: *` stanza of the
+machine-readable (DEP-5) files; libfontconfig1's file is free-form text with no `Files:` stanza, and its licence is
+read from the permission notice in it. Single files can carry other licences listed there. The platform uses them
+unmodified, as shared libraries, a font and programs it runs. This is the project's reading, not a legal review.
 
-| Package | Version | Notes |
-|---|---|---|
-| libpango-1.0-0, libpangoft2-1.0-0 | 1.56.3-1 | WeasyPrint text layout (`ARG PANGO_VERSION`) |
-| libharfbuzz-subset0 | 10.2.0-1+deb13u1 | WeasyPrint font subsetting (`ARG HARFBUZZ_VERSION`) |
-| fonts-dejavu-core | 2.37-8 | The only font in the image (`ARG DEJAVU_VERSION`). No font is ever fetched. |
-| libfontconfig1, libfreetype6, libharfbuzz0b | 2.15.0-2.3, 2.13.3+dfsg-1+deb13u2, 10.2.0-1+deb13u1 | Installed as dependencies of the above (versions observed in the image) |
-| util-linux | 2.41.5-0+deb13u1 | Not installed by the Dockerfile: an Essential package of the Debian base, fixed by the base image digest (version observed in the image). Its `/usr/bin/choom` and `/usr/bin/prlimit` start the PDF child with its OOM score and rlimits applied from `exec` (SECURITY §5.6); the scanner uses the same `prlimit` for its tools. |
+| Package | Version | Licence | Notes |
+|---|---|---|---|
+| libpango-1.0-0, libpangoft2-1.0-0 | 1.56.3-1 | LGPL-2+ and LGPL-2.1+ | WeasyPrint text layout (`ARG PANGO_VERSION`) |
+| libharfbuzz-subset0 | 10.2.0-1+deb13u1 | MIT | WeasyPrint font subsetting (`ARG HARFBUZZ_VERSION`) |
+| fonts-dejavu-core | 2.37-8 | bitstream-vera | The only font in the image (`ARG DEJAVU_VERSION`). No font is ever fetched. |
+| libfontconfig1, libfreetype6, libharfbuzz0b | 2.15.0-2.3, 2.13.3+dfsg-1+deb13u2, 10.2.0-1+deb13u1 | MIT-style (Keith Packard's permission notice); FTL; MIT | Installed as dependencies of the above (versions observed in the image) |
+| util-linux | 2.41.5-0+deb13u1 | GPL-2+ | Not installed by the Dockerfile: an Essential package of the Debian base, fixed by the base image digest (version observed in the image). Its `/usr/bin/choom` and `/usr/bin/prlimit` start the PDF child with its OOM score and rlimits applied from `exec` (SECURITY §5.6); the scanner uses the same `prlimit` for its tools. |
 
 ## Project CI (ADR-034, `.github/workflows/`)
 

@@ -18,7 +18,7 @@
 >
 > The UI is not implemented yet (Phase 06). Reports: [Phase 01](reviews/PHASE-01-IMPLEMENTATION-REPORT.md),
 > [Phase 02](reviews/PHASE-02-IMPLEMENTATION-REPORT.md), [Phase 03](reviews/PHASE-03-IMPLEMENTATION-REPORT.md),
-> [Phase 04](reviews/PHASE-04-IMPLEMENTATION-REPORT.md).
+> [Phase 04](reviews/PHASE-04-IMPLEMENTATION-REPORT.md), [Phase 05](reviews/PHASE-05-IMPLEMENTATION-REPORT.md).
 > Every control is **designed, not validated**. Statements are marked **[Confirmed]** when backed by official
 > documentation (see §14) or **[Hypothesis H-xx]** when they must be proven during implementation (register in
 > [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md) §"Hypotheses register").

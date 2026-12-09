@@ -9,7 +9,7 @@
 > Phase 04 gate (2026-12-08, owner's Phase 05 & 06 brief): ADR-030 approved as option C; ADR-031, ADR-032 and
 > ADR-033 approved as proposed.
 > Phase 05 (2026-12-08): ADR-035 proposed (reporting engine); revised 2026-12-09 (PDF child residual risks
-> RR-10…RR-12, hypotheses H-34 and H-35).
+> RR-10…RR-12, hypotheses H-34 and H-35; item 1 states that it revises ADR-011's JSON field name).
 
 | ID | Title | Status |
 |---|---|---|
@@ -47,7 +47,7 @@
 | ADR-032 | **Phase 03 normalization and tool-execution details** | Approved (owner, 2026-12-08; refines ARCHITECTURE §6–8) |
 | ADR-033 | **Phase 04 source-provider and session details** | Approved (owner, 2026-12-08; refines ARCHITECTURE §4.4, §10 and SECURITY §4–5) |
 | ADR-034 | **Project CI on GitHub Actions (revises Q-07 / NFR-MNT-07)** | **Approved** (owner, 2026-12-08) |
-| ADR-035 | **Phase 05 reporting-engine details** | Proposed (Phase 05, 2026-12-08; refines ARCHITECTURE §4.1, §5.5 and §12) |
+| ADR-035 | **Phase 05 reporting-engine details** | Proposed (Phase 05, 2026-12-08; refines ARCHITECTURE §4.1, §5.5 and §12; item 1 revises ADR-011's JSON field name) |
 
 ---
 
@@ -829,14 +829,16 @@ Actions is **never the platform's analysis engine**. It validates this repositor
   source code, no finding text). The secrets in them, if any, are the run's own synthetic values, which die with the VM.
 - NFR-MNT-07 and Q-07 are revised. Phase 08 keeps the platform matrix and the evaluation of release automation.
 
-## ADR-035 — Phase 05 reporting-engine details *(Proposed — Phase 05, 2026-12-08)*
+## ADR-035 — Phase 05 reporting-engine details *(Proposed — Phase 05, 2026-12-08; revises ADR-011's field name)*
 
 Choices made while implementing the result queries and the exports (FR-RES-03/04/07, FR-EXP-01…05, FR-COV-03) that
-refine what the approved documents say. No container, network, privilege, database or stored file is added. Item 10
-adds the libraries that ADR-020 and ARCHITECTURE §14 already name (Jinja2, WeasyPrint) and what they require. Items 6
-and 11 are the owner's to confirm: they bound what a PDF contains and how close a 10,000-finding PDF comes to the
-backend's memory limit. The consequences list the PDF child's residual risks (THREAT-MODEL §6, RR-10…RR-12) and the
-hardening options the owner decides on; none of those options is applied.
+refine what the approved documents say; item 1 also revises the JSON field name of Approved ADR-011. No container,
+network, privilege, database or stored file is added. Item 10 adds the libraries that ADR-020 and ARCHITECTURE §14
+already name (Jinja2, WeasyPrint) and what they require. Items 1, 6, 10 and 11 are the owner's to confirm: item 1
+revises an Approved ADR, item 10 adds dependencies that ADR-011 and ADR-020 do not name (and item 5 relies on util-linux
+`choom` and `prlimit` from the base image), and items 6 and 11 bound what a PDF contains and how close a 10,000-finding
+PDF comes to the backend's memory limit. The consequences list the PDF child's residual risks (THREAT-MODEL §6,
+RR-10…RR-12) and the hardening options the owner decides on; none of those options is applied.
 
 1. **Report contract v1.** `dsp_common.report.Report` with `schema_version: "1"`, published as
    `shared/schemas/report-v1.schema.json` (JSON Schema draft 2020-12, `$id` `urn:dsp:schema:report:v1`), served at
@@ -845,6 +847,11 @@ hardening options the owner decides on; none of those options is applied.
    carries, defaults included, is required. A drift test fails when model and file differ. A breaking change needs
    `schema_version: "2"` and a new file; v1 is never edited in place once released. The field order puts the
    classification, notice, limitations, tool statuses and coverage before the findings (FR-COV-03).
+   This item revises the field name of Approved ADR-011 ("JSON with `schemaVersion`"): the field is `schema_version`,
+   and the version is also sent in the `X-DSP-Report-Schema` header. Reason: every property of the platform's
+   contracts and of the existing results API is snake_case (`dsp_common`, `shared/schemas`), and a single camelCase
+   property would be the only exception in the exported document. The rest of ADR-011 is unchanged. Subject to the
+   owner's approval of this ADR ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §10.5).
 2. **Query API.** `GET /api/analyses/{id}/summary` (everything except the findings), `.../findings` (filters on
    severity, kind, category, tool, suppression, multi-tool, CWE, path prefix and text; sort by severity, path, tool,
    kind or title; pages of at most 500), `.../tools/{tool}`. Sorting is deterministic (id first, then the key), so
@@ -928,15 +935,21 @@ hardening options the owner decides on; none of those options is applied.
     `tinycss2`, `cssselect2`, `webencodings`, `pyphen`, `pillow`, `fonttools`, `brotli`, `zopfli`, hash-locked; Debian
     trixie `libpango-1.0-0`, `libpangoft2-1.0-0`, `libharfbuzz-subset0` and `fonts-dejavu-core` at exact versions
     (VERSIONS.md). Pyphen is tri-licensed GPL-2.0+/LGPL-2.1+/MPL-1.1 and is used unmodified.
-11. **Measured cost (not a validated bound).** Measured on the current launch (item 5, with the `on_spawn`
-    registration of item 7), 2026-12-09, on the development workstation (Docker Desktop on WSL2, Docker VM 4.73 GiB);
-    local measurements, not validated bounds. One CPU (`docker --cpus 1`, dev image), 10,000 findings, four runs:
-    render 34.6 s (the first run after the image rebuild), 19.9 s, 20.5 s and 23.1 s; child peak RSS 309 MiB, parent
-    114 MiB (a two-element-per-finding layout needed 857 MiB and 50.5 s). Running stack
-    (`deploy/tests/report_check.py`, test overlay, three runs, every check passed): PDF in 33.6 s, 39.4 s and 22.0 s;
-    the backend cgroup's `memory.peak` (cumulative since the container started, page cache included, with up to two
-    10,000-finding analyses retained) 461 MiB, 481 MiB and 487 MiB of 512 MiB, no OOM kill. The margin is small
-    (25 MiB in the third run). The backend's limit is unchanged; if it is reached, item 5 makes the OOM killer
+11. **Measured cost (not a validated bound).** Measured on the current launch (item 5; the running-stack and CI runs
+    also with the `on_spawn` registration of item 7), 2026-12-09, on the development workstation (Docker Desktop on
+    WSL2, Docker VM 4.73 GiB); local measurements, not validated bounds. One CPU (`docker --cpus 1`, dev image, no
+    `on_spawn`), 10,000 findings, four runs: render 34.6 s (the first run; its cause is not established), 19.9 s, 20.5 s
+    and 23.1 s; child peak RSS 309 MiB, parent 114 MiB (a two-element-per-finding layout needed 857 MiB and 50.5 s).
+    Running stack (`deploy/tests/report_check.py`, test overlay, four runs, every check passed): PDF in 33.6 s, 39.4 s,
+    22.0 s and 22.1 s; the backend cgroup's `memory.peak` (cumulative since the container started, page cache included,
+    with up to two 10,000-finding analyses retained) 461 MiB, 481 MiB, 487 MiB and 496 MiB of 512 MiB, no OOM kill. Runs
+    3 and 4 ran after a host reboot, in the same restarted backend container, so run 4's peak covers both; all four used
+    the same images, whose backend code equals commit `ab06d52` except docstrings and comments in
+    `backend/app/reporting/pdf.py`. The margin is small (as small as 16 MiB, in the fourth run). In CI (commit
+    `ab06d52`, `int` group of heavy-tests runs 48315991609 and 48317876620, GitHub-hosted runner with 4 CPUs and 15 GiB,
+    the backend at its own 1 CPU and 512 MiB): PDF in 16.6 s in both runs, `memory.peak` 434 MiB and 435 MiB of 512 MiB
+    (78 and 77 MiB of margin), no OOM kill ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9). The
+    reference host is Phase 08 (H-33). The backend's limit is unchanged; if it is reached, item 5 makes the OOM killer
     prefer the child, so normally the PDF export fails and the API survives. That preference is not absolute (RR-11).
     Local measurements during a review (an ad-hoc harness, not in the repository), not validated bounds:
     - with about 0.8–1.5 MiB free before the spawn, the API was killed in 4 of 38 runs although the child was already
