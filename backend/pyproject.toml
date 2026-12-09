@@ -9,6 +9,10 @@ dependencies = [
     # Entra ID authorization code + PKCE for Azure DevOps (ADR-010). Its HTTP goes through the
     # allowlisted client (app.providers.http); the token cache is in memory, one per session.
     "msal>=1.31",
+    # Reports (Phase 05, ARCHITECTURE section 14): HTML with autoescape, PDF with a deny-all URL
+    # fetcher in a child process (app.reporting).
+    "jinja2>=3.1.6",
+    "weasyprint>=70.0",
 ]
 
 [dependency-groups]
@@ -42,6 +46,11 @@ files = ["app", "dsp_common"]
 [[tool.mypy.overrides]]
 # MSAL ships no type information; it is used through a narrow, tested surface.
 module = ["msal", "msal.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# WeasyPrint ships no type information; it is used only in app.reporting.pdf_worker.
+module = ["weasyprint", "weasyprint.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
