@@ -18,6 +18,13 @@ entry point exactly as a browser would:
 4. a discard during a PDF export: the transfer is not delivered complete, no child survives,
    later exports answer 404;
 5. the retention expiring during a PDF export: the same, but a later export answers 404 or 410.
+   The render starts ahead of the expiry by a lead derived from the stage-2 render time, and the
+   backend log shows whether the purge found the export in progress. An attempt where the
+   retention pass (every 5 s) landed outside the layout is repeated, up to three attempts, only
+   when the timing explains it: the render ended first and the analysis was gone within one pass
+   + 2 s of the expiry, or the pass came before the PDF child was seen, found the export in
+   progress and the export was not delivered complete. A repeated attempt never counts as a
+   pass, and the last attempt is checked as it is.
 
 Exit status 1 if any check fails.
 """
@@ -34,13 +41,18 @@ import threading
 import time
 from typing import Any
 
-from engine_check import FAILURES, Api, check, container, docker
+from engine_check import FAILURES, Api, check, container, docker, logs
 
 MARKER = "DSP-FAKE-FINDING"
 PDF_TARGET_SECONDS = 60.0
 BACKEND_LIMIT = 512 * 1024 * 1024
 SCHEMA_ID = "urn:dsp:schema:report:v1"
 EXPIRY_MIN_FINDINGS = 5000
+RETENTION_PASS_SECONDS = 5.0  # AnalysisManager.maintenance_loop: sleep 5 s, then one pass
+EXPIRY_LEAD_MIN = 1.5  # the print HTML and the spawn come before the child lays out
+EXPIRY_LEAD_MAX = 6.0
+EXPIRY_ATTEMPTS = 3
+EXPIRY_PASS_SLACK = 2.0  # a pass's own work (SonarQube cleanup) and the harness's polling
 
 # Count the PDF children in the backend (the probe's own command line must not match itself).
 PDF_CHILDREN = (
@@ -253,11 +265,12 @@ def queries_json_html(api: Api, count: int) -> None:
 
 
 # ------------------------------------------------------------------ 2. PDF time and memory
-def pdf_time_memory(api: Api, count: int) -> None:
+def pdf_time_memory(api: Api, count: int) -> float | None:
+    """Stage 2; returns the render time of a complete PDF export (stage 5 times its start on it)."""
     print(f"\n== 2. PDF export of {count} findings: time, memory, no file ==")
     aid = create(api, "pdf", count)
     if aid is None:
-        return
+        return None
     status, view = api.request("GET", f"/api/analyses/{aid}")
     expires = view.get("retention_expires_at") if isinstance(view, dict) else None
     before = {"backend": files_under("backend", "/tmp"), "frontend": files_under("frontend", "/tmp")}
@@ -287,6 +300,7 @@ def pdf_time_memory(api: Api, count: int) -> None:
     check("the export did not extend the retention", status == 200 and isinstance(view, dict)
           and view.get("retention_expires_at") == expires, status)  # fmt: skip
     api.request("POST", f"/api/analyses/{aid}/discard", {})
+    return elapsed if complete_pdf(body) else None
 
 
 # ------------------------------------------------------------------ 3-5. lifecycle races
@@ -356,26 +370,108 @@ def discard_during_pdf(api: Api, count: int) -> None:
     check("discard: a later export -> 404", status == 404, status)
 
 
-def expiry_during_pdf(api: Api, count: int) -> None:
+def expiry_lead(render: float | None) -> float:
+    """Seconds before the expiry at which the stage-5 render starts.
+
+    The purge lands at the first retention pass after the expiry, so between ``lead`` and
+    ``lead + RETENTION_PASS_SECONDS`` after the start. It must land after the child started (the
+    print HTML comes first) and before the render ends: the lead sits halfway between, using the
+    stage-2 render time of the same stack, within [EXPIRY_LEAD_MIN, EXPIRY_LEAD_MAX]."""
+    if render is None:
+        return EXPIRY_LEAD_MAX
+    return min(max((render - RETENTION_PASS_SECONDS) / 2, EXPIRY_LEAD_MIN), EXPIRY_LEAD_MAX)
+
+
+def start_before_expiry(api: Api, aid: str, lead: float) -> float:
+    """Return when about ``lead`` seconds of retention are left, with the expected expiry on the
+    harness's monotonic clock. The API reports whole seconds, truncated: wait until the reading
+    drops to ``int(lead)`` (just under ``int(lead) + 1`` s left), then sleep the fraction."""
+    whole = int(lead)
+    while (left := retention_left(api, aid)) > whole:
+        time.sleep(0.1 if left <= whole + 1 else min(left - whole - 1, 2))
+    time.sleep(whole + 1 - lead)
+    return time.monotonic() + lead
+
+
+def wait_purged(api: Api, aid: str, timeout: float) -> float | None:
+    """When (monotonic) the API first answered 404 or 410 for ``aid``; None if not within
+    ``timeout``."""
+    deadline = time.monotonic() + timeout
+    while api.request("GET", f"/api/analyses/{aid}")[0] not in (404, 410):
+        if time.monotonic() > deadline:
+            return None
+        time.sleep(0.2)
+    return time.monotonic()
+
+
+def purge_found_export(aid: str, timeout: float = 15) -> bool | None:
+    """Whether the expiry purge of ``aid`` found an export in progress, from the backend log:
+    ``AnalysisManager.purge`` logs "analysis <id>: N export(s) in progress cancelled by the
+    purge" before its first await, and ends with a ``_settle_discard`` line naming the reason
+    ("analysis <id> purged (expired)" or "analysis <id> (expired): cleanup ..."). Both go
+    through the same stream, so once the second is in the log the first would be too. The whole
+    log is read (the id is a random 128-bit value), not a ``--since`` window cut on this host's
+    clock. None if the log never shows the end of the purge."""
+    deadline = time.monotonic() + timeout
+    while True:
+        lines = [line for line in logs("backend").splitlines() if f"analysis {aid}" in line]
+        if any("(expired)" in line for line in lines):
+            return any("cancelled by the purge" in line for line in lines)
+        if time.monotonic() > deadline:
+            return None
+        time.sleep(0.5)
+
+
+def expiry_during_pdf(api: Api, count: int, render: float | None) -> None:
     print("\n== 5. Retention expiring during a PDF export ==")
     if count < EXPIRY_MIN_FINDINGS:
         # The retention pass runs every 5 s: a short render ends before the purge lands.
         print(f"       skipped: needs >= {EXPIRY_MIN_FINDINGS} findings to outlast the retention pass")
         return
-    aid = create(api, "expiry", count)
-    if aid is None:
+    lead = expiry_lead(render)
+    for attempt in range(1, EXPIRY_ATTEMPTS + 1):
+        if attempt > 1:
+            # Each attempt starts about one fixed delay after the previous purge pass, so its
+            # expiry would meet the pass at the same phase: shift it by a third of a period.
+            time.sleep((attempt - 1) * RETENTION_PASS_SECONDS / 3)
+        aid = create(api, "expiry", count)
+        if aid is None:
+            return
+        # Start the render ``lead`` s before the expiry, so the purge lands while the child is
+        # still laying out the document.
+        expiry = start_before_expiry(api, aid, lead)
+        download = PdfDownload(api, aid)
+        running = wait_children(True, 30)
+        complete = download.delivered_complete()
+        gone = wait_purged(api, aid, lead + RETENTION_PASS_SECONDS + 30)
+        found = purge_found_export(aid) if gone is not None else None
+        late = None if gone is None else gone - expiry
+        # The retention pass runs at its own pace: an attempt where it landed outside the layout
+        # did not reach the case under test. It is repeated, never counted as a pass, and only
+        # when the timing explains it: a complete export with a purge later than one pass + 2 s
+        # after the expiry (an export that kept the analysis) goes to the checks below and fails.
+        within_pass = late is not None and late <= RETENTION_PASS_SECONDS + EXPIRY_PASS_SLACK
+        if found is False and complete and within_pass and attempt < EXPIRY_ATTEMPTS:
+            print(f"       attempt {attempt}: the render ended before the retention pass (lead "
+                  f"{lead:.1f} s, gone {late:.1f} s after the expiry); repeated")  # fmt: skip
+            lead = max(lead - 1.5, EXPIRY_LEAD_MIN)
+            continue
+        if found and not running and not complete and attempt < EXPIRY_ATTEMPTS:
+            print(f"       attempt {attempt}: the retention pass landed before the PDF child "
+                  f"started (lead {lead:.1f} s); repeated with a longer lead")  # fmt: skip
+            lead = min(lead + 1.5, EXPIRY_LEAD_MAX)
+            continue
+        gone_by = "-" if late is None else f"{late:.1f}"
+        print(f"       attempt {attempt}: render started {lead:.1f} s before the expiry; the API "
+              f"answered 404/410 by {gone_by} s after it")  # fmt: skip
+        check("PDF child running before the expiry", running)
+        check("expiry: the retention pass found the export in progress", found is True, found)
+        check("expiry: the interrupted export is not delivered as a complete PDF",
+              not complete, download.summary())  # fmt: skip
+        check("expiry: no PDF child survives", wait_children(False, 10))
+        status, _, _ = raw_get(api, export_path(aid, "json"), 30)
+        check("expiry: a later export -> 404 or 410", status in (404, 410), status)
         return
-    # Start the render a few seconds before the expiry (the retention pass runs every 5 s), so
-    # the purge lands while the child is still laying out the document.
-    while (left := retention_left(api, aid)) > 6:
-        time.sleep(min(left - 6, 2))
-    download = PdfDownload(api, aid)
-    check("PDF child running before the expiry", wait_children(True, 30))
-    check("expiry: the interrupted export is not delivered as a complete PDF",
-          not download.delivered_complete(), download.summary())  # fmt: skip
-    check("expiry: no PDF child survives", wait_children(False, 10))
-    status, _, _ = raw_get(api, export_path(aid, "json"), 30)
-    check("expiry: a later export -> 404 or 410", status in (404, 410), status)
 
 
 def main() -> int:
@@ -387,10 +483,10 @@ def main() -> int:
     if not check("platform ready (test overlay)", api.wait_ready(180)):
         return 1
     queries_json_html(api, args.findings)
-    pdf_time_memory(api, args.findings)
+    render = pdf_time_memory(api, args.findings)
     client_gone(api, args.findings)
     discard_during_pdf(api, args.findings)
-    expiry_during_pdf(api, args.findings)
+    expiry_during_pdf(api, args.findings, render)
     if FAILURES:
         print(f"\n{len(FAILURES)} check(s) failed: {FAILURES}")
         return 1
