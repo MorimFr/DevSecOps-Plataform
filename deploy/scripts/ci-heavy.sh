@@ -64,6 +64,7 @@ run() {
         int)
             step "up (test overlay)" up_test_stack
             step "test-int" "$PY" deploy/tests/engine_check.py --port "$DSP_PUBLIC_PORT"
+            step "test-report" "$PY" deploy/tests/report_check.py --port "$DSP_PUBLIC_PORT"
             ;;
         tools)
             step "up (test overlay)" up_test_stack

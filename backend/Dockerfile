@@ -4,10 +4,22 @@
 ARG PYTHON_IMAGE=python:3.13.18-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 FROM ${PYTHON_IMAGE} AS base
+# WeasyPrint's system libraries and one local font family (Phase 05, PDF export). Exact Debian
+# trixie versions (VERSIONS.md); no font or resource is ever fetched at run time.
+ARG PANGO_VERSION=1.56.3-1
+ARG HARFBUZZ_VERSION=10.2.0-1+deb13u1
+ARG DEJAVU_VERSION=2.37-8
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      "libpango-1.0-0=${PANGO_VERSION}" \
+      "libpangoft2-1.0-0=${PANGO_VERSION}" \
+      "libharfbuzz-subset0=${HARFBUZZ_VERSION}" \
+      "fonts-dejavu-core=${DEJAVU_VERSION}" \
+ && rm -rf /var/lib/apt/lists/*
 
 FROM base AS deps
 COPY backend/requirements.lock /tmp/requirements.lock
@@ -28,13 +40,14 @@ WORKDIR /src
 FROM dev AS test
 COPY backend/pyproject.toml ./
 COPY shared/dsp_common ./dsp_common
+COPY shared/schemas/report-v1.schema.json ./schemas/report-v1.schema.json
 COPY backend/app ./app
 COPY backend/tests ./tests
 RUN ruff check app dsp_common tests \
  && ruff format --check app dsp_common tests \
  && mypy \
  && coverage run -m pytest \
- && coverage report --include='app/egress/*,app/analyses/*,app/findings/*,app/sessions/*,app/providers/*' --fail-under=90 \
+ && coverage report --include='app/egress/*,app/analyses/*,app/findings/*,app/sessions/*,app/providers/*,app/reporting/*' --fail-under=90 \
  && coverage report --fail-under=80
 
 FROM base AS runtime

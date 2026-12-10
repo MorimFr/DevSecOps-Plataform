@@ -20,7 +20,7 @@ import asyncio
 import contextlib
 import logging
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Final, Protocol
 
@@ -167,6 +167,37 @@ class Discarded:
     failure_logged: bool = False
 
 
+@dataclass(eq=False, slots=True)
+class ExportLease:
+    """An export in progress (Phase 05). The purge cancels every lease of its analysis before it
+    drops the results; ``on_cancel`` callbacks stop the work at once (a PDF child is killed)."""
+
+    analysis_id: str
+    cancelled: bool = False
+    on_cancel: list[Callable[[], None]] = field(default_factory=list)
+
+    def add_cancel(self, callback: Callable[[], None]) -> None:
+        """Register a stop callback. It runs at once if the lease is already cancelled: a purge
+        can land while the work is still starting (a PDF child spawned, its HTML still being
+        written), before the export could register anything."""
+        if self.cancelled:
+            self._run(callback)
+        else:
+            self.on_cancel.append(callback)
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        callbacks, self.on_cancel = self.on_cancel, []
+        for callback in callbacks:
+            self._run(callback)
+
+    def _run(self, callback: Callable[[], None]) -> None:
+        try:
+            callback()
+        except Exception:  # noqa: BLE001 - a failed callback must not stop the purge
+            log.warning("export of %s: cancel callback failed", self.analysis_id)
+
+
 @dataclass(frozen=True, slots=True)
 class CleanupOutcome:
     complete: bool
@@ -207,6 +238,8 @@ class AnalysisManager:
         self.maintenance = False
         self.maintenance_last: dict[str, object] = {}
         self.maintenance_task: asyncio.Task[None] | None = None
+        # Exports in progress per analysis (Phase 05): cancelled by the purge.
+        self.exports: dict[str, set[ExportLease]] = {}
 
     # ------------------------------------------------------------------ queries
     def active(self) -> Analysis | None:
@@ -273,10 +306,36 @@ class AnalysisManager:
             version=a.version,
         )
 
-    def results(self, analysis_id: str) -> AnalysisResults:
-        a = self.get(analysis_id)
+    @staticmethod
+    def require_terminal(a: Analysis) -> None:
         if a.state not in TERMINAL_STATES:
             raise ApiError(409, "ANALYSIS_NOT_FINISHED")
+
+    # ------------------------------------------------------------------ exports (Phase 05)
+    def open_export(self, analysis_id: str) -> ExportLease:
+        """A lease for one export of a terminal analysis; refused while it is purged (410)."""
+        a = self.get(analysis_id)
+        self.require_terminal(a)
+        lease = ExportLease(a.id)
+        self.exports.setdefault(a.id, set()).add(lease)
+        return lease
+
+    def close_export(self, lease: ExportLease) -> None:
+        leases = self.exports.get(lease.analysis_id)
+        if leases is not None:
+            leases.discard(lease)
+            if not leases:
+                del self.exports[lease.analysis_id]
+
+    def _cancel_exports(self, analysis_id: str) -> int:
+        leases = self.exports.pop(analysis_id, set())
+        for lease in leases:
+            lease.cancel()
+        return len(leases)
+
+    def results(self, analysis_id: str) -> AnalysisResults:
+        a = self.get(analysis_id)
+        self.require_terminal(a)
         tools = [t.model_copy() for t in a.tools]
         rows = coverage_rows(tools, a.inventory, self.adapters)
         stale = bool(
@@ -874,6 +933,13 @@ class AnalysisManager:
         if a is None:
             return None
         a.purging = True
+        # Exports in progress stop first: no byte of the analysis leaves after this point, and
+        # no PDF child keeps a copy of its results (Phase 05).
+        cancelled = self._cancel_exports(a.id)
+        if cancelled:
+            log.info(
+                "analysis %s: %d export(s) in progress cancelled by the purge", a.id, cancelled
+            )
         # Results leave memory first: nothing of the analysis is served from now on.
         a.findings = []
         a.inventory = None

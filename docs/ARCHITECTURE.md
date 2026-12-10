@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: **Phase 04 revision (2026-12-08)**. Implemented so far:
+> Status: **Phase 05 revision (2026-12-09)**. Implemented so far:
 > - **Phase 01** (Docker foundation): containers, networks, storage, hardening (§3).
 > - **Phase 02** (scan engine, on branch `feat/phase-02-scan-engine`):
 >   - worker API, workspaces, sandbox runner, sequential executor, registry and fake adapters;
@@ -12,10 +12,13 @@
 > - **Phase 04** (source providers): browser sessions, GitHub App and Microsoft Entra (MSAL) sign-in with a
 >   read-only allowlisted client, Git URL clone through the acquisition window, safe ZIP extractor, read-only local
 >   directories (§4.4, §10, ADR-033).
+> - **Phase 05** (reporting engine, on branch `feat/phase-05-reporting-engine`): result queries, report contract v1
+>   with its JSON Schema, JSON/HTML/PDF exports streamed on demand, PDF in a confined child process (§4.1, §5.5,
+>   ADR-035).
 >
-> Reporting and the UI are not implemented yet. Reports: [Phase 01](reviews/PHASE-01-IMPLEMENTATION-REPORT.md),
+> The UI is not implemented yet (Phase 06). Reports: [Phase 01](reviews/PHASE-01-IMPLEMENTATION-REPORT.md),
 > [Phase 02](reviews/PHASE-02-IMPLEMENTATION-REPORT.md), [Phase 03](reviews/PHASE-03-IMPLEMENTATION-REPORT.md),
-> [Phase 04](reviews/PHASE-04-IMPLEMENTATION-REPORT.md).
+> [Phase 04](reviews/PHASE-04-IMPLEMENTATION-REPORT.md), [Phase 05](reviews/PHASE-05-IMPLEMENTATION-REPORT.md).
 > Every control is **designed, not validated**. Statements are marked **[Confirmed]** when backed by official
 > documentation (see §14) or **[Hypothesis H-xx]** when they must be proven during implementation (register in
 > [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md) §"Hypotheses register").
@@ -136,7 +139,8 @@ This prevents tmpfs pages from being swapped (`make swap-check`, ST-DATA-03). Na
 
 ```
 backend/app/
-  api/          # routers: analyses, uploads, providers (+ OAuth callbacks), reports, settings, health
+  api/          # routers: analyses, uploads, scanners, config/status, maintenance, health; session, providers (+ OAuth
+                #   callbacks), local sources; reports (queries, report schema, exports, ADR-035)
   core/         # config, redacting logger, request guards (Host, Origin, Sec-Fetch-Site, custom header, content type)
   sessions/     # in-memory session store (opaque cookie → provider credentials), TTL
   providers/    # SourceProvider adapters: github, azure_devops, git_url, local_dir, zip_upload
@@ -144,7 +148,9 @@ backend/app/
   egress/       # egress gateway: CONNECT proxy, window policy, SSRF/IP checks, accounting
   findings/     # normalized model, fingerprints, dedup, severity mapping, masking
   coverage/     # coverage report assembly from adapter coverage declarations (ADR-023)
-  reporting/    # JSON schema, Jinja2 HTML, PDF (deny-all URL fetcher)
+  reporting/    # queries, report v1 snapshot, Jinja2 HTML; PDF in a child process per export (ADR-035 item 5):
+                #   entry point pdf_child (started through choom and prlimit, confines itself again), renderer
+                #   pdf_worker (deny-all URL fetcher), spawn and kill in pdf.py
   sonar/        # SonarQube Web API client: bootstrap, project/token lifecycle, issues/hotspots/measures
 ```
 
@@ -303,7 +309,8 @@ while the other tools keep running. Acquisition failure ends the analysis `FAILE
 
 Purge is idempotent and ordered:
 
-1. Set `PURGING` and block exports.
+1. Set `PURGING` and block exports: every export in progress is cancelled (its PDF child is killed, its transfer
+   aborted) and new ones get `410` (ADR-035 item 7).
 2. Drop the results from memory; the analysis now answers `410 ANALYSIS_DISCARDED` (never its data) until every
    cleanup below is confirmed, then 404.
 3. Register the SonarQube cleanup in the gate's in-memory registry (the gate closes), revoke the analysis token,
@@ -460,6 +467,10 @@ default, `pt-BR`), Zod. Dark theme by default. `localStorage` holds only `theme`
 Strict CSP. No `dangerouslySetInnerHTML`. No third-party scripts, fonts or CDNs. The results view always shows the
 classification, the per-tool status and the coverage report before the findings.
 
+*(Phase 05)* The UI is Phase 06. Until then, results and exports are reached through the API only
+(`/api/analyses/{id}/summary`, `/findings`, `/tools/{tool}`, `/export/{json|html|pdf}`, ADR-035). The exports follow
+the same order: classification, notice, limitations, tool statuses and coverage before the findings (FR-COV-03).
+
 ## 12. Resource targets and initial budget (owner decision P-02 — to be validated by benchmarks)
 
 **Targets.** These are goals to measure. No host size is a requirement until Phase 08 benchmarks confirm it.
@@ -476,7 +487,7 @@ classification, the per-tool status and the coverage report before the findings.
 | Container | CPU | `mem_limit` (= `memswap_limit`) | Notes |
 |---|---|---|---|
 | frontend | 0.25 | 64 MiB | |
-| backend | 1.0 | 512 MiB | Results in memory, PDF rendering, gateway |
+| backend | 1.0 | 512 MiB | Results in memory, PDF rendering (a child process within the same limit, ADR-035; its margin and OOM preference are measured, not validated: H-33), gateway |
 | scanner | 2.0 | 2.75 GiB | Includes the `/workspaces` tmpfs (`size=1280m`); tools get the rest |
 | sonarqube | 2.0 | 2.5 GiB | Web/CE/search heaps tuned via `SONAR_*_JAVAOPTS` |
 | postgres | 0.5 | 512 MiB | |
@@ -512,7 +523,7 @@ Validated on 2026-12-07 against official sources. Exact versions are pinned in P
 |---|---|---|---|
 | React, Vite, Tailwind CSS, shadcn/ui, Radix, TanStack Query, react-i18next, Zod | MIT | Yes | |
 | TypeScript | Apache-2.0 | Yes | |
-| Python / FastAPI, Pydantic, Uvicorn, HTTPX / MSAL / Jinja2 / WeasyPrint | PSF / MIT-BSD / MIT / BSD-3 / BSD-3 | Yes | Single Uvicorn worker. WeasyPrint with a deny-all fetcher. |
+| Python / FastAPI, Pydantic, Uvicorn, HTTPX / MSAL / Jinja2 / WeasyPrint | PSF / MIT-BSD / MIT / BSD-3 / BSD-3 | Yes | Single Uvicorn worker. WeasyPrint runs in a confined child process per PDF export, with a URL fetcher that refuses every URL and aborts the render (ADR-035 item 5). Its dependency Pyphen is tri-licensed GPL-2.0+/LGPL-2.1+/MPL-1.1 and used unmodified (VERSIONS.md). |
 | nginx | BSD-2 | Yes | |
 | PostgreSQL | PostgreSQL License | Yes | 15–18 supported by SonarQube CB ≥ 26.8. |
 | SonarQube Community Build, SonarScanner CLI | LGPL-3.0 (server and scanner). The bundled language analyzers released since 2024-11-29 are under the Sonar Source-Available License v1.0 (SSALv1) *(Phase 03 update, 2026-12-08)* | Yes (unmodified, separate service). SSALv1 forbids offering a product or service with the same or substantially similar functionality as SonarQube: internal use only, like R-13 | Single branch per project. 26.10 removed the "Anyone" group. 26.11 removed the Ruby/Rust/Scala analyzers and the advanced Java/Python reliability rules. No C/C++/Obj-C/Swift. Java needs compiled classes. C#/VB.NET need SonarScanner for .NET (build). |

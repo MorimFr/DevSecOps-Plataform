@@ -1,13 +1,15 @@
 # Roadmap
 
-> Status (2026-12-08): **Phases 00–02 approved by the owner. Phase 03 — Scanner Integration: technical gate approved**
-> (see [reviews/PHASE-03-IMPLEMENTATION-REPORT.md](reviews/PHASE-03-IMPLEMENTATION-REPORT.md); ADR-030…032 await the
-> owner). **Phase 04 — Source Providers implemented, awaiting human review** under the owner's Phase 03 & 04 brief (see
-> [reviews/PHASE-04-IMPLEMENTATION-REPORT.md](reviews/PHASE-04-IMPLEMENTATION-REPORT.md); ADR-033 and RR-9 await the
-> owner; GitHub/Azure DevOps need real registrations for ST-PRV-03 and H-11…H-14). Project CI on GitHub Actions approved
-> by the owner (ADR-034, revises Q-07). Phase 05 does not start without
-> explicit approval. Each phase ends with a gate that requires explicit human approval; the owner's brief allowed
-> Phase 04 to start once the Phase 03 technical gate passed. Detailed per-phase content: [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
+> Status (2026-12-09): **Phases 00–04 approved by the owner** (Phase 04 PR #1 merged; ADR-030 option C and ADR-031…033
+> approved, RR-9 accepted; GitHub/Azure DevOps still need real registrations for ST-PRV-03 and H-11…H-14). Project CI on
+> GitHub Actions approved by the owner (ADR-034, revises Q-07). **Phase 05 — Reporting Engine in progress** under the
+> owner's Phase 05 & 06 brief: implemented on its branch and under review (result queries, report contract v1,
+> JSON/HTML/PDF exports through the API; ADR-035 proposed); the fast CI and every heavy group are green on one commit
+> (`ab06d52`); the runs on the PR head (after the stage-5 harness fix `5be7ff9`) are pending, and so is the owner's
+> gate review. Phase 06 does not start before the Phase 05 gate is approved and its PR merged. Each phase ends with a
+> gate that requires explicit human approval; the owner's brief allowed Phase 04 to start once the Phase 03 technical
+> gate passed. Detailed per-phase content:
+> [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
 
 ## 1. Phases
 
@@ -73,7 +75,7 @@ host swap/hibernation/crash-dump protections before sensitive use (RR-7).
 | R-21 | Tools hang when egress is blocked (H-21) | M | L | Flags + timeouts | 03 |
 | R-22 | Repositories > ~1 GiB unsupported (tmpfs) | M | M | Explicit failure reason. Disk mode needs a future ADR. | 03 |
 | R-23 | Trivy proxy support unverified (H-06) | M | L | Fallback: DB refreshed at image build | 03 |
-| R-24 | WeasyPrint system libraries | M | L | Browser print fallback | 05 |
+| R-24 | WeasyPrint system libraries | M | L | Browser print fallback. *Phase 05:* Pango, HarfBuzz and the one font (DejaVu) are pinned in the backend image (VERSIONS.md, ADR-035 item 10); the HTML and JSON exports do not use them. | 05 |
 | R-25 | arm64 availability | M | L | Best effort | 08 |
 | R-26 | Windows bind mounts of local directories: performance/permissions (H-18) | M | L | Documentation, limits | 04 |
 | R-27 | **Development workstation memory:** the Docker Desktop VM currently has ~4.7 GiB (WSL default, ~9.8 GiB host), below the 6 GiB analysis target | H | M | Phase 01 targets the at-rest budget (≤ 3 GiB), which fits. Before Phase 03 integration runs, the owner raises the WSL `memory` (e.g. 6–7 GB in `.wslconfig`) or benchmarks run on a separate Linux host. *Phase 03:* neither was done (WSL settings are not changed without authorization); PT-02/PT-03 ran on the 4.73 GiB VM and passed (peaks ≤ 3.63 GiB, no OOM kill). Linux benchmark: Phase 08. | 01, 03, 08 |

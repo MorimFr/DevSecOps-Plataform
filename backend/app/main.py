@@ -17,6 +17,7 @@ from fastapi import FastAPI
 
 from app.analyses.manager import AnalysisManager
 from app.api.providers import build_provider_router
+from app.api.reports import build_report_router
 from app.api.routes import build_router, install_error_handlers
 from app.core.clock import Clock, SystemClock
 from app.core.config import Settings, load_settings, read_optional_secret, read_secret
@@ -30,6 +31,7 @@ from app.internal.scanner import ScannerClient
 from app.providers.azure_devops import AzureDevOpsProvider
 from app.providers.github import GitHubProvider
 from app.providers.service import ProviderService
+from app.reporting.service import ReportService
 from app.sessions.store import SessionStore
 from app.sonar.bootstrap import SonarClient
 from app.sonar.gate import SonarGate
@@ -58,6 +60,7 @@ def default_limiter() -> RateLimiter:
     limiter.configure("maintenance", per_minute=2, burst=2)
     limiter.configure("auth", per_minute=20, burst=10)
     limiter.configure("listings", per_minute=60, burst=20)
+    limiter.configure("exports", per_minute=20, burst=10)
     return limiter
 
 
@@ -164,6 +167,11 @@ def create_app(settings: Settings, components: Components) -> FastAPI:
             components.gateway,
             components.limiter,
             providers,
+        )
+    )
+    app.include_router(
+        build_report_router(
+            ReportService(components.manager, components.manager.clock), components.limiter
         )
     )
     app.include_router(

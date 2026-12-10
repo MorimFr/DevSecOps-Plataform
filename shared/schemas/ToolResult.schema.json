@@ -1,0 +1,379 @@
+{
+  "$comment": "Generated from dsp_common.report, contract v2",
+  "$defs": {
+    "AnalysisState": {
+      "enum": [
+        "QUEUED",
+        "ACQUIRING",
+        "SCANNING",
+        "FINALIZING",
+        "COMPLETED",
+        "PARTIAL",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "title": "AnalysisState",
+      "type": "string"
+    },
+    "Category": {
+      "enum": [
+        "SAST",
+        "SCA",
+        "SECRETS",
+        "IAC",
+        "QUALITY"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "CoverageEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/CoverageLevel"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "subject": {
+          "maxLength": 64,
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "level"
+      ],
+      "title": "CoverageEntry",
+      "type": "object"
+    },
+    "CoverageLevel": {
+      "enum": [
+        "FULL",
+        "REDUCED",
+        "UNAVAILABLE"
+      ],
+      "title": "CoverageLevel",
+      "type": "string"
+    },
+    "CoverageRow": {
+      "additionalProperties": false,
+      "description": "One cell of the effective coverage matrix: a subject (language, ecosystem, IaC type,\nscope) as covered by one tool in this analysis (COVERAGE-MATRIX, ADR-023).",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/Category"
+        },
+        "level": {
+          "$ref": "#/$defs/CoverageLevel"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "subject": {
+          "maxLength": 64,
+          "title": "Subject",
+          "type": "string"
+        },
+        "tool": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "category",
+        "subject",
+        "level"
+      ],
+      "title": "CoverageRow",
+      "type": "object"
+    },
+    "FindingKind": {
+      "description": "What a finding is (Phase 03, section 6). Kinds are never merged with each other: a code\nsmell is not a vulnerability, a security hotspot is a point to review, not a confirmed\nvulnerability, and a vulnerable dependency is not a flaw in the analysed code.",
+      "enum": [
+        "VULNERABILITY",
+        "BUG",
+        "CODE_SMELL",
+        "SECURITY_HOTSPOT",
+        "VULNERABLE_DEPENDENCY",
+        "MISCONFIGURATION",
+        "SECRET",
+        "LICENSE"
+      ],
+      "title": "FindingKind",
+      "type": "string"
+    },
+    "ReportSummary": {
+      "additionalProperties": false,
+      "description": "Counts over the findings. A merged finding counts once per tool in ``by_tool``.",
+      "properties": {
+        "by_category": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/Category"
+          },
+          "title": "By Category",
+          "type": "object"
+        },
+        "by_kind": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/FindingKind"
+          },
+          "title": "By Kind",
+          "type": "object"
+        },
+        "by_severity": {
+          "$ref": "#/$defs/SeverityCounts"
+        },
+        "by_tool": {
+          "patternProperties": {
+            "^[a-z][a-z0-9-]{1,31}$": {
+              "type": "integer"
+            }
+          },
+          "title": "By Tool",
+          "type": "object"
+        },
+        "multi_tool": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Multi Tool",
+          "type": "integer"
+        },
+        "suppressed_in_source": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Suppressed In Source",
+          "type": "integer"
+        },
+        "total": {
+          "minimum": 0,
+          "title": "Total",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "by_severity"
+      ],
+      "title": "ReportSummary",
+      "type": "object"
+    },
+    "SeverityCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "critical": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Critical",
+          "type": "integer"
+        },
+        "high": {
+          "default": 0,
+          "minimum": 0,
+          "title": "High",
+          "type": "integer"
+        },
+        "info": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Info",
+          "type": "integer"
+        },
+        "low": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Low",
+          "type": "integer"
+        },
+        "medium": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Medium",
+          "type": "integer"
+        }
+      },
+      "title": "SeverityCounts",
+      "type": "object"
+    },
+    "ToolState": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage": {
+          "items": {
+            "$ref": "#/$defs/CoverageEntry"
+          },
+          "title": "Coverage",
+          "type": "array"
+        },
+        "display_name": {
+          "maxLength": 64,
+          "title": "Display Name",
+          "type": "string"
+        },
+        "findings": {
+          "default": 0,
+          "title": "Findings",
+          "type": "integer"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finished At"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "title": "Metadata",
+          "type": "object"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Notes",
+          "type": "array"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "status": {
+          "$ref": "#/$defs/ToolStatus"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "id",
+        "display_name",
+        "status"
+      ],
+      "title": "ToolState",
+      "type": "object"
+    },
+    "ToolStatus": {
+      "enum": [
+        "NOT_SELECTED",
+        "NOT_APPLICABLE",
+        "PENDING",
+        "RUNNING",
+        "SUCCEEDED",
+        "LIMITED",
+        "FAILED",
+        "TIMED_OUT",
+        "CANCELLED"
+      ],
+      "title": "ToolStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "``GET /api/analyses/{id}/tools/{tool}``: one tool's run, coverage and finding counts.",
+  "properties": {
+    "analysis_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Analysis Id",
+      "type": "string"
+    },
+    "analysis_state": {
+      "$ref": "#/$defs/AnalysisState"
+    },
+    "coverage": {
+      "items": {
+        "$ref": "#/$defs/CoverageRow"
+      },
+      "title": "Coverage",
+      "type": "array"
+    },
+    "summary": {
+      "$ref": "#/$defs/ReportSummary"
+    },
+    "tool": {
+      "$ref": "#/$defs/ToolState"
+    }
+  },
+  "required": [
+    "analysis_id",
+    "analysis_state",
+    "tool",
+    "coverage",
+    "summary"
+  ],
+  "title": "ToolResult",
+  "type": "object"
+}

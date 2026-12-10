@@ -20,7 +20,7 @@ help:
 	@echo "swap-check    ST-DATA-03 / H-03 (tmpfs never swapped)"
 	@echo "test-sec      harden-check + net-check + swap-check"
 	@echo "measure       resource snapshot (PT-01)"
-	@echo "test-int      engine integration checks (needs 'make up-test')"
+	@echo "test-int      engine and report integration checks (needs 'make up-test')"
 	@echo "test-tools    Phase 03 checks with the five real tools (needs 'make up-test'; updates the Trivy DB)"
 	@echo "test-sources  Phase 04 sources: sessions, ZIP, local, Git URL (needs 'make up-test'; NETWORK=0 skips the clone)"
 	@echo "test-perf     PT-02b/PT-03 memory peaks with the real tools (needs 'make up-test'; ONLY=pt02|pt03)"
@@ -73,6 +73,7 @@ PYTHON ?= $(shell command -v python3 >/dev/null 2>&1 && echo python3 || echo pyt
 
 test-int:
 	@$(PYTHON) deploy/tests/engine_check.py --port $${DSP_PUBLIC_PORT:-3000}
+	@$(PYTHON) deploy/tests/report_check.py --port $${DSP_PUBLIC_PORT:-3000}
 
 test-tools:
 	@$(PYTHON) deploy/tests/tools_check.py --port $${DSP_PUBLIC_PORT:-3000}

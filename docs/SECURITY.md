@@ -1,8 +1,12 @@
 # Security
 
-> Status: **Phase 04 revision (2026-12-08)**. Controls are **designed** unless marked *implemented (Phase 01–04)*;
-> implemented controls list their tests, and the phase reports record which tests passed. A control counts as validated only when it is implemented and its tests (IDs in
-> [TESTING-STRATEGY.md](TESTING-STRATEGY.md)) pass (NFR-SEC-13). Threats are in [THREAT-MODEL.md](THREAT-MODEL.md).
+> Status: **Phase 05 revision (2026-12-09)**. Controls are **designed** unless marked *implemented (Phase 01–05)*;
+> implemented controls list their tests, and the phase reports record which tests passed. A control counts as validated
+> only when it is implemented and its tests (IDs in [TESTING-STRATEGY.md](TESTING-STRATEGY.md)) pass (NFR-SEC-13). Phase
+> 05 adds the report exports (§5.6, §8, §9, ADR-035, proposed); their CI results (fast CI and the heavy groups) are in
+> the [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md). Figures quoted from the Phase 05
+> adversarial reviews are local measurements during review, made with harnesses outside the repository: they are not
+> validated bounds and not CI evidence. Threats are in [THREAT-MODEL.md](THREAT-MODEL.md).
 
 ## 1. Goals
 
@@ -198,6 +202,9 @@ ST-INJ-01/02, ST-EXEC-01…03, ST-LINK-01.*
   discard as complete before the scanner confirms.
 - **No execution of repository code**: no builds, package installs, lifecycle scripts, hooks, Helm/Kustomize
   rendering, CDK synthesis or Terraform module downloads.
+- The backend's only subprocess, the PDF renderer (*Phase 05*), has its own environment allowlist, process group,
+  rlimits, OOM score and timeout, but no Landlock ruleset: it runs with the backend's uid and access (§5.6, residual
+  risk).
 
 ### 5.5 Outbound requests (SSRF) — enforced by the egress gateway (ADR-021)
 - **Not a generic proxy (P-01):**
@@ -219,7 +226,212 @@ ST-INJ-01/02, ST-EXEC-01…03, ST-LINK-01.*
 - Git URL validation in the backend: `https` scheme, no userinfo, host allowed by policy (an optional operator
   allowlist mode, e.g. only `github.com`, `dev.azure.com`).
 - Provider API calls from the backend use fixed base URLs only. User-supplied names are path-encoded and validated.
-- The WeasyPrint URL fetcher denies everything.
+- The WeasyPrint URL fetcher refuses every URL and aborts the render (*implemented, Phase 05*, §5.6).
+
+### 5.6 Report exports (ADR-035)
+*Implemented (Phase 05): `backend/app/reporting/`, `backend/app/api/reports.py`, export leases in
+`backend/app/analyses/manager.py`. Finding text, paths, tool messages and source fields are untrusted (§2, results ↔
+renderers). Tests: `backend/tests/test_reporting.py`, `test_report_api.py`, `test_report_xss.py` and
+`deploy/tests/report_check.py` (stages 1–5 on the running stack, `make test-int`, heavy group `int`). ST-XSS-02…04
+cover the exports; ST-XSS-01 is the UI's (Phase 06). Content and masking: §8. Lifecycle: §9.*
+
+**HTML** (FR-EXP-02, ST-XSS-02):
+- Jinja2 with autoescape on every template and `StrictUndefined`. Untrusted values go only into element content, never
+  into an attribute, a URL, a style or a script. A missing translation key fails the render.
+- One self-contained file: one embedded stylesheet; no script, no `style` attribute, no link, image or font, no
+  external URL. References are printed as text, not as links.
+- A CSP meta element, `default-src 'none'; style-src 'sha256-…'` (the hash of the embedded stylesheet, no
+  `unsafe-inline`) with `img-src`, `font-src`, `connect-src` and `form-action` `'none'` and `base-uri 'none'`: a
+  browser that opens the saved file runs and fetches nothing, even if an escaping defect ever let markup through.
+- Tests: `test_report_xss.py` (payload corpus in finding, tool and limitation text fields as listed in
+  TESTING-STRATEGY §5, en and pt-BR, screen and print HTML: allowed tags and attributes only, no event handler, no URL
+  in an attribute, no `url(` or `@import`, template syntax kept as data; bare URL words (`http://`, `https://`,
+  `www.`, `mailto:`) never become an `<a>` element; the vulnerability-DB values printed for FR-RES-07 are escaped
+  element text), `test_reporting.py` (self-contained and scriptless, stylesheet hash matches the CSP),
+  `report_check.py` stage 1 (one CSP meta with `default-src 'none'` and no script in the exports of the running
+  stack).
+
+**PDF** (FR-EXP-03, ST-XSS-03): WeasyPrint runs in a child process started per export, never in the API process:
+`python -P -m app.reporting.pdf_child`, which confines itself and then runs `app.reporting.pdf_worker`. Print HTML on
+stdin, PDF on stdout.
+- Allowlisted environment: `PATH`, `LANG`, `HOME=/nonexistent`, the Python flags, the platform's import path and
+  `VIRTUAL_ENV` when set; no secret, no proxy variable. `cwd` `/`, stderr discarded.
+- Own session and process group (`start_new_session`: `setsid()` in CPython's C code); every stop is a `SIGKILL` to
+  the group.
+- rlimits, soft equal to hard: `RLIMIT_FSIZE` 0 (no data can be written into a file; empty files, directories,
+  symlinks and FIFOs can still be created, residual item 4 below), `RLIMIT_CORE` 0, `RLIMIT_CPU` 150 s,
+  `RLIMIT_NOFILE` 256, `RLIMIT_AS` 4 GiB. Without `CAP_SYS_RESOURCE` (the backend drops every capability) the child
+  cannot raise them again.
+- `oom_score_adj` 1000, so that when the backend reaches its 512 MiB the OOM killer picks the child (the export fails)
+  rather than the API with its sessions and results. The preference is strong, not absolute: the kernel scores each
+  process by its resident, swap and page-table pages plus `oom_score_adj` × (limit in pages ÷ 1000) (kernel
+  [`/proc` documentation, §3.1](https://docs.kernel.org/filesystems/proc.html); `oom_badness()` in
+  `mm/oom_kill.c`), so an API that alone holds about the whole limit can still outscore a child at 1000. Local
+  measurements during review (backend image, compose flags; not validated bounds): with 0.8–1.5 MiB free before the
+  spawn, the API was OOM-killed in 4 of 38 runs although the child was already at 1000 (badness computed from one
+  kernel task dump: API 132,638, child 132,576); with 2 MiB free or more, the API was killed in none of 74 runs. The
+  earlier design, which set the score in `preexec_fn` after the fork, lost the API in 18 of 18 runs at about 1 MiB
+  free. The round-5 review found that event-loop stalls of 0.1–0.5 s injected during the spawn no longer matter; the
+  earlier parent-`/proc`-write design was exposed to them by construction (the child kept the API's score until the
+  event loop wrote it). No test in the repository reaches the memory limit (H-33). That the API can still be the OOM
+  victim is RR-11 ([THREAT-MODEL §6](THREAT-MODEL.md); owner decision pending), and a compromised child can defeat
+  the preference (item 1 of the residual risk below).
+- The OOM score and the rlimits apply from `exec`, before Python starts in the child: the command is
+  `choom -n 1000 -- prlimit --fsize=0 --core=0 --cpu=150 --nofile=256 --as=4294967296 -- python -P -m
+  app.reporting.pdf_child`. util-linux 2.41.5 `choom` and `prlimit` (in the image's Debian base, VERSIONS.md) set
+  them on themselves and `exec` the next program in place, so the PID the export kills is the renderer's; the scanner
+  starts its tools through the same `prlimit`. No Python code runs between `fork` and `exec`: `preexec_fn` is not
+  safe in a process with threads
+  ([Python `subprocess`](https://docs.python.org/3.13/library/subprocess.html#popen-constructor)), and the API runs
+  work in threads. `-P` keeps the working directory `/` off the child's `sys.path`.
+- `pdf_child.main()` sets the same score and limits again (`confine()`) before any third-party code runs (until then:
+  the standard library and the platform's own `app.reporting.pdf`), so the child is confined however it is started.
+  WeasyPrint, Pango and fontconfig load afterwards, and the print HTML is read last (`pdf_worker.main()`).
+- The export lease can kill the child from its spawn: `PdfJob.start` calls `on_spawn` (the service registers the
+  child's `kill` with the lease) before it sends any input. A Discard or an expiry during the start therefore kills
+  the child as soon as it is registered (`410 ANALYSIS_DISCARDED`), a child already killed by then is sent nothing
+  (`EXPORT_CANCELLED`, answered `410`), and a start that is cancelled kills the child too. Local measurements during
+  review (not validated bounds): once the child is registered, `SIGKILL` 0.021–0.105 ms after the purge started and
+  `410` 12.7–41 ms after it (10,000 findings); a purge that lands during the spawn itself kills the child as soon as
+  the spawn returns (3.3–6.3 ms after the purge started at 2,000 findings, 15–37 ms at 10,000: the rest of the
+  spawn's pipe setup). In both cases nothing is written to the child's stdin after the kill, and a child killed
+  during the spawn gets no input at all. The earlier order registered the child only once `start()` returned,
+  1.5–2.5 s after the spawn at 10,000 findings.
+- Fail closed: a `fork` or `exec` the system refuses (pids limit, memory, a missing `choom`) fails the export with
+  the JSON error `500 EXPORT_FAILED` and leaves no child; a wrapper that ends without running Python (`prlimit`
+  missing or failing) or a failing `confine()` ends the child before it reads anything, and the export fails the same
+  way; an `OSError` while the input is sent (the child is gone) kills and reaps the child and answers `EXPORT_FAILED`
+  (`EXPORT_CANCELLED` if it had been killed). Residual, not covered by a test (RR-12, owner decision pending): if
+  asyncio fails to register a child it has already started (`pidfd_open` or the epoll registration of its child
+  watcher failing; injected in review, not observed otherwise), the export still answers `500 EXPORT_FAILED`, but
+  that child is neither killed nor known to the lease: it waits on stdin with no input until the container restarts
+  and never receives report data. Each occurrence holds about 58 MiB (resident, measured in review) of the backend's
+  512 MiB and one of its 128 pids until that restart; repeated occurrences accumulate, since the failed export frees
+  its PDF slot.
+- 120 s wall-clock timeout on the layout (`503 EXPORT_TIMEOUT`); the child is killed and reaped.
+- Deny-all URL fetcher: no urllib handler at all (no HTTP, `file:` or `data:`), every URL refused with WeasyPrint's
+  `FatalURLFetchingError`, so a resource reference aborts the render (`500 EXPORT_FAILED`) instead of being skipped.
+  The templates reference no resource; a fetch attempt can only come from injected markup. Under `RLIMIT_FSIZE` 0,
+  WeasyPrint cannot create the temporary directory an `@font-face` rule needs, so such a rule fails even before the
+  fetcher refuses it.
+- **Residual risk: a compromised renderer** (RR-10 in [THREAT-MODEL §6](THREAT-MODEL.md), T-44; owner decision
+  pending on the options below).
+  The controls above bound a renderer that behaves; they do not isolate one that runs injected code, for example
+  through a memory-safety defect in Pango, HarfBuzz or fontTools reachable through text (one bundled font, no image).
+  The child runs as the API's uid (10001), without capabilities, in every namespace of the backend container (network,
+  mount, PID, IPC, UTS, user, cgroup). Local measurements during review, with injected code running at the child's
+  Python start in the backend image under the compose flags (not validated bounds; no test in the repository covers
+  them):
+  1. **OOM preference.** The child can lower its own `oom_score_adj` back to 0, its floor (`-1` is refused: the value
+     "may be reduced no lower than the last value set by a CAP_SYS_RESOURCE process", kernel
+     [`/proc` documentation, §3.1](https://docs.kernel.org/filesystems/proc.html)), and it can raise the API's score
+     to 1000. Lowering its own made the API the OOM victim when the API was the larger process (300 MiB); lowering
+     its own and raising the API's did so with a 100 MiB API.
+  2. **The API's limits.** `prlimit(2)` works on a process whose real, effective and saved user and group IDs equal
+     the caller's real IDs ([getrlimit(2)](https://man7.org/linux/man-pages/man2/getrlimit.2.html)). It lowered the
+     API's hard `RLIMIT_NOFILE` irreversibly (raising it back was refused), and an `RLIMIT_CPU` of 2 s made the kernel
+     `SIGKILL` the API, PID 1 of the container (exit 137), although a `SIGKILL` the child sends to PID 1 itself is
+     dropped ([pid_namespaces(7)](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)). A `SIGTERM` reaches
+     Uvicorn's handler and shuts the API down. Either way the sessions, tokens and retained results it held in memory
+     are lost; the container then restarts (`restart: unless-stopped`; derived from the restart policy, not
+     measured: H-35).
+  3. **The API's memory and the secrets.** `/proc/<API pid>/environ` is readable. `/proc/<API pid>/mem` was refused
+     on the review host, whose Yama `ptrace_scope` is 1; at 0 a process may attach to any dumpable process of its uid
+     ([Yama](https://docs.kernel.org/admin-guide/LSM/Yama.html)), so the read may succeed there (not measured, H-35).
+     The backend's Compose secrets (`/run/secrets/`: SonarQube admin password, worker secret, GitHub and Entra client
+     secrets) are world-readable (`0444`; the optional client-secret files `0644`; `deploy/scripts/bootstrap.sh`) in
+     the shared mount namespace, so the child, like the API, can read them (not measured on the stack, H-35).
+  4. **The shared `/tmp`.** It read an API file of mode `0600`, truncated another to 0 bytes, and created empty files,
+     directories, symlinks and FIFOs; writing data fails (`EFBIG`, `RLIMIT_FSIZE` 0).
+  5. **pids.** It forked 124 processes before `EAGAIN` (backend `pids_limit` 128); the API then could not start
+     threads. A grandchild that calls `setsid()` leaves the child's process group: it survives the group `SIGKILL`
+     and outlives the export with the print HTML in its memory, reparented to the API (PID 1), and keeps the access
+     of items 1–6 for later analyses until the container restarts (derived, not measured, H-35).
+  6. **Networks.** It shares the backend's network namespace (`edge`, `core`, `egress`): the API's loopback listener
+     was reachable, and its connections leave from the backend's addresses, so the peer checks of ADR-027 cannot tell
+     it from the API (derived, not measured, H-35). The deny-all fetcher stops WeasyPrint's fetches, not injected
+     code. The `egress` network is a plain bridge, not `internal: true` (`deploy/compose.yaml`), so such code has
+     direct outbound Internet access and can send out the print HTML and the secrets it can read (item 3). With the
+     worker secret and the backend's address it can call the scanner's internal API as the backend, and with the
+     SonarQube admin password it can administer SonarQube on `core` (derived from `deploy/compose.yaml` and
+     `deploy/scripts/bootstrap.sh`, not measured, H-35).
+
+  Options for the owner, not implemented (each changes a security control or needs an ADR):
+  `prctl(PR_SET_DUMPABLE, 0)` in the API at startup, as the scanner worker does (`scanner/engine/process_security.py`):
+  in review it closed the score write, `environ` and `mem`, not `prlimit`, `/tmp`, loopback or the pids limit; an
+  orphan sweep by the API (PID 1) after each PDF job, like the scanner's process sweep after each tool
+  (`scanner/engine/sandbox/procs.py`); `oom_score_adj: -500` for the backend in Compose: in review the child was then
+  killed in 16 of 16 runs at about 1–1.7 MiB free, but it changes the host's OOM order against the other containers,
+  and a compromised child could lower its own score to -500 too; running the child under the ADR-029 Landlock
+  launcher (not measured; hypothesis H-34: it would restrict signals, ptrace, filesystem access and TCP for the
+  child, but not `prlimit(2)` on the API or the cgroup pids limit). A separate uid would need `CAP_SETUID` or a
+  setuid helper, which the hardening forbids (`cap_drop: [ALL]`, `no-new-privileges`).
+- Tests:
+  - `test_report_xss.py` (ST-XSS-03): the hostile report renders with no fetch attempt and no socket `connect`; the
+    PDF has no annotation and none of 13 active-content markers (`/URI`, `/Launch`, `/JavaScript`, `/JS`, `/SubmitForm`,
+    `/GoToR`, `/OpenAction`, …), searched outside streams and in every inflated Flate stream, object streams and the
+    bytes after a zlib end included, with every literal, hexadecimal and UTF-16BE string decoded (the inspector's
+    positive controls: WeasyPrint's own link and bookmark output, hand-written PDFs); hostile URLs and bare URL words
+    are laid out as text, never as a link box or a PDF string; any `http:`, `file:` or `data:` reference (image,
+    stylesheet, `@import`, `@font-face`, object) aborts the render.
+  - `test_report_api.py`: the child as `PdfJob.start` spawns it, read from `/proc` while it renders (the interpreter
+    running `python -P -m app.reporting.pdf_child` under the spawned PID, `oom_score_adj` 1000, the five limits soft
+    equal to hard, its own session and group, exactly the allowlisted environment); the exact launch command and
+    arguments, no `preexec_fn`; the score and the limits already in place at the first observation of Python in the
+    child (held before its entry point), so only the wrappers can have set them; in a direct run without the
+    wrappers, `confine()` completes before any third-party module or renderer library is loaded and before the input
+    is read, and each refused step ends the child before it reads anything; fail closed with `choom` missing,
+    `prlimit` failing or missing (also while the input is sent), a refused spawn (exactly the JSON
+    `500 EXPORT_FAILED`) and `confine()` failing in a wrapped child; a Discard during the start (`SIGKILL` during the
+    discard, nothing written to stdin after it), a lease cancelled at the spawn (no input at all), a cancelled start;
+    the real entry point fetches nothing (`http:` image, `file:` stylesheet, `@font-face`; no connection reaches a
+    local listener); a write fails with `File too large` under `confine()` and under the wrappers alone; timeout,
+    oversize input, a killed child fails the stream. The "no child left" probes are shown to see a live child.
+  - `report_check.py` stage 2: a complete 10,000-finding PDF on the running stack, no OOM kill, backend cgroup
+    `memory.peak` below 512 MiB, no child left.
+  - Not tested in the repository: an OOM kill at the memory limit and which process it picks (H-33; only the review
+    measurements above), `RLIMIT_CPU`, `RLIMIT_AS` and `RLIMIT_NOFILE` being reached (they are checked as set), the
+    watcher-registration residual (RR-12) and the compromised-renderer residual risks (RR-10).
+
+**Limits** (ADR-035 items 6 and 8):
+- Rate limit `exports`: 20 per minute, burst 10 (`429 RATE_LIMITED`). At most 4 exports at a time, of which 1 PDF
+  (`429 EXPORT_BUSY`). PDF input at most 256 MiB of HTML: the parent refuses more (`EXPORT_TOO_LARGE`) and the child
+  stops reading above it.
+- The PDF lists at most **10,000 findings**, the most severe first (the report orders its findings itself: severity,
+  then path, then line); above that a banner states how many of how many it lists and that the HTML and JSON carry all
+  of them. Rule descriptions appear once, in an appendix of at most 300 entries × 600 characters. The HTML and JSON
+  always carry every finding and every description in full.
+- Tests:
+  - `test_report_api.py`: the `exports` bucket of the production limiter (exactly 10 exports served, then
+    `429 RATE_LIMITED` before any lease or child; one token per 3 s, that is 20 per minute; no other bucket drawn,
+    and the queries draw none); 4 exports at a time (`429 EXPORT_BUSY`, no fifth lease); 1 PDF at a time, during a
+    10,000-finding layout and after the first chunk (`429 EXPORT_BUSY`, no second child, a JSON export still served,
+    the slot freed when the client leaves or the stream closes); oversize input (`EXPORT_TOO_LARGE`; the child's
+    reader ends with code 3).
+  - `test_reporting.py`: the PDF cap (lowered to 5 in the test: the 5 most severe listed after one banner naming 5 of
+    12, en and pt-BR, also when the findings are stored out of order; no banner at or under the cap; the HTML lists
+    all), the report order (`build_report` sorts by severity, path and line whatever the stored order), the rule
+    appendix (300 entries, then one `+N` line) and the 600-character cut (counted on the raw text, cut to 599
+    characters and "…", trailing whitespace stripped, escaped after the cut; the HTML and JSON keep the full text).
+  - Not tested: the banner at the production cap (more than 10,000 findings); the memory bound is checked only by
+    PT-06 (`report_check.py` stage 2) on the running stack, locally and in the CI `int` group (reference host
+    pending: H-33).
+- **Measured, not a validated bound** (ADR-035 item 11; current launch, 2026-12-09):
+  - Development workstation, local runs: one CPU, 10,000 findings, four runs: render 34.6 s (the first run; its
+    cause is not established), 19.9 s, 20.5 s and 23.1 s; child peak RSS 309 MiB, parent 114 MiB. Running stack
+    (`report_check.py`, test overlay, six runs): PDF in 33.6 s, 39.4 s, 22.0 s, 22.1 s, 17.9 s and 16.7 s; backend
+    cgroup `memory.peak` (cumulative since the container started, page cache included, up to two 10,000-finding
+    analyses retained) 461 MiB, 481 MiB, 487 MiB, 496 MiB, 501 MiB and 512 MiB of 512 MiB, no OOM kill. Runs 3–6 ran
+    after a host reboot, in the same restarted backend container, so each of their peaks covers the earlier ones; all
+    six used the same images, whose backend code equals commit `ab06d52` except docstrings and comments in
+    `backend/app/reporting/pdf.py`. Locally the margin is gone: run 6's stage-2 reading showed the cumulative peak at
+    the limit, with 54 limit hits (`memory.events` `max`) and no OOM kill (an environment failure of that check on a
+    long-lived container, not gate evidence, but evidence for H-33 and RR-11).
+  - CI, commit `ab06d52`, `int` group of heavy-tests runs 48315991609 and 48317876620 (GitHub-hosted runner, 4 CPUs,
+    15 GiB; the backend at its own 1 CPU and 512 MiB): PDF in 16.6 s in both runs, `memory.peak` 434 MiB and 435 MiB
+    of 512 MiB (78 and 77 MiB of margin), no OOM kill. On commit `3ee9225` (documentation only, heavy-tests run
+    48367007105): 9.6 s, 435 MiB, no OOM kill
+    ([Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9, §10.15). Reference host: Phase 08.
 
 ## 6. Web application security
 
@@ -229,7 +441,8 @@ ST-INJ-01/02, ST-EXEC-01…03, ST-LINK-01.*
   DNS rebinding.
 - **CSRF and request types:** ADR-024 (JSON writes, the upload exception, the OAuth callback treatment, side-effect-free
   GETs). No CORS.
-- **XSS:** React text rendering only. `dangerouslySetInnerHTML` is lint-forbidden.
+- **XSS:** React text rendering only. `dangerouslySetInnerHTML` is lint-forbidden. HTML and PDF exports: §5.6
+  (*implemented, Phase 05*, ST-XSS-02…04).
 - **CSP:** `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self';
   frame-ancestors 'none'; base-uri 'none'; form-action 'self'`. Only `https:` reference links are rendered.
 - **Headers:** `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`,
@@ -247,8 +460,12 @@ ST-INJ-01/02, ST-EXEC-01…03, ST-LINK-01.*
   base-uri 'self'` (with SonarQube's own CSP), `Cross-Origin-Opener-Policy: same-origin`,
   `Cross-Origin-Resource-Policy: same-origin`, `Referrer-Policy: no-referrer`. Browser behaviour: H-27/H-29,
   ST-WEB-10.
-- **Caching:** `Cache-Control: no-store` on API responses and exports.
-- **Rate limits:** in-memory, on auth initiation, analysis creation and uploads.
+- **Caching:** `Cache-Control: no-store` on API responses and exports. Exports (*implemented, Phase 05*) are GETs
+  without side effects, sent as `Content-Disposition: attachment` with `X-DSP-Report-Schema: 1`, and keep the API's
+  headers (`default-src 'none'; frame-ancestors 'none'; sandbox`); nginx does not buffer them to disk
+  (`proxy_buffering off`). Tests: `test_report_api.py`, `report_check.py` stages 1–2.
+- **Rate limits:** in-memory, on auth initiation, analysis creation, uploads and exports (20 per minute, burst 10;
+  at most 4 exports at a time, of which 1 PDF, §5.6).
 - **Errors:** generic messages to the client; details only in redacted logs.
 - **OpenAPI UI** disabled outside development.
 
@@ -283,7 +500,23 @@ ST-INJ-01/02, ST-EXEC-01…03, ST-LINK-01.*
   replaced by `[REDACTED]`) and is capped. Tests: `test_real_adapters.py`, `test_findings.py`, and
   `deploy/tests/tools_check.py`, which plants random canary secrets and checks they appear in no result, status,
   timeline or container log.
-- Exports are generated only from the masked model.
+- Exports are generated only from the masked model. *(Phase 05, implemented, ADR-035 item 3; FR-EXP-04)* What an
+  export omits or masks again (`backend/app/reporting/build.py`):
+  - SonarQube links, from every finding and from the report: the project is deleted with the analysis, so a kept link
+    would point to nothing or to a later analysis. The live result API keeps them while the analysis is retained.
+  - References other than `https:` URLs (`javascript:`, `http:`, other schemes). The findings API applies the same
+    rule to each response, so only `https://` references reach a client; the retained results are not altered.
+  - Unmasked text: titles, descriptions, limitations, tool reasons, notes and coverage reasons pass through
+    `dsp_common.masking.scrub` again (idempotent) and are capped.
+  - Credentials: the source descriptor is a per-kind allowlist of fields (`kind`, `url`/`ref`/`history`,
+    owner/repo, organization/project/repository, alias/path); the stored request holds no credential, and no
+    credential, session or token field exists in the report model.
+  - Tests: `test_reporting.py` (ST-SEC-02: canary token and URL credential absent from the JSON, the HTML and the
+    print HTML; ST-SEC-01: a canary Git credential absent from the source descriptor; no SonarQube link, `https:`
+    references only), `test_report_xss.py` (ST-XSS-04: `https:` references only, printed as text),
+    `test_report_api.py` (ST-XSS-04: the findings route returns exactly the `https://` references of each finding,
+    in order and once; `javascript:`, `data:`, `vbscript:`, `http:`, `ftp:`, protocol-relative and mixed-case schemes
+    dropped), `report_check.py` stage 1 (no SonarQube link in the JSON export of the running stack).
 - **Limitation:** SonarQube's native UI shows source code unmasked while the project exists (≤ 60 min) (RR-2). The
   platform UI shows this warning next to the SonarQube link.
 
@@ -297,13 +530,77 @@ ST-INJ-01/02, ST-EXEC-01…03, ST-LINK-01.*
 |---|---|---|---|
 | Source snapshot, intake ZIP, git directory, raw tool output | Scanner **tmpfs** | Discard, expiry, cancel, failure (immediate), startup sweep. An upload the job never took (job refused, scanner unreachable, cancelled first) is deleted when the analysis ends (*Phase 04*); otherwise the scanner's 15-minute upload expiry applies | **Yes**, once the tmpfs pages are freed. Exceptions: pages swapped before deletion (prevented by `memswap_limit`, H-03); host hibernation or crash dumps (RR-7). |
 | Normalized results, sessions, tokens | Backend memory | Discard, expiry, disconnect, session deletion or expiry, restart | Memory freed but not scrubbed (RR-4). No swap (`memswap_limit`). |
-| Exports | Streamed, never stored | n/a | Copies downloaded by the user are the user's responsibility. |
+| Exports | Built in backend memory on request and streamed; never written to a file (PDF child `RLIMIT_FSIZE` 0, nginx `proxy_buffering off`) (*Phase 05*) | A purge cancels every export in progress before it drops the results (see below) | The PDF child's memory is returned when it exits, not scrubbed (RR-4). Copies downloaded by the user are the user's responsibility and outlive the 60-minute retention. |
 | SonarQube project data (issues, measures, **source files**) | PostgreSQL + Elasticsearch on **named volumes** (P-02) | Project and token deletion via Web API at purge, **confirmed by a search**; retried with backoff while SonarQube is unavailable (in-memory registry, gate closed meanwhile, discard reported as `PENDING`/`FAILED`), and by the reconciliation sweep at every (re)verification, which never touches live or retained analyses (**logical**) | **Not guaranteed (RR-3).** PostgreSQL MVCC keeps dead tuples until (auto)VACUUM. Freed pages and **WAL segments** retain data until overwritten. **Elasticsearch** marks documents deleted until segment merges. Beyond that, filesystem/SSD remanence. On Docker Desktop the volumes live inside the WSL2 virtual disk (VHDX) on the Windows drive. |
 | SonarQube temp directory (Compute Engine work files, incl. the extracted analysis report with **source files**; exploded plugins) | `sonarqube_data/temp` (named volume, Phase 01: tmpfs was too small, see the Phase 01 report) | Managed by SonarQube. **Phase 03 (2026-12-08):** no CE work file remains after a task is processed, and no file contains a canary after the discard (`make test-tools`); the directory held only `README.txt` before and after a stack restart. A CE work file exists while a task is processed, so a crash mid-task can leave one until the next start (not tested). `make reset` removes it | **Not guaranteed (RR-3)**, same class as the row above. |
 | SonarQube configuration (admin password hash, settings, permissions) | Named volumes | Persistent by design | Not user data. |
 | Container logs | Docker logging driver storage on host/VM disk | Rotation | Rotated files are deleted, not erased. Our logs contain no code or secrets by design. SonarQube logs may contain file paths. |
 | Swap | Host/VM swap | n/a | Data-bearing containers have no swap access (H-03). Other host processes and **WSL2's VM swap** (default 25 % of RAM) are outside container control. Recommend `swap=0` in `.wslconfig` or encrypted swap on Linux. |
 | Trivy DB (`tool_cache`) | Disk | n/a | No user data. |
+
+**Exports** *(implemented, Phase 05, ADR-035 item 7; FR-EXP-05)*:
+- Each export holds a lease in the `AnalysisManager`, granted only for a terminal analysis that is not being purged.
+- `purge()` (Discard or retention expiry) marks the analysis purging and cancels every lease **before** it drops
+  the results: a running PDF child is killed (process group) and the transfer is aborted, never completed. The PDF
+  child is registered with its lease as soon as it exists, before any input is sent, and a stop callback registered
+  after the cancellation runs at once, so a child spawned while the purge lands is killed and is never sent the print
+  HTML (§5.6). A PDF export cancelled before its first byte answers `410 ANALYSIS_DISCARDED`; a JSON or HTML stream
+  stops mid-transfer, so the client sees an incomplete download.
+- New exports get `410` during the purge and `404` after it. An export never extends the retention.
+- The purge, not `retention_expires_at`, is the boundary (observed; the owner's decision is open): `get()` and
+  `open_export` do not check `retention_expires_at`, so an expired analysis (its results and its exports) stays served
+  until the next retention pass, up to about 5 s after the expiry plus the time the passes spend purging other
+  analyses (about 0.35 s each with a SonarQube cleanup), while `retention_seconds_left` reads 0. This is within
+  FR-RET-01 (gone by the expiry + 30 s). In heavy-tests run 48367007105 a complete PDF was delivered 3.3 s after the
+  expiry and a JSON export 3.4–3.6 s after it. Options: document this one-pass grace, or fail closed at
+  `retention_expires_at` (a product change)
+  ([Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §10.15, §14).
+- A PDF sends no byte until its layout is done; meanwhile the route probes the connection every 0.5 s, and a client
+  that leaves gets its child killed instead of holding the PDF slot until the render or the timeout ends. Once bytes
+  flow, a client that leaves (the server cancels the stream) gets its child killed too.
+- Residual (§5.6; RR-10 and RR-12, owner decision pending): with code execution in the renderer, a grandchild that
+  calls `setsid()` escapes the group kill (measured in review), keeps the print HTML in its memory and keeps the
+  child's access for later analyses until the container restarts: §5.6 items 1–6, that is the API's score and
+  limits, the readable secrets, direct Internet access through the non-internal `egress` bridge, the scanner's
+  internal API as the backend and SonarQube administration (all but the first derived, not measured: H-35). A child
+  that asyncio failed to register is left behind too, until the container restarts, but it never receives report
+  data.
+- Tests: `test_report_api.py`: lease refused while purging (`410`); a purge aborts a JSON or HTML stream and kills a
+  PDF child that is rendering, that has its input but has not returned from `start()`, or that is still being sent
+  its input (`SIGKILL` during the discard, nothing written to stdin after it); a lease cancelled at the spawn sends no
+  input; a client gone before the first byte or after the first chunk, and the server cancelling the stream (the real
+  route under Starlette's `StreamingResponse`), kill the child; retention not extended; FR-EXP-05: an audit hook
+  records no file opened for writing by the backend process during JSON, HTML and PDF exports (its positive controls
+  show it reports a real write and `/proc` writes), and the child cannot write data into a file (`File too large`; the
+  file stays absent or empty, and empty files can still be created: §5.6 item 4). `report_check.py` on the running
+  stack: stage 2 (after its PDF export: no new file under the backend or nginx `/tmp`, read-only root filesystems,
+  retention unchanged; the JSON and HTML exports are covered in-process by `test_report_api.py`), stage 3 (client
+  gone during the PDF layout: no PDF child left within 10 s, then a JSON export is served; this does not show the PDF
+  slot freed, which only the in-process `test_client_gone_before_the_first_byte_kills_the_pdf_child` and
+  `test_one_pdf_export_at_a_time` assert), stages 4 and 5 (discard and expiry during a PDF export: no complete PDF
+  delivered, no child left; a later export answers `404` after the discard, `404` or `410` after the expiry). Stage 5
+  starts the render (render time of stage 2 − 5 s)/2 before the expiry, within 1.5–6 s, and asserts from the backend
+  log that the retention pass found the export in progress; an attempt where the pass (every 5 s) landed outside the
+  layout is repeated, at most three attempts, only when the timing explains it (the render ended first and the
+  analysis was gone within one pass + 2 s of the expiry, or the pass came before the PDF child was seen, found the
+  export in progress and the export was not delivered complete), never counts as a pass, and the last attempt is
+  checked as it is (`5be7ff9`). Neither stage asserts that the interrupted download ended promptly after the purge (the
+  child killed rather than left to finish); the in-process tests above cover the kill.
+- Measured locally on the current launch (2026-12-09, `report_check.py`, six runs on the same images, runs 3–6 after
+  a host reboot, runs 5 and 6 with the stage-5 fix; not CI evidence): a client gone during the layout left no PDF
+  child after 1.6 s, 2.3 s, 2.3 s, 1.5 s, 1.7 s and 1.5 s; discard and expiry during a PDF export answered `410`,
+  delivered no complete PDF and left no child, and a later export answered `404` after the discard, `404` or `410`
+  after the expiry; in runs 5 and 6 the backend log showed that the purge found the export in progress. The same
+  stages passed in the CI `int` group on commit `ab06d52` (runs 48315991609 and 48317876620: no child 1.9 s and 1.3 s
+  after the client left; [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §8). On commit
+  `3ee9225` (documentation only, run 48367007105) stage 5 failed: that runner rendered the PDF in about 10 s, so the
+  export ended before the first retention pass after the expiry and was delivered complete, and the purge found no
+  export in progress. A test defect (the harness's timing assumption), fixed in `5be7ff9`; the runs on the PR head
+  have not run yet (§10.15 of that report). In review (not validated bounds),
+  a purge during the start killed the child 0.02–0.1 ms after the purge began once the child was registered; a purge
+  that landed during the spawn itself killed it as soon as the spawn returned (3.3–6.3 ms at 2,000 findings,
+  15–37 ms at 10,000). In both cases nothing was written to the child's stdin after the kill, and the child killed
+  during the spawn got no input at all (§5.6).
 
 **Additional measures:**
 - PostgreSQL autovacuum stays enabled, so dead tuples are reclaimed sooner. This does not guarantee erasure.

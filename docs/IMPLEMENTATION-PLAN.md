@@ -1,9 +1,11 @@
 # Implementation Plan
 
-> Status: **Phase 04 implementation revision (2026-12-08)**; current phase 04 — Source Providers (implemented,
-> awaiting human review; Phase 03 technical gate approved 2026-12-08 under the owner's Phase 03 & 04 brief). For every phase: objectives, dependencies, tasks,
-> deliverables, tests and measurable acceptance criteria. **No phase starts without explicit human approval of the
-> previous gate.** Test IDs refer to [TESTING-STRATEGY.md](TESTING-STRATEGY.md).
+> Status: **Phase 05 revision (2026-12-09)**; current phase 05 — Reporting Engine (implemented on branch
+> `feat/phase-05-reporting-engine`, gate pending, not approved; ADR-035 proposed). Phase 04 approved by the owner
+> (PR #1 merged 2026-12-08; ADR-030 option C, ADR-031…033 approved, RR-9 accepted). Phase 06 starts only after the
+> owner approves the Phase 05 gate and merges its PR. For every phase: objectives, dependencies, tasks, deliverables,
+> tests and measurable acceptance criteria. **No phase starts without explicit human approval of the previous gate.**
+> Test IDs refer to [TESTING-STRATEGY.md](TESTING-STRATEGY.md).
 
 ## 0. Repository layout (target)
 
@@ -58,8 +60,11 @@ hypothesis is resolved.**
 | H-28 | A container with `cap_drop: ALL` cannot obtain a TCP connection to another container under a third container's source address, so the peer address is a sound identity (ADR-027) | 02 / 07 | Mutual authentication per listener (bearer secret per caller) |
 | H-29 | `*.localhost` host names resolve to loopback in the operator's browsers without host configuration (RFC 6761), including through the SSH tunnel (ADR-028 option C) | before 03 | ADR-028 option B (second loopback port) |
 | H-30 | Every supported host kernel offers Landlock ABI ≥ 6 (filesystem incl. truncate, TCP rules, signal and abstract-socket scopes) to the scanner container under the default seccomp profile (ADR-029) | 02 (Docker Desktop) / 08 (native Linux, VPS, Azure) | Below ABI 6 the platform refuses every analysis (fail closed: worker `503 SANDBOX_UNAVAILABLE`, preflight blocks; ADR-029 amendment, Phase 03) |
-| H-31 | The pinned SonarJS plugin (14.6.0.46571) uses an already running bridge when `SONARJS_EXISTING_NODE_PROCESS_PORT` is set, and never starts or binds its own Node.js process (ADR-030 option B) | after the owner's ADR-030 decision | Option C stays: JavaScript/TypeScript/CSS `UNAVAILABLE` for SonarQube, reported |
+| H-31 | The pinned SonarJS plugin (14.6.0.46571) uses an already running bridge when `SONARJS_EXISTING_NODE_PROCESS_PORT` is set, and never starts or binds its own Node.js process (ADR-030 option B) | not pursued (ADR-030 approved as option C, 2026-12-08) | Option C stays: JavaScript/TypeScript/CSS `UNAVAILABLE` for SonarQube, reported |
 | H-32 | The GitHub-hosted `ubuntu-24.04` runners (kernel 7.0 azure, per the runner-images readme) offer Landlock ABI ≥ 6 to an unprivileged container, cgroup v2 swap accounting, and enough memory and disk for the stack, so `test-int`, `test-tools`, `test-sources`, `test-sec` and `test-gate` can run there (ADR-034) | first dispatch of `heavy-tests.yml` (runner probe and preflight) | The affected groups stay local; the sandbox is never weakened to fit a runner |
+| H-33 | A 10,000-finding PDF export (ADR-035 items 5, 6 and 11) stays within the backend's 512 MiB (`mem_limit == memswap_limit`) on the reference host (4 vCPU / 8 GiB, ARCHITECTURE §12), with the retained analyses' results in memory, without an OOM kill | 05 (local, heavy `int` group) / 08 (reference host) | Owner decision (ADR-035 consequences): raise the backend's `mem_limit` within the ≤ 6 GiB stack peak, lower the PDF cap, or a chunked render merged with `pypdf` (a new dependency, needs approval). Meanwhile the PDF child runs at `oom_score_adj` 1000 from its `exec` (ADR-035 item 5), so at the limit the OOM killer normally picks it: the export fails and the API survives. Not absolute, and no test in the repository exercises an OOM kill: an API that alone holds about the whole 512 MiB can still be the victim (RR-11; local measurements during a review, not validated bounds: API killed in 4 of 38 runs at about 0.8–1.5 MiB free before the spawn with the child already at 1000, in none of 74 at 2 MiB or more; ADR-035 item 11). A backend `oom_score_adj` of -500 closed that gap in the review (child killed in 16 of 16 runs at about 1–1.7 MiB free), but it changes the host-level OOM order against the other containers and a compromised child could lower its own score to -500 too: owner decision (ADR-035 consequences), not applied |
+| H-34 | Running the PDF child under the ADR-029 Landlock launcher would restrict signals, ptrace, filesystem access and TCP for it, but not `prlimit(2)` on the API or the cgroup pids limit (ADR-035 consequences; not measured) | 05/06, only if the owner picks that option (RR-10) | The other ADR-035 options for RR-10 (THREAT-MODEL §6 RR-10): accept RR-10 as documented (option 1), `prctl(PR_SET_DUMPABLE, 0)` in the API at startup (option 2), an orphan sweep by the API after each PDF job (option 3). ADR-035 option 4, `oom_score_adj: -500` for the backend container, addresses RR-11 only (H-33): a compromised child can lower its own score to -500 too |
+| H-35 | Derived consequences of code execution in the PDF child (RR-10, THREAT-MODEL T-43 residual (1) and T-44) and, for the restart item, of an OOM kill of the API without a compromise (RR-11, RUNBOOK §10.3): `/run/secrets` is readable on the running stack (mode 0444, 0644 for the optional client secrets: `deploy/scripts/bootstrap.sh`); the ADR-027 peer checks cannot tell the child from the API (shared network namespace); with the worker secret and the backend's address it can call the scanner's internal API as the backend; with the SonarQube admin password it can administer SonarQube on `core`; `/proc/<API pid>/mem` is readable at Yama `ptrace_scope` 0 ([Yama](https://docs.kernel.org/admin-guide/LSM/Yama.html); refused at 1 in a review); it has direct outbound Internet access through the non-internal `egress` bridge (`deploy/compose.yaml`); a grandchild that leaves the child's process group with `setsid()` (the escape is measured in review) keeps all of this access while later analyses run, until the container restarts (no orphan sweep kills it); the backend container restarts after the API is killed (`restart: unless-stopped`). Derived from `compose.yaml`, `bootstrap.sh`, the backend Dockerfile and the kernel documentation, not measured | not planned (owner decision on RR-10) | None needed for the other items: RR-10 is assessed as if every consequence holds, and one that proves false only narrows it. The restart is the exception: if the backend does not restart after the API is killed, it stays down until the operator starts it again (`make up`, RUNBOOK §4); RR-10 and RR-11 then also include that downtime, and RUNBOOK §10.3 must tell the operator to look for a stopped backend container instead of a higher RestartCount |
 
 H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: they use named volumes.
 
@@ -92,7 +97,7 @@ H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: t
 
 | ID | Outcome | Evidence |
 |---|---|---|
-| H-06 | **Superseded (ADR-032 item 7, proposed).** Trivy's own downloader is never used: a confined standard-library fetcher pulls `trivy-db:2` through the gateway maintenance window (`mirror.gcr.io`, then `ghcr.io`, whose blobs redirect to `pkg-containers.githubusercontent.com`) and verifies the layer digest and size. It works end to end, so the build-time fallback is not needed. | `make test-tools` (DB section), `scanner/tests/test_vulndb.py` |
+| H-06 | **Superseded (ADR-032 item 7, approved 2026-12-08).** Trivy's own downloader is never used: a confined standard-library fetcher pulls `trivy-db:2` through the gateway maintenance window (`mirror.gcr.io`, then `ghcr.io`, whose blobs redirect to `pkg-containers.githubusercontent.com`) and verifies the layer digest and size. It works end to end, so the build-time fallback is not needed. | `make test-tools` (DB section), `scanner/tests/test_vulndb.py` |
 | H-09 | **Confirmed** on Community Build 26.12: public `dsp-*` project, project analysis token (create, revoke, absence by search), Compute Engine task status, issues, hotspots, measures, quality gate, project deletion. Cancelling a CE task is unit-tested only (no CE task was pending when the integration cancel ran). | `make test-tools`, `make test-int` (discard), `backend/tests/test_sonar_analysis.py`, `test_sonar_flow.py` |
 | H-10 | **Confirmed.** `-Dproject.settings=<platform file>` plus `-D` overrides: a repository `sonar-project.properties` with another host, key and `sonar.exclusions=**/*` changed nothing. | `make test-tools` (malicious repository; ST-CFG-01, ST-NET-03) |
 | H-15 | **Confirmed** on the pinned versions: Gitleaks `--redact`, `--exit-code 0`, `--max-target-megabytes`; Checkov `--soft-fail`, `--skip-download`, `--download-external-modules false`; Semgrep `--metrics off`, `--disable-version-check`, `--oss-only`. Findings never fail a tool (FT-CLS-03). | `scanner/tests/test_real_adapters.py`, `make test-tools` |
@@ -101,7 +106,7 @@ H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: t
 | H-17 | **Resolved.** Checkov analyses Ansible (FULL, 8 policies) and Azure Pipelines (REDUCED: 4 policies, jobs and stages only). Helm and Kustomize are UNAVAILABLE (no renderer). SonarQube CB analyses Kubernetes manifests but reported nothing on Helm templates or Ansible, so no coverage is claimed for them. | `make test-tools` (coverage probes) |
 | H-21 | **Confirmed for the synthetic fixtures.** With no route out and the gateway closed, every tool finished well within its timeout: vulnerable repository, Gitleaks 1 s, Semgrep 318 s, Trivy 1 s, Checkov 12 s, SonarScanner 25 s. A forced timeout is honoured (`TIMED_OUT`, no process left). | `make test-tools` |
 | H-24 | **Confirmed for the PT-03 fixture on this workstation** (4.73 GiB Docker VM, below the R-27 prerequisite): a 996 MiB snapshot (4 × 248 MiB data files, ~270k lines, IaC) peaked at 1,802 MiB in the scanner (limit 2,816 MiB, snapshot on tmpfs included) and 3,626 MiB for the stack; no OOM kill; `PARTIAL` with reasons (Gitleaks skipped the oversized files, SonarQube JS). PT-02b (~50k lines): 2,695 MiB. A source-only 1 GiB repository and a Linux host: Phase 08. | `make test-perf` |
-| H-31 | **Not tested.** ADR-030 is still Proposed, and option C (SonarJS off, reported) is in force. | — |
+| H-31 | **Not pursued.** The owner approved ADR-030 option C on 2026-12-08: SonarJS stays off and the gap is reported. | — |
 
 ### Phase 04 outcomes (2026-12-08, same workstation; evidence in the Phase 04 report)
 
@@ -114,6 +119,14 @@ H-02 (SonarQube/PostgreSQL on tmpfs) was **withdrawn** by owner decision P-02: t
 | H-14 | **Not tested: needs a real organization and tenant.** Both outcomes are documented (RUNBOOK §9.6/§9.7: PAT fallback). | — |
 | H-18 | **Confirmed for a small fixture on Docker Desktop/WSL2:** a Windows-path bind mount (read-only) is readable by the non-root scanner UID, and a write fails (`Read-only file system`). Performance on large trees is not measured (Phase 08). | `make test-sources` (local section) |
 | H-32 | **Confirmed.** The runner probe of every heavy job on `ubuntu-24.04` (image 20261129.29.1) measured kernel `7.0.0-1020-azure`, LSMs `lockdown,capability,landlock,yama,apparmor,bpf,ima,evm`, Landlock ABI 8 in an unprivileged container, cgroup v2, 15.6 GiB of memory, 3 GiB of swap and 85 GB of free disk. `sec`, `int`, `tools`, `sources` and `gate` run there (ADR-034). | heavy-tests runs 48164750395 and 48166437929 |
+
+### Phase 05 outcomes (2026-12-08/09; local results on the workstation, CI evidence on commits `ab06d52` and `3ee9225`)
+
+| ID | Outcome | Evidence |
+|---|---|---|
+| H-33 | **Measured locally and in CI on the current launch (`choom`/`prlimit`, `pdf_child`, `on_spawn`; cgroup peak 461/481/487/496/501/512 MiB locally, 434/435/435 MiB in CI; no OOM kill); locally the margin is gone; Phase 08 host pending.** Not a validated bound. CI, commit `ab06d52`, `int` group on a GitHub-hosted runner (4 CPUs, 15 GiB; heavy-tests runs 48315991609 and 48317876620): PDF in 16.6 s in both runs, `memory.peak` 434 MiB and 435 MiB of 512 MiB, no OOM kill; on commit `3ee9225` (documentation only, run 48367007105): 9.6 s, 435 MiB, no OOM kill ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9). Local, 2026-12-09, development workstation (Docker Desktop on WSL2, Docker VM 4.73 GiB). Running stack, `deploy/tests/report_check.py`, test overlay, six runs (runs 5 and 6 with the stage-5 fix, run 6 with the harness committed as `5be7ff9`), all checks passed except run 6's memory-peak check: PDF in 33.6 s, 39.4 s, 22.0 s, 22.1 s, 17.9 s and 16.7 s; the backend cgroup's `memory.peak` (cumulative since the container started, page cache included, up to two 10,000-finding analyses retained) 461 MiB, 481 MiB, 487 MiB, 496 MiB, 501 MiB and 512 MiB of 512 MiB; no OOM kill. Runs 3–6 ran after a host reboot, in the same restarted backend container, so each of their peaks covers the earlier ones; all six used the same images, whose backend code equals commit `ab06d52` except docstrings and comments in `backend/app/reporting/pdf.py`. Locally the margin is gone: run 6's stage-2 reading showed the cumulative peak at the limit, with 54 limit hits (`memory.events` `max`, read at 15:37) and no OOM kill (an environment failure of that check on a long-lived container, not gate evidence, but evidence for this hypothesis and RR-11; Phase 05 report §10.15). Outside the stack, one CPU (`docker --cpus 1`, dev image, `PdfJob` with the current launch, without `on_spawn`), four runs: render 34.6 s (the first run; its cause is not established), 19.9 s, 20.5 s and 23.1 s; child peak RSS 309 MiB, parent 114 MiB (ADR-035 item 11). **OOM preference at the limit: measured during a review only** (an ad-hoc harness in the backend image with the compose limits, not in the repository; local measurements, not validated bounds): API killed in 4 of 38 runs at about 0.8–1.5 MiB free before the spawn although the child was already at 1000, in none of 74 runs at 2 MiB free or more; with the earlier `preexec_fn` design, in 18 of 18 at about 1 MiB; with the backend at `oom_score_adj` -500 (not applied), the child was killed in 16 of 16 at about 1–1.7 MiB. No test in the repository exercises an OOM kill. | `deploy/tests/report_check.py` stage 2 (PT-06), ADR-035 item 11 |
+| H-32 | **Still holds** on the Phase 05 heavy runs (commit `ab06d52`, runs 48315991609 and 48317876620): Landlock ABI 8 in an unprivileged container, cgroup v2, 4 CPUs, 15 GiB of memory, 3 GiB of swap, Docker 28.0.4; kernel `7.0.0-1020-azure`, except the `sec` job of run 48317876620 on `7.0.0-1018-aws`. Also on run 48367007105 (commit `3ee9225`): Landlock ABI 8 on every heavy job; kernel `7.0.0-1018-aws` for `test-int` and `test-gate`, `7.0.0-1020-azure` for the others. | heavy-tests runner probe |
+| H-07 | **Not stable on this workstation.** Confirmed in Phase 01 (Docker Desktop's VM at 1048576 with no host change), but on 2026-12-09 the same VM reported 1048576 before a Windows reboot and 262144 after it, and the preflight blocked a local rebuild. The cause is not established. Hypothesis, not tested: one VM runs every WSL2 distribution and these kernel settings apply to all of them (`fs.file-max` changed in the same interval), so the earlier 1048576 may have been set by another WSL distribution's sysctl settings, not by Docker Desktop; if so, the Phase 01 outcome depended on that distribution. The owner restores it; the restore methods (RUNBOOK §6.2, from Elastic's documentation for Docker Desktop's WSL 2 backend) were not tested here. The platform never changes it. | `make preflight` ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §10.13) |
 
 ---
 
@@ -294,7 +307,7 @@ Engine leaves in `sonarqube_data/temp` after a task and after a restart (SECURIT
 
 ---
 
-## Phase 04 — Source Providers *(implemented 2026-12-08, awaiting human review; report:
+## Phase 04 — Source Providers *(approved by the owner 2026-12-08, PR #1 merged; report:
 [PHASE-04-IMPLEMENTATION-REPORT.md](reviews/PHASE-04-IMPLEMENTATION-REPORT.md))*
 
 **Objectives:** GitHub, Azure DevOps (Entra), Git URL (public/private), local directory, ZIP.
@@ -326,7 +339,7 @@ ST-PRV-01…03 (manual for real accounts), ST-EXEC-01…03.
 
 ---
 
-## Phase 05 — Reporting Engine
+## Phase 05 — Reporting Engine *(implemented on the branch, gate pending; approved to start by the owner 2026-12-08)*
 
 **Objectives:** result APIs and JSON/HTML/PDF exports with classification, coverage and limitations.
 **Dependencies:** Phase 03.
@@ -335,6 +348,153 @@ PDF with a deny-all fetcher. Streaming with `no-store`. Exports blocked during `
 **Tests:** schema validation, ST-XSS-01…04, FT-COV-03, export size/time (10k findings PDF ≤ 60 s), no stored export
 files.
 **Acceptance criteria:** FR-RES-*, FR-EXP-*, FR-COV-02/03 met. Exports make no external requests.
+
+**Implementation status (2026-12-09, branch `feat/phase-05-reporting-engine`; gate pending, not approved).** Details in
+[ADR-035](DECISIONS.md) (proposed; "item" below refers to it). Implemented with tests; the local results and the CI
+evidence on one commit are in the [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md).
+- *Tasks:*
+  - result query API: `GET /api/analyses/{id}/summary`, `.../findings` (filters, deterministic sort, pages of at most
+    500, `https:` references only), `.../tools/{tool}`; `409` before the analysis is terminal, `410` while it is
+    purged (item 2);
+  - report contract v1: `shared/dsp_common/report.py`, `shared/schemas/report-v1.schema.json` (draft 2020-12), served
+    at `GET /api/report-schema/v1`, `X-DSP-Report-Schema: 1` on every export; classification, notice, limitations,
+    tool statuses and coverage before the findings; findings ordered by the report itself (severity, path, line);
+    SonarQube links dropped and text masked again (items 1, 3 and 6);
+  - HTML (en, pt-BR): one file, Jinja2 with autoescape and `StrictUndefined`, no script, CSP meta with the hash of
+    its one stylesheet; the HTML and the PDF print the tool versions, the source and the vulnerability DB with its
+    schema version, date, download time, digest, age and staleness (FR-RES-07; item 4);
+  - PDF: WeasyPrint in a child process per export, `choom -n 1000 -- prlimit … -- python -P -m
+    app.reporting.pdf_child`: OOM score 1000 and rlimits from `exec`, no Python code between `fork` and `exec`, the
+    same values set again by the child before any third-party code loads, allowlisted environment, own session and
+    process group, deny-all fetcher that aborts the render, fail closed when a wrapper, the spawn or `confine()`
+    fails; at most 10,000 findings, most severe first, labelled when cut; rule appendix 300 × 600 characters (items 5
+    and 6);
+  - streaming with `no-store` and `attachment`, no file written, nginx `proxy_buffering off`; at most 4 exports at a
+    time, of which 1 PDF (`429 EXPORT_BUSY`); rate limit `exports` (items 7 and 8);
+  - exports blocked during `PURGING`: each export holds an `ExportLease` (`AnalysisManager.open_export`); `purge()`
+    cancels every lease, kills a running PDF child and aborts the transfer; the lease can kill the PDF child from its
+    spawn, before any input is sent; `410` during the purge, `404` after it; a client that leaves during the PDF layout
+    gets its child killed (item 7);
+  - dependencies: Jinja2 3.1.6, WeasyPrint 70.0 and what they require, hash-locked; Pango, HarfBuzz and DejaVu at
+    exact Debian versions ([VERSIONS.md](../VERSIONS.md); item 10).
+- *Tests* (the `backend/tests` files run in `make check`):
+  - schema validation: `backend/tests/test_reporting.py` and `test_report_api.py` validate the exports against the
+    published schema with `backend/tests/schema_validator.py` (item 9; FR-EXP-01); model/file drift:
+    `scanner/tests/test_contracts.py`;
+  - ST-XSS-02…04 and the PDF's no-fetch control (T-11, T-44): `backend/tests/test_report_xss.py` (hostile corpus in
+    en and pt-BR, screen and print HTML; the hostile report renders to PDF with no fetch and no socket, and any
+    resource reference aborts it; the PDF inspector inflates Flate streams and object streams, reads bytes after the
+    zlib end and decodes hex and UTF-16BE strings, each with a positive control; bare URL words are never linked).
+    `https:` references only in the exports (`test_reporting.py`) and in the findings API (`test_report_api.py`).
+    ST-XSS-01 (UI) is Phase 06;
+  - FT-COV-03 (JSON, HTML, print HTML, laid-out PDF text), FR-EXP-04, FR-RES-07 (vulnerability DB rows, en and
+    pt-BR), ST-SEC-01/02 in exports, the report order (severity, path, line, whatever order is stored), the PDF cap
+    with its banner, the 300-entry rule appendix and the 600-character description cut (on the print HTML):
+    `test_reporting.py`, `test_report_xss.py`;
+  - export limits (item 8): the `exports` rate limit (exactly 20 per minute, burst 10, that bucket only), the
+    4-export cap, the single PDF slot (during the layout and after the first chunk): `test_report_api.py`;
+  - export lifecycle (FR-EXP-05, T-43): lease refused while purging; a purge aborts a stream and kills a rendering PDF
+    child; a discard during the start kills the child at once, before `start()` returns; a lease cancelled at the
+    spawn gets the child no input; a cancelled start, a client gone (before and after the first byte) and the server
+    cancelling the stream kill the child; retention not extended; the API process opens no file for writing during
+    the exports (audit hook, with positive controls): `test_report_api.py`;
+  - the PDF child (item 5, T-44): the exact launch argv and no `preexec_fn`; OOM score 1000, the five rlimits (soft
+    equal to hard), its own session and group and the allowlisted environment, read from `/proc` while it renders and
+    already in force at the first observation of Python in it (set by the wrappers); `confine()` before any
+    third-party module or native renderer library, in a direct run of the entry point; fail closed with a missing or
+    failing wrapper, a refused spawn (a JSON `500`) or a failing `confine()`; no data can be written into a file
+    (`File too large`, the file stays absent or empty); the production command fetches nothing:
+    `test_report_api.py`;
+  - running stack: `deploy/tests/report_check.py` stages 1–5 (queries and JSON/HTML exports; 10,000-finding PDF time,
+    backend memory, files in the backend and nginx tmpfs, read-only root filesystems, retention not extended; client
+    gone during the PDF layout; discard and expiry during a PDF export, the expiry stage timed on the measured render
+    and checking from the backend log that the purge found the export in progress), in `make test-int` and the heavy
+    `int` group; stage 2 is PT-06;
+  - not tested in the repository: an OOM kill at the memory limit (H-33: review measurements only), the CPU,
+    address-space and open-file limits being reached (only checked as set), and the residual risks of the PDF child
+    (RR-10…RR-12, ADR-035 consequences).
+- *Acceptance criteria (local results, and CI results on `ab06d52` and `3ee9225`; measurements, not validated
+  bounds):*
+  - FR-RES-* (API side; FR-RES-01/02 since Phase 03), FR-EXP-01…05 and FR-COV-02/03: implemented, tests above. The UI
+    side of FR-RES-03/04 and FR-COV-03 is Phase 06.
+  - No external requests: the HTML has no URL in any attribute, link or stylesheet (reference URLs appear only as
+    text) and a CSP meta that allows only its stylesheet; the PDF fetcher refuses every URL and the render fails
+    instead of skipping the resource (ST-XSS-03).
+  - 10k findings PDF ≤ 60 s (FR-EXP-03), current launch (`choom`/`prlimit`, `pdf_child`), 2026-12-09: 33.6 s, 39.4 s,
+    22.0 s, 22.1 s, 17.9 s and 16.7 s on the running stack (six runs on the same images, with backend code equal to
+    `ab06d52` except docstrings and comments in `pdf.py`; runs 3–6 after a host reboot, in the same restarted backend
+    container, so each of their peaks covers the earlier ones); outside it, one CPU, 34.6 s on the first run (its
+    cause is not established), then 19.9 s, 20.5 s and 23.1 s; backend cgroup `memory.peak` 461 MiB, 481 MiB,
+    487 MiB, 496 MiB, 501 MiB and 512 MiB of 512 MiB, no OOM kill (H-33). Locally the margin is gone: run 6's stage-2
+    reading showed the cumulative peak at the limit, with 54 limit hits (`memory.events` `max`, read at 15:37) and no
+    OOM kill (that check failed; classified environment, Phase 05 report §10.15). In CI (commit `ab06d52`, `int` group
+    of heavy-tests runs 48315991609 and 48317876620, GitHub-hosted runner with 4 CPUs and 15 GiB): 16.6 s in both runs,
+    `memory.peak` 434 MiB and 435 MiB of 512 MiB (78 and 77 MiB of margin), no OOM kill; on `3ee9225` (run 48367007105):
+    9.6 s, 435 MiB, no OOM kill.
+  - No stored export files: no new file under the backend or nginx `/tmp` after the stage-2 PDF export; root
+    filesystems read-only. In-process, `test_report_api.py` records every path the API process opens for writing
+    during a JSON, an HTML and a PDF export (none), and the PDF child cannot write data into a file (`RLIMIT_FSIZE`
+    0).
+  - Exports and the purge (same six runs): a client gone during the PDF layout left no PDF child after 1.6 s, 2.3 s,
+    2.3 s, 1.5 s, 1.7 s and 1.5 s (in CI, 1.9 s and 1.3 s on `ab06d52`, 1.3 s on `3ee9225`); a discard and an expiry
+    during a PDF export answered `410` and left no child; in runs 5 and 6 the backend log showed that the purge found
+    the export in progress. In CI the expiry stage passed on `ab06d52` and failed on `3ee9225`: that runner rendered
+    the PDF in about 10 s, so the export ended before the first retention pass after the expiry and was delivered
+    complete. A test defect (the harness's timing assumption), fixed in `5be7ff9` (stage 5 starts the render on the
+    measured render time and asserts that the purge found the export in progress); the runs on the PR head have not
+    run yet. An expired analysis stays served until the next retention pass, up to about 5 s after the expiry plus
+    the time the passes spend purging (within FR-RET-01): the one-pass grace, an owner decision ("Open before the
+    gate" item 8 below). A discard during the start of a
+    10,000-finding PDF killed the child 0.02–0.1 ms after the purge began once the child was registered, with the
+    `410` after 13–41 ms; a purge that lands during the spawn itself kills the child as soon as the spawn returns
+    (3.3–6.3 ms at 2,000 findings, 15–37 ms at 10,000), before any input is sent (local measurements during a review,
+    ADR-035 item 7).
+  - Limits of these results: the PDF child's OOM preference at the memory limit is not absolute (RR-11, H-33, ADR-035
+    item 11); a child that runs injected code has the access listed in RR-10 (ADR-035 consequences; derived
+    consequences: H-35); and a child that asyncio fails to register after the spawn is left, with no input, until the
+    backend restarts. Each one holds about 58 MiB (measured in review) and a pid of the backend's limits, and
+    repeated occurrences accumulate, since its export frees the PDF slot (RR-12).
+- *Open before the gate:*
+  1. CI evidence on `ab06d52`: done. The fast CI and every heavy group (`int` first, then all of them) are green on
+     commit `ab06d52` (Phase 05 report §6.1). On `3ee9225` (documentation only) the fast CI is green and the heavy
+     `test-int` job failed in `report_check.py` stage 5, a test defect fixed in `5be7ff9` (Phase 05 report §10.15);
+     the PR head's runs are item 7.
+  2. Owner confirmation of ADR-035 item 1 (`schema_version`, which revises Approved ADR-011's `schemaVersion`),
+     item 6 (PDF cap: 10,000 findings, rule appendix 300 entries × 600 characters), item 10 (the dependencies that
+     ADR-011 and ADR-020 do not name, and item 5's use of util-linux `choom` and `prlimit`) and item 11 (memory
+     margin of a 10,000-finding PDF, H-33), and the owner's decision on ADR-035. For item 11, the local evidence of
+     2026-12-09 (repeated 10,000-finding renders in one long-lived backend container brought the cumulative peak to
+     the 512 MiB limit, with 54 limit hits and no OOM kill; not gate evidence) strengthens the case for choosing one
+     of its options before Phase 08; the choice is the owner's.
+  3. Owner decisions on the PDF child's residual risks, presented one by one in THREAT-MODEL §6 (owner decision
+     pending for each): RR-10 (compromised PDF renderer in the backend container; T-44 (b), T-43 (1), H-35), RR-11
+     (the API can still be the OOM victim at the backend's memory limit; T-44 (a), H-33) and RR-12 (unregistered PDF
+     child left until the backend restarts; T-43 (2)). Accept them as documented (SECURITY §5.6, THREAT-MODEL T-43
+     and T-44), or choose among the ADR-035 options: `prctl(PR_SET_DUMPABLE, 0)` in the API at startup; an orphan
+     sweep by the API after each PDF job; `oom_score_adj: -500` for the backend container (H-33); the PDF child under
+     the ADR-029 Landlock launcher (H-34, not measured). None of these options is applied; each changes a security
+     control or the container configuration and needs the owner's approval.
+  4. Owner confirmation that T-45 (bidirectional-text spoofing in exports, open and not mitigated) is deferred to the
+     Phase 06/07 review.
+  5. Owner decision on the VERSIONS.md gaps: the Debian packages' transitive dependencies are not pinned (as for the
+     scanner's git), and Pyphen's bundled hyphenation dictionaries may carry narrower licences than Pyphen's code
+     (the platform's reading is not a legal review).
+  6. Owner acknowledgement of the process deviations recorded in the Phase 05 report §10.13: regression tests in
+     later commits than their fixes, documents and dependencies committed before the decisions that cover them,
+     commit messages with superseded statements that cannot be corrected without a force-push, and `make check` run
+     on the working tree before each commit batch, not on each commit, so no branch commit before `ab06d52` is
+     recorded as passing it alone (CLAUDE.md workflow rule 2).
+  7. Not an owner decision, not run yet: on the PR head (the documentation commit that follows `5be7ff9`), the fast
+     CI, then the heavy `int` group first, then `all`, their results recorded in PR #2; then, only if they are all
+     green on that commit, PR #2 from draft to ready (CLAUDE.md workflow rule 11). No merge. The runs on `3ee9225`
+     (the earlier head) were not all green (item 1).
+  8. Owner decision on the one-pass retention grace (Phase 05 report §10.15; not a defect under FR-RET-01): `get()`
+     and `open_export` do not check `retention_expires_at`, so an expired analysis (its results and its exports) stays
+     served until the next retention pass, up to about 5 s after the expiry plus the time the passes spend purging other
+     analyses (about 0.35 s each with a SonarQube cleanup), while `retention_seconds_left` reads 0. Document it (RUNBOOK
+     §10.2 records it as observed behaviour), or fail closed at `retention_expires_at` (a product change).
+
+  The [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §14 lists the same items.
 
 ---
 

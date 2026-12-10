@@ -6,6 +6,7 @@
 !backend/app
 !backend/tests
 !shared/dsp_common
+!shared/schemas/report-v1.schema.json
 **/__pycache__
 **/*.pyc
 **/.pytest_cache

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}"{% if print %} class="print"{% endif %}>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{ csp }}">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="{{ r.generator.name }} {{ r.generator.version }}">
+<title>{{ t("title") }} {{ r.analysis.id[:12] }}</title>
+<style>{{ css }}</style>
+</head>
+<body>
+<header class="report">
+<h1>{{ t("title") }}</h1>
+<dl>
+<dt>{{ t("analysis_id") }}</dt><dd class="mono">{{ r.analysis.id }}</dd>
+<dt>{{ t("generated") }}</dt><dd>{{ when(r.generated_at) }}</dd>
+<dt>{{ t("generator") }}</dt><dd>{{ r.generator.name }} {{ r.generator.version }} &middot; schema v{{ r.schema_version }}</dd>
+</dl>
+</header>
+
+<section id="classification">
+<h2>{{ t("classification") }}</h2>
+<div class="banner banner-{{ r.analysis.state }}">
+<p class="state">{{ t("state." ~ r.analysis.state) }}</p>
+<p>{{ t("complete_yes") if r.analysis.complete else t("complete_no") }}</p>
+{% if r.analysis.error_code %}<p>{{ t("error_code") }}: <span class="mono">{{ r.analysis.error_code }}</span></p>{% endif %}
+</div>
+<div class="notice">
+<p><strong>{{ t("notice") }}</strong></p>
+<p>{{ r.notice }}</p>
+<p>{{ t("not_certification") }}</p>
+</div>
+</section>
+
+<section id="limitations">
+<h2>{{ t("limitations") }} ({{ r.limitations | length }})</h2>
+{% if r.truncated %}<p class="flag">{{ t("truncated") }}</p>{% endif %}
+{% if r.limitations %}
+<ul class="limitations">
+{% for item in r.limitations %}<li>{{ item }}</li>
+{% endfor %}
+</ul>
+{% else %}<p>{{ t("no_limitations") }}</p>{% endif %}
+<p class="muted small">{{ t("tool_text_note") }}</p>
+</section>
+
+<section id="tools">
+<h2>{{ t("tools") }}</h2>
+<table>
+<thead><tr><th>{{ t("tool") }}</th><th>{{ t("status") }}</th><th>{{ t("version") }}</th><th>{{ t("duration") }}</th><th>{{ t("findings_count") }}</th><th>{{ t("details") }}</th></tr></thead>
+<tbody>
+{% for tool in r.tools %}<tr>
+<td>{{ tool.display_name }}<br><span class="mono muted">{{ tool.id }}</span></td>
+<td><span class="status status-{{ tool.status.value }}">{{ t("status." ~ tool.status.value) }}</span>{% if tool.reason %}<br><span class="small">{{ tool.reason }}</span>{% endif %}</td>
+<td class="mono">{{ tool.version or "-" }}</td>
+<td>{% if tool.started_at and tool.finished_at %}{{ "%.1f" | format(tool.finished_at - tool.started_at) }} {{ t("seconds") }}<br><span class="small muted">{{ when_epoch(tool.started_at) }}</span>{% else %}-{% endif %}</td>
+<td>{{ tool.findings }}</td>
+<td class="small">{% for key, value in tool.metadata | dictsort %}<span class="mono">{{ key }}</span>: {{ value }}<br>{% endfor %}{% for note in tool.notes %}{{ note }}<br>{% endfor %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</section>
+
+<section id="coverage">
+<h2>{{ t("coverage") }}</h2>
+{% if r.coverage %}
+<table>
+<thead><tr><th>{{ t("tool") }}</th><th>{{ t("category") }}</th><th>{{ t("subject") }}</th><th>{{ t("level") }}</th><th>{{ t("reason") }}</th></tr></thead>
+<tbody>
+{% for row in r.coverage %}<tr><td class="mono">{{ row.tool }}</td><td>{{ t("category." ~ row.category.value) }}</td><td>{{ row.subject }}</td><td><span class="level level-{{ row.level.value }}">{{ t("level." ~ row.level.value) }}</span></td><td class="small">{{ row.reason or "" }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p>{{ t("no_coverage") }}</p>{% endif %}
+</section>
+
+<section id="analysis">
+<h2>{{ t("metadata") }}</h2>
+<dl class="kv">
+<dt>{{ t("source") }}</dt><dd>{{ t("source." ~ r.source.kind) }}</dd>
+{% if r.source.url %}<dt>URL</dt><dd class="mono">{{ r.source.url }}</dd>{% endif %}
+{% if r.source.owner %}<dt>GitHub</dt><dd class="mono">{{ r.source.owner }}/{{ r.source.repo }}</dd>{% endif %}
+{% if r.source.organization %}<dt>Azure DevOps</dt><dd class="mono">{{ r.source.organization }} / {{ r.source.project }} / {{ r.source.repository }}</dd>{% endif %}
+{% if r.source.alias %}<dt>{{ t("source.local") }}</dt><dd class="mono">{{ r.source.alias }}{% if r.source.path %}/{{ r.source.path }}{% endif %}</dd>{% endif %}
+{% if r.source.kind in ("git", "github", "azure-devops") %}<dt>{{ t("ref") }}</dt><dd class="mono">{{ r.source.ref or t("default_ref") }}</dd>
+<dt>{{ t("history_scan") }}</dt><dd>{{ t("yes") if r.source.history else t("no") }}</dd>{% endif %}
+<dt>{{ t("created") }}</dt><dd>{{ when(r.analysis.created_at) }}</dd>
+<dt>{{ t("finished") }}</dt><dd>{{ when(r.analysis.finished_at) }}</dd>
+<dt>{{ t("duration") }}</dt><dd>{{ "%.1f" | format(r.analysis.duration_seconds) }} {{ t("seconds") }}</dd>
+<dt>{{ t("retention") }}</dt><dd>{{ when(r.analysis.retention_expires_at) }}</dd>
+</dl>
+{% if r.inventory %}
+<h3>{{ t("inventory") }}</h3>
+<dl class="kv">
+<dt>{{ t("files") }}</dt><dd>{{ r.inventory.files }}</dd>
+<dt>{{ t("bytes") }}</dt><dd>{{ r.inventory.bytes }}</dd>
+{% for label, table in (("languages", r.inventory.languages), ("ecosystems", r.inventory.ecosystems), ("iac", r.inventory.iac), ("signals", r.inventory.signals)) %}{% if table %}<dt>{{ t(label) }}</dt><dd>{% for key, value in table | dictsort %}{{ key }} ({{ value }}){% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
+{% endfor %}
+</dl>
+{% endif %}
+{% if r.vulnerability_db %}
+<h3>{{ t("vulndb") }}</h3>
+<dl class="kv">
+<dt>{{ t("vulndb_schema") }}</dt><dd>{{ r.vulnerability_db.schema_version if r.vulnerability_db.schema_version is not none else "-" }}</dd>
+<dt>{{ t("vulndb_updated") }}</dt><dd>{{ r.vulnerability_db.updated_at or "-" }}</dd>
+<dt>{{ t("vulndb_downloaded") }}</dt><dd>{{ r.vulnerability_db.downloaded_at or "-" }}</dd>
+<dt>{{ t("vulndb_digest") }}</dt><dd class="mono">{{ r.vulnerability_db.digest or "-" }}</dd>
+<dt>{{ t("vulndb_age") }}</dt><dd>{{ "%.1f" | format(r.vulnerability_db.age_hours) if r.vulnerability_db.age_hours is not none else "-" }}</dd>
+<dt>{{ t("vulndb_stale") }}</dt><dd>{{ t("yes") if r.vulnerability_db.stale else t("no") }}</dd>
+</dl>
+{% endif %}
+{% if r.sonarqube %}
+<h3>{{ t("sonarqube") }}</h3>
+<dl class="kv">
+<dt>{{ t("quality_gate") }}</dt><dd>{{ r.sonarqube.quality_gate or "-" }}</dd>
+{% if r.sonarqube.measures %}<dt>{{ t("measures") }}</dt><dd>{% for key, value in r.sonarqube.measures | dictsort %}<span class="mono">{{ key }}</span> {{ value }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
+</dl>
+<p class="muted small">{{ t("sonar_link_note") }}</p>
+{% endif %}
+</section>
+
+<section id="summary">
+<h2>{{ t("summary") }}</h2>
+<table class="bars">
+<thead><tr><th>{{ t("severity") }}</th><th>{{ t("findings_count") }}</th><th></th></tr></thead>
+<tbody>
+{% for sev in severities %}{% set n = r.summary.by_severity[sev] %}<tr><td class="label"><span class="sev sev-{{ sev }}">{{ t("severity." ~ sev) }}</span></td><td class="count">{{ n }}</td><td><div class="bar"><span class="fill-{{ sev }} w{{ pct(n, r.summary.total) }}"></span></div></td></tr>
+{% endfor %}
+<tr><td class="label"><strong>{{ t("total") }}</strong></td><td class="count"><strong>{{ r.summary.total }}</strong></td><td></td></tr>
+</tbody>
+</table>
+<dl class="kv">
+<dt>{{ t("kind") }}</dt><dd>{% for key, value in r.summary.by_kind.items() %}{{ t("kind." ~ key.value) }} ({{ value }}){% if not loop.last %}, {% endif %}{% else %}-{% endfor %}</dd>
+<dt>{{ t("category") }}</dt><dd>{% for key, value in r.summary.by_category.items() %}{{ t("category." ~ key.value) }} ({{ value }}){% if not loop.last %}, {% endif %}{% else %}-{% endfor %}</dd>
+<dt>{{ t("tool") }}</dt><dd>{% for key, value in r.summary.by_tool.items() %}<span class="mono">{{ key }}</span> ({{ value }}){% if not loop.last %}, {% endif %}{% else %}-{% endfor %}</dd>
+<dt>{{ t("suppressed") }}</dt><dd>{{ r.summary.suppressed_in_source }}</dd>
+<dt>{{ t("multi_tool") }}</dt><dd>{{ r.summary.multi_tool }}</dd>
+</dl>
+</section>
+
+<section id="findings">
+<h2>{{ t("findings") }} ({{ r.summary.total }})</h2>
+{% if not r.findings %}<p>{{ t("no_findings") }}</p>{% endif %}
+{% if print %}
+{% if findings_more %}<p class="banner banner-PARTIAL">{{ t("pdf_findings_cut") | replace("{shown}", findings | length) | replace("{total}", r.findings | length) }}</p>{% endif %}
+{% for f in findings %}<p class="f">{{ t("severity." ~ f.severity.value) | upper }} &middot; {{ f.title }}
+{{ f.location.path }}{% if f.location.start_line %}:{{ f.location.start_line }}{% endif %} &middot; {{ t("kind." ~ f.kind.value) }} &middot; {% for s in f.sources %}{{ s.tool }} {{ s.tool_rule_id }}{% if not loop.last %}, {% endif %}{% endfor %}{% if f.cwe %} &middot; {{ f.cwe | join(", ") }}{% endif %}{% if f.cve %} &middot; {{ f.cve | join(", ") }}{% endif %}{% if f.package %} &middot; {{ f.package.name }} {{ f.package.version }}{% if f.package.fixed_version %} ({{ t("fixed_in") }} {{ f.package.fixed_version }}){% endif %}{% endif %}{% if f.secret_hint %} &middot; {{ t("secret_hint") }}: {{ f.secret_hint }}{% endif %}{% if f.suppressed_in_source %} &middot; {{ t("suppressed_flag") }}{% endif %}</p>
+{% endfor %}
+{% if rules %}
+<h3>{{ t("description") }} &middot; {{ t("rule") }}</h3>
+<p class="muted small">{{ t("description_cut") }}</p>
+{% for rule in rules %}<p class="rule"><b>{{ rule.label }}</b>: {{ rule.text }}</p>
+{% endfor %}
+{% if rules_more %}<p class="rule muted">+{{ rules_more }} &middot; {{ t("description_cut") }}</p>{% endif %}
+{% endif %}
+{% else %}
+{% for f in r.findings %}<details class="finding">
+<summary><span class="sev sev-{{ f.severity.value }}">{{ t("severity." ~ f.severity.value) }}</span> <span class="title">{{ f.title }}</span><span class="mono muted loc">{{ f.location.path }}{% if f.location.start_line %}:{{ f.location.start_line }}{% endif %}</span></summary>
+<div class="body">
+<dl class="kv">
+<dt>{{ t("kind") }}</dt><dd>{{ t("kind." ~ f.kind.value) }} &middot; {{ t("category." ~ f.category.value) }}</dd>
+<dt>{{ t("location") }}</dt><dd class="mono">{{ f.location.path }}{% if f.location.start_line %}:{{ f.location.start_line }}{% if f.location.end_line and f.location.end_line != f.location.start_line %}-{{ f.location.end_line }}{% endif %}{% endif %}</dd>
+<dt>{{ t("rule") }}</dt><dd>{% for s in f.sources %}<span class="mono">{{ s.tool }} {{ s.tool_version }} &middot; {{ s.tool_rule_id }}</span>{% if s.tool_severity %} &middot; {{ t("tool_severity") }}: {{ s.tool_severity }}{% endif %}<br>{% endfor %}</dd>
+{% if f.cwe %}<dt>{{ t("cwe") }}</dt><dd>{{ f.cwe | join(", ") }}</dd>{% endif %}
+{% if f.cve %}<dt>{{ t("cve") }}</dt><dd>{{ f.cve | join(", ") }}</dd>{% endif %}
+{% if f.package %}<dt>{{ t("package") }}</dt><dd class="mono">{{ f.package.ecosystem }}: {{ f.package.name }} {{ f.package.version }}{% if f.package.fixed_version %} ({{ t("fixed_in") }} {{ f.package.fixed_version }}){% endif %}</dd>{% endif %}
+{% if f.secret_hint %}<dt>{{ t("secret_hint") }}</dt><dd>{{ f.secret_hint }}</dd>{% endif %}
+{% if f.description %}<dt>{{ t("description") }}</dt><dd>{{ f.description }}</dd>{% endif %}
+{% if f.references %}<dt>{{ t("references") }}</dt><dd class="mono">{% for ref in f.references %}{{ ref }}<br>{% endfor %}</dd>{% endif %}
+</dl>
+{% if f.suppressed_in_source %}<p class="flag">{{ t("suppressed_flag") }}</p>{% endif %}
+</div>
+</details>
+{% endfor %}
+{% endif %}
+</section>
+
+<footer class="report">
+<p class="small muted">{{ t("masking") }}</p>
+<p class="small muted">{{ t("not_certification") }} {{ r.generator.name }} {{ r.generator.version }}</p>
+</footer>
+</body>
+</html>

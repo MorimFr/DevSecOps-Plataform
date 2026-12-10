@@ -155,7 +155,10 @@ MAX_SYNTHETIC_FILE_CHARS: Final = 4_000_000
 
 
 class Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # Serialization-mode schemas (the report export, FR-EXP-01) describe written documents, so
+    # a field that always appears, defaults included, is required there. Validation-mode
+    # schemas (every other file in shared/schemas) are unaffected.
+    model_config = ConfigDict(extra="forbid", json_schema_serialization_defaults_required=True)
 
 
 class ToolSelection(Contract):
