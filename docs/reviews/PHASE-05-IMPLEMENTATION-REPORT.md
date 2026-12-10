@@ -18,6 +18,10 @@
 > - Author: AI assistant, for owner review.
 > - Scope: the owner's Phase 05 brief (result query API, JSON export with JSON Schema v1, HTML in EN and PT-BR, PDF,
 >   export lifecycle, tests, VERSIONS.md, completion gate) and the global constraints.
+> - **Addendum, 2026-12-10 (§15).** After this report was written, the PR head's runs came back green on `684d09d`,
+>   the owner approved the gate (2026-12-09) and merged PR #2 (2026-12-10). The text below is kept as written on
+>   2026-12-09, except one sentence corrected in §10 item 10 (see §15): where it says "pending", "not run yet",
+>   "proposed" or "not merged", read §15.
 
 > **How the results were produced**
 > - The green gate results so far (§6.1) come from **one commit, `ab06d52`**: the fast CI and the heavy groups on
@@ -791,7 +795,8 @@ Control → code → tests → check on the running stack. Group results: §6.1.
      - RR-12: a child that asyncio fails to register is left, with no input, until the backend restarts (about
        58 MiB and one pid each).
 10. **Not tested in the repository:** an OOM kill at the limit; the CPU, address-space and open-file limits being
-    reached (only checked as set); the RR-10 residuals; RR-12. They were measured only in ad-hoc review harnesses.
+    reached (only checked as set); the RR-10 residuals; RR-12. The OOM kill, the RR-10 residuals and RR-12 were
+    measured only in ad-hoc review harnesses; no measurement of the three limits being reached is recorded.
 11. **Additions not in the brief, all in the proposed ADR-035:**
     - item 8: the `exports` rate limit (20 per minute, burst 10), at most 4 exports at once of which 1 PDF, the
       256 MiB PDF input cap and the 120 s timeout;
@@ -1277,3 +1282,44 @@ H-11…H-14), the Phase 04 report's condition 2 (owner action).
 
 Phase 06 has not started and needs explicit approval. It starts only after the owner approves the Phase 05 gate and
 merges PR #2, on its own branch `feat/phase-06-frontend-ux`.
+
+## 15. Addendum (2026-12-10): gate runs, approval and owner decisions
+
+This section was added after the gate. Sections 1–14 are unchanged, except one corrected sentence in §10 item 10
+(below).
+
+**Runs on the PR head, `684d09d`** (the documentation commit after `5be7ff9`; §6.1 lists it as "Not run yet"):
+
+| Group | Where | Result |
+|---|---|---|
+| Fast CI: `make check` and Gitleaks over the full history | GitHub | **Green** (workflow `ci`, run 48383565142) |
+| `test-int` alone | GitHub | **Green** (heavy-tests run 48383551116): 208 PASS, 0 FAIL |
+| `test-sec`, `test-int`, `test-tools`, `test-sources`, `test-gate`, in `all` | GitHub | **Green** (heavy-tests run 48385449012): `sec` 234, `int` 208, `tools` 122, `sources` 70, `gate` 36 PASS, each with 0 FAIL |
+
+In the two `test-int` runs the 10,000-finding PDF took 9.8 s and 10.2 s, with the backend's `memory.peak` at 435 MiB
+of 512 MiB and no OOM kill; `report_check.py` stage 5 passed on its first attempt in both. So the fast CI and every
+heavy group are green on one commit, `684d09d` (CLAUDE.md workflow rule 11). These results were recorded on PR #2
+after the merge (its description and one comment). `test-browser` and `test-perf` stay local (ADR-034); no run of
+them on `684d09d` is recorded.
+
+**Gate.** The owner approved the Phase 05 gate on 2026-12-09 and merged PR #2 on 2026-12-10 (02:23 UTC; merge commit
+`df09a4f`; the tree of `main` equals the tree of `684d09d`). Phase 06 has been in progress since 2026-12-10, on
+`feat/phase-06-frontend-ux`.
+
+**Owner decisions (2026-12-09), against the conditions of §14:**
+
+| §14 item | Decision |
+|---|---|
+| 1. ADR-035 | **Approved as proposed.** The memory margin stays hypothesis H-33, to be measured on the reference host in Phase 08; no compose change |
+| 2. RR-10 | **Not accepted as it is.** ADR-035 options 2, 3 and 5 (`prctl(PR_SET_DUMPABLE, 0)` in the API, the orphan sweep after each PDF job, the PDF child under the ADR-029 Landlock launcher, the last one subject to H-34) are to be implemented in Phase 07, with their own ADR and tests. None is applied yet |
+| 3. RR-11 | **Accepted on condition** that H-33 holds on the reference host (Phase 08) |
+| 4. RR-12 | **Accepted** with the RUNBOOK §10.3 check |
+| 5. T-45 | **Not confirmed.** Its deferral is still open; T-45 stays open and not mitigated |
+| 6. VERSIONS.md gaps | **Confirmed as known gaps** until the Phase 09 licence review: the transitive Debian packages are not pinned, and the licences of Pyphen's dictionaries are not legally reviewed |
+| 7. Process deviations (§10.13) | **Not acknowledged.** Still open |
+| 8. One-pass retention grace | **Fail closed at the expiry.** From `retention_expires_at` the analysis and its exports answer as expired, even before the retention pass purges them: a backend change on the Phase 06 branch, with its own test, to be recorded as a new ADR-036 (it refines ADR-035 item 7). Not implemented yet |
+
+**Correction.** §10 item 10 said of everything it lists, "They were measured only in ad-hoc review harnesses". That
+is true of the OOM kill, the RR-10 residuals and RR-12. It is not true of the CPU, address-space and open-file limits
+being reached: no measurement of them is recorded, in review or elsewhere; they are only checked as set (SECURITY
+§5.6, THREAT-MODEL T-44, RUNBOOK §10.5, TESTING-STRATEGY §6). The sentence is corrected in place.

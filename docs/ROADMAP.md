@@ -1,15 +1,15 @@
 # Roadmap
 
-> Status (2026-12-09): **Phases 00–04 approved by the owner** (Phase 04 PR #1 merged; ADR-030 option C and ADR-031…033
-> approved, RR-9 accepted; GitHub/Azure DevOps still need real registrations for ST-PRV-03 and H-11…H-14). Project CI on
-> GitHub Actions approved by the owner (ADR-034, revises Q-07). **Phase 05 — Reporting Engine in progress** under the
-> owner's Phase 05 & 06 brief: implemented on its branch and under review (result queries, report contract v1,
-> JSON/HTML/PDF exports through the API; ADR-035 proposed); the fast CI and every heavy group are green on one commit
-> (`ab06d52`); the runs on the PR head (after the stage-5 harness fix `5be7ff9`) are pending, and so is the owner's
-> gate review. Phase 06 does not start before the Phase 05 gate is approved and its PR merged. Each phase ends with a
-> gate that requires explicit human approval; the owner's brief allowed Phase 04 to start once the Phase 03 technical
-> gate passed. Detailed per-phase content:
-> [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
+> Status (2026-12-10): **Phases 00–05 approved by the owner** (Phase 05 gate approved 2026-12-09, PR #2 merged
+> 2026-12-10; the fast CI and every heavy group green on its head `684d09d`; ADR-030 option C and ADR-031…035
+> approved; RR-9, RR-11 and RR-12 accepted with their conditions; RR-10 not accepted as it is: ADR-035 options 2, 3
+> and 5 are to be implemented in Phase 07 with their own ADR and tests, not applied yet; GitHub/Azure DevOps still
+> need real registrations for ST-PRV-03 and H-11…H-14). Project CI on GitHub Actions approved by the owner (ADR-034,
+> revises Q-07). **Phase 06 — Frontend & UX in progress** since 2026-12-10, after the owner approved the Phase 05
+> gate (2026-12-09) and merged PR #2, under the owner's Phase 05 & 06 brief, on `feat/phase-06-frontend-ux`. Phase 07
+> does not start before the Phase 06 gate is approved and its PR merged. Each phase ends with a gate that requires
+> explicit human approval; the owner's brief allowed Phase 04 to start once the Phase 03 technical gate passed.
+> Detailed per-phase content: [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md).
 
 ## 1. Phases
 
@@ -22,7 +22,7 @@
 | 04 | Source Providers | GitHub, Azure DevOps, Git URL, local directory, ZIP | 02 (03 for E2E) |
 | 05 | Reporting Engine | Result APIs, JSON/HTML/PDF with coverage and limitations | 03 |
 | 06 | Frontend & UX | Complete UI, i18n, themes | 04, 05 |
-| 07 | Security & Privacy | Full verification of controls, remote SSH-tunnel deployment, erasure procedures | 06 |
+| 07 | Security & Privacy | Full verification of controls, remote SSH-tunnel deployment, erasure procedures, PDF child hardening (RR-10) | 06 |
 | 08 | Validation & Testing | E2E, performance, egress audit, platform matrix (Windows/WSL2, Linux, VPS, Azure) | 07 |
 | 09 | Release v1.0.0 | Reproducible release, pt-BR user guide | 08 |
 

@@ -8,13 +8,16 @@ A private, self-hosted, Docker-first DevSecOps platform. It runs SonarQube Commu
 and Checkov on demand and consolidates the results in a React UI. Read [README.md](README.md), then
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/COVERAGE-MATRIX.md](docs/COVERAGE-MATRIX.md).
 
-**Current phase: 05 — Reporting Engine, in progress** on `feat/phase-05-reporting-engine` (Phases 00–04 approved;
-Phase 04 PR #1 merged 2026-12-08; ADR-030 approved as option C, ADR-031…034 approved, RR-9 accepted with the UI
-notice as its condition). ADR-035 (reporting-engine details) is proposed and awaits the owner's decision. Phase 06
-(Frontend & UX) starts only after the owner approves the Phase 05 gate and merges its PR, on its own branch
-`feat/phase-06-frontend-ux`. See
-[docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md),
-[docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md) and
+**Current phase: 06 — Frontend & UX, in progress** on `feat/phase-06-frontend-ux` since 2026-12-10, after the owner
+approved the Phase 05 gate (2026-12-09) and merged PR #2 (Phases 00–05 approved; ADR-035 approved as proposed; RR-9
+accepted with the UI notice as its condition, to be delivered in this phase; RR-11 accepted on condition that H-33
+holds on the reference host, RR-12 accepted with the RUNBOOK §10.3 check; RR-10 not accepted as it is: ADR-035
+options 2, 3 and 5 are to be implemented in Phase 07 with their own ADR and tests, not applied yet). The owner
+decided on 2026-12-09 that retention fails closed at the expiry: to be implemented on this branch under a new
+ADR-036, not implemented yet. Still open with the owner: the deferral of T-45 and the process deviations of the
+Phase 05 report §10.13. Phase 07 (Security & Privacy) starts only after the owner approves the Phase 06 gate and
+merges its PR, on its own branch. See
+[docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md](docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md) and
 [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
 
 ## Process rules (non-negotiable)
@@ -79,7 +82,7 @@ Workflows use minimal `permissions`, actions pinned by commit SHA and no reposit
   (ADR-028 option C). The platform origin never proxies SonarQube (it redirects) and the SonarQube origin never serves
   the platform API; the backend accepts only the platform's Host/Origin. SonarQube is served only while the backend's
   gate is open and no cleanup is pending (fail closed); the proxy is GET/HEAD only, credential-free, without CORS.
-- Tool processes run under a Landlock ruleset (ADR-029, proposed): never weaken it, never run a tool unconfined.
+- Tool processes run under a Landlock ruleset (ADR-029): never weaken it, never run a tool unconfined.
 - Cleanups are confirmed, never assumed: SonarQube deletions by search, workspace wipes by `lexists`; an unconfirmed
   cleanup is reported (`PENDING`/`FAILED`) and retried. The egress gateway is closed only when every tunnel is
   confirmed closed.

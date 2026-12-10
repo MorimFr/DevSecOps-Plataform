@@ -12,9 +12,8 @@
 > - **Phase 04** (source providers): browser sessions, GitHub App and Microsoft Entra (MSAL) sign-in with a
 >   read-only allowlisted client, Git URL clone through the acquisition window, safe ZIP extractor, read-only local
 >   directories (§4.4, §10, ADR-033).
-> - **Phase 05** (reporting engine, on branch `feat/phase-05-reporting-engine`): result queries, report contract v1
->   with its JSON Schema, JSON/HTML/PDF exports streamed on demand, PDF in a confined child process (§4.1, §5.5,
->   ADR-035).
+> - **Phase 05** (reporting engine): result queries, report contract v1 with its JSON Schema, JSON/HTML/PDF exports
+>   streamed on demand, PDF in a confined child process (§4.1, §5.5, ADR-035).
 >
 > The UI is not implemented yet (Phase 06). Reports: [Phase 01](reviews/PHASE-01-IMPLEMENTATION-REPORT.md),
 > [Phase 02](reviews/PHASE-02-IMPLEMENTATION-REPORT.md), [Phase 03](reviews/PHASE-03-IMPLEMENTATION-REPORT.md),

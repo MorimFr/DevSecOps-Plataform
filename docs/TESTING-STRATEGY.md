@@ -1,6 +1,6 @@
 # Testing Strategy
 
-> Status: **Phase 05 revision (2026-12-09)**. Test IDs below are referenced by
+> Status: **Phase 06 revision (2026-12-10)**. Test IDs below are referenced by
 > [THREAT-MODEL.md](THREAT-MODEL.md) §5 and by the acceptance criteria in
 > [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md). Tests run locally and in the project CI (ADR-034, §9): the fast
 > checks on every pull request, the heavy groups by manual dispatch.
@@ -379,9 +379,11 @@ GitHub-hosted runner (4 CPUs, 15 GiB; the backend at its own 1 CPU and 512 MiB).
 and 1.3 s after the client left. On commit `3ee9225` (documentation only; heavy-tests run 48367007105): PT-06 9.6 s,
 `memory.peak` 435 MiB, no OOM kill, stage 3 1.3 s, but stage 5 failed: that runner rendered the PDF in about 10 s, so
 the export ended before the first retention pass after the expiry and was delivered complete. A test defect (the
-harness's timing assumption), fixed in `5be7ff9`; the runs on the PR head have not run yet. Details in the
-[Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9 and §10.15; the reference host is
-Phase 08 (H-33).
+harness's timing assumption), fixed in `5be7ff9`. On the gate commit `684d09d` (heavy-tests runs 48383551116, `int`,
+and 48385449012, `all`): PT-06 9.8 s and 10.2 s, `memory.peak` 435 MiB of 512 MiB in both, no OOM kill, and stage 5
+passed on its first attempt in both. Details in the
+[Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9, §10.15 and its gate addendum; the
+reference host is Phase 08 (H-33).
 
 ## 7. Adapter test protocol (per tool and pinned version)
 

@@ -11,7 +11,7 @@
 |---|---|---|---|---|
 | SonarQube Community Build | `sonarqube:26.12.0.136340-community` | `sha256:94ee8e7807f7eabc591eb00000a71d6d4e13327e631a3af0cd9b8abe2d3d6be6` | `deploy/compose.yaml` | Latest 26.x (published 2026-12-04). Java `jdk-25.0.5.1+2`, Ubuntu 24.04 base. |
 | PostgreSQL | `postgres:17.12-alpine3.24` | `sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73` | `deploy/compose.yaml`, `deploy/scripts/lib.sh` (kernel probe) | PostgreSQL 15–18 supported from CB 26.8 [1]. |
-| nginx (frontend runtime) | `nginx:1.30.8-alpine3.24` | `sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3` | `frontend/Dockerfile` | Official image run as UID 101 (ADR-026, proposed). `nginxinc/nginx-unprivileged` was at 1.30.6, affected by CVE-2026-123007, -123633, -121810, -123634, -113425, -125283, -118899, -120967 (fixed in 1.30.7) [2]. |
+| nginx (frontend runtime) | `nginx:1.30.8-alpine3.24` | `sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3` | `frontend/Dockerfile` | Official image run as UID 101 (ADR-026). `nginxinc/nginx-unprivileged` was at 1.30.6, affected by CVE-2026-123007, -123633, -121810, -123634, -113425, -125283, -118899, -120967 (fixed in 1.30.7) [2]. |
 | Python (backend, scanner) | `python:3.13.18-slim-trixie` | `sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7` | `backend/Dockerfile`, `scanner/Dockerfile` | Debian 13. |
 | Node (frontend build stage only) | `node:24.23.0-alpine3.24` | `sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c` | `frontend/Dockerfile` | Not present at runtime. |
 
@@ -89,6 +89,9 @@ what they require. Hashes in `backend/requirements.lock`; licences as declared i
 
 `cffi` 2.1.1 (WeasyPrint's binding to Pango) is already in the Phase 04 set.
 
+Pyphen's bundled hyphenation dictionaries may carry narrower licences than its code; this reading is not a legal
+review. A known gap until the Phase 09 licence review (owner, 2026-12-09).
+
 `opentelemetry-api` is a transitive dependency of FastAPI 0.165. Without an SDK and exporter it is a no-op: nothing is
 emitted, and the backend has no exporter configured (no telemetry, CLAUDE.md).
 
@@ -146,7 +149,9 @@ git): apt resolves them from the archive at build time. Licences as the Debian c
 for the package's main files (`/usr/share/doc/<package>/copyright`, read 2026-12-09): the `Files: *` stanza of the
 machine-readable (DEP-5) files; libfontconfig1's file is free-form text with no `Files:` stanza, and its licence is
 read from the permission notice in it. Single files can carry other licences listed there. The platform uses them
-unmodified, as shared libraries, a font and programs it runs. This is the project's reading, not a legal review.
+unmodified, as shared libraries, a font and programs it runs. This is the project's reading, not a legal review. The
+owner confirmed on 2026-12-09 that the unpinned transitive packages stay a known gap until the Phase 09 licence
+review.
 
 | Package | Version | Licence | Notes |
 |---|---|---|---|

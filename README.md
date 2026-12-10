@@ -3,13 +3,15 @@
 A private, lightweight, modular, **self-hosted** and **Docker-first** platform that runs security and code-quality
 analyses on demand and consolidates the results of several tools in one web interface.
 
-> **Status: Phase 05 — Reporting Engine implemented on its branch, under review** (`feat/phase-05-reporting-engine`).
-> Result queries and the JSON, HTML and PDF exports (report schema v1) are available through the API; the web UI
-> arrives in Phase 06. ADR-035 (reporting-engine details) is proposed. **Phases 00–04 are approved**
-> ([Phase 04 report](docs/reviews/PHASE-04-IMPLEMENTATION-REPORT.md)): ZIP upload, Git URL and local directories work
-> end to end through the API. GitHub and Azure DevOps sign-in are implemented and tested against fakes and the real
-> MSAL library, but **not yet validated with real registrations** (owner action, RUNBOOK §9.5–9.6). ADR-030 (option
-> C: SonarJS off, reported), ADR-031…034 approved; RR-9 accepted.
+> **Status: Phase 06 — Frontend & UX in progress** (branch `feat/phase-06-frontend-ux`) since 2026-12-10, after the
+> owner approved the Phase 05 gate (2026-12-09) and merged PR #2. **Phases 00–05 are approved**
+> ([Phase 05 report](docs/reviews/PHASE-05-IMPLEMENTATION-REPORT.md)): result queries and the JSON, HTML and PDF
+> exports (report schema v1) are available through the API, and ZIP upload, Git URL and local directories work end to
+> end through it. GitHub and Azure DevOps sign-in are implemented and tested against fakes and the real MSAL library,
+> but **not yet validated with real registrations** (owner action, RUNBOOK §9.5–9.6). ADR-030 (option C: SonarJS off,
+> reported) and ADR-031…035 approved; RR-9, RR-11 and RR-12 accepted with their conditions; RR-10 is not accepted as
+> it is: ADR-035 options 2, 3 and 5 are to be implemented in Phase 07 with their own ADR and tests, not applied yet.
+> The web UI is being built in this phase.
 
 ## What it does
 
