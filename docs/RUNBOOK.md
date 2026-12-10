@@ -185,8 +185,8 @@ setting does not persist), plus the `.wslconfig` memory/swap notes above. No Doc
 | SonarQube restarts once after `SonarQube is operational`; log shows `Fail to unzip plugin … No space left on device` | Temp directory too small (fixed in Phase 01: `SONAR_PATH_TEMP` is inside `sonarqube_data`) | Check `deploy/compose.yaml` was not changed back to a tmpfs temp |
 | `make up`: `application not healthy after 7m0s` on the first start | Cold initialisation slower than the wait on a loaded host (observed: 12 min with ~0.2 GB free host RAM) | Wait for `SonarQube is operational` in the logs, then `make up` again (idempotent) |
 | PDF export answers `500 EXPORT_FAILED` for a large analysis | The PDF child reached the backend's 512 MiB limit (OOM kill), its CPU limit, or failed to render (§10.3) | Use the HTML or JSON export; `oom_kill` in the backend's `memory.events` tells a memory kill apart (§10.3). The OOM killer normally picks the child, so the API and the retained results stay up; this is not absolute (§10.3, H-33, RR-11) |
-| The backend restarted during a PDF export; the retained analyses and the sessions are gone | The OOM killer picked the API instead of the PDF child: possible when the API alone already holds about the whole 512 MiB (§10.3, RR-11) | Run the analyses again; export very large analyses as HTML or JSON. The options for a larger margin are the owner's (ADR-035, consequences; RR-11) |
-| A PDF child is still listed while no PDF export is in progress, or more than one is listed | A child left behind, a residual case (§10.3, PDF children; RR-10, RR-12) | Restart the backend; this also drops the sessions and every retained analysis |
+| The backend restarted during a PDF export; the retained analyses and the sessions are gone | The OOM killer picked the API instead of the PDF child: possible when the API alone already holds about the whole 512 MiB (§10.3, RR-11) | Run the analyses again; export very large analyses as HTML or JSON. The owner accepted this risk on 2026-12-09 on condition that H-33 holds on the reference host (Phase 08; RR-11); no limit is changed until then |
+| A PDF child is still listed while no PDF export is in progress, or more than one is listed | A child left behind, a residual case (§10.3, PDF children; RR-10; RR-12, accepted by the owner with the §10.3 check) | Restart the backend; this also drops the sessions and every retained analysis |
 | A report download ends failed or incomplete | The analysis was discarded or expired during the transfer (the purge aborts it), or the connection dropped | If the analysis is still listed (`GET /api/analyses`), export again; otherwise its results are gone |
 | Export answers `410` or `404` for an analysis that existed minutes ago | The 60-minute retention ended (an export does not extend it) or the analysis was discarded | Run the analysis again and export within the window (`retention_seconds_left`, §10.1) |
 | The PDF lists fewer findings than the analysis has | More than 10,000 findings: the PDF lists the 10,000 most severe and says so in a banner (§10.2) | Use the HTML or JSON export, which list every finding |
@@ -363,14 +363,15 @@ deterministic, so consecutive pages do not overlap.
   `retention_seconds_left` before a large PDF. A purge stops every export of the analysis: a PDF render is killed and
   a transfer in progress is aborted, so the download ends incomplete, never as a complete file. New exports then get
   `410 ANALYSIS_DISCARDED` until the cleanup is confirmed, and `404 ANALYSIS_NOT_FOUND` after it.
-- **The purge, not the expiry time, ends access** (observed behaviour; the owner's decision is open). The purge runs
-  at the first retention pass after the expiry, and the pass runs every 5 s. Until then an expired analysis is still
-  served, its results and its exports, up to about 5 s after the expiry plus the time the passes spend purging other
-  analyses (about 0.35 s each with a SonarQube cleanup), while `retention_seconds_left` reads 0: the platform does not
-  check the expiry time on each request. This is within FR-RET-01 (gone by the expiry + 30 s). In a CI run a complete
-  PDF was delivered 3.3 s after the expiry and a JSON export 3.4–3.6 s after it. Do not rely on this grace: the owner
-  decides whether to keep it documented or to refuse every request at the expiry time
-  ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §10.15, §14).
+- **The purge, not the expiry time, ends access** (observed behaviour in Phase 05; it changes in Phase 06). The purge
+  runs at the first retention pass after the expiry, and the pass runs every 5 s. Until then an expired analysis is
+  still served, its results and its exports, up to about 5 s after the expiry plus the time the passes spend purging
+  other analyses (about 0.35 s each with a SonarQube cleanup), while `retention_seconds_left` reads 0: the platform
+  does not check the expiry time on each request. This is within FR-RET-01 (gone by the expiry + 30 s). In a CI run
+  a complete PDF was delivered 3.3 s after the expiry and a JSON export 3.4–3.6 s after it. Do not rely on this
+  grace: the owner decided on 2026-12-09 that retention fails closed at the expiry, refusing every request from the
+  expiry time. This is to be implemented on the Phase 06 branch under a new ADR-036 and is not implemented yet
+  ([Phase 05 report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §10.15, §14 and its gate addendum, §15).
 - **Client gone.** A PDF sends no byte until its layout is done. If the client disconnects meanwhile, the PDF child is
   killed (the connection is probed every 0.5 s; in six local runs, no child was left 1.6 s, 2.3 s, 2.3 s, 1.5 s,
   1.7 s and 1.5 s after the client left) instead of holding the PDF slot until the render or the timeout ends.
@@ -415,8 +416,9 @@ to its limit at some point (when is not recorded); at the limit the kernel recla
 possible (see below). In CI (commit `ab06d52`, `int` group of
 heavy-tests runs 48315991609 and 48317876620, GitHub-hosted runner with 4 CPUs and 15 GiB, the backend at its own
 limits), the PDF export took 16.6 s in both runs, with `memory.peak` 434 MiB and 435 MiB and no OOM kill (78 and
-77 MiB of margin); on commit `3ee9225` (run 48367007105), 9.6 s and 435 MiB (Phase 05 report §9, §10.15). The
-reference host is Phase 08.
+77 MiB of margin); on commit `3ee9225` (run 48367007105), 9.6 s and 435 MiB; on the gate commit `684d09d` (runs
+48383551116 and 48385449012), 9.8 s and 10.2 s and 435 MiB, no OOM kill (Phase 05 report §9, §10.15 and its gate
+addendum). The reference host is Phase 08 (H-33; the owner's condition for RR-11).
 
 If the limit is reached, the kernel's OOM killer normally picks the PDF child, whose `oom_score_adj` is 1000 from the
 start of `choom`, before Python runs in it: the PDF export fails with `500 EXPORT_FAILED`, and the API, the sessions
@@ -435,7 +437,8 @@ To tell a memory kill of the child apart, read `oom_kill` (kills since the conta
 times the backend reached its limit since it started. A kill of the API is
 expected to show as a backend restart instead (H-35), counted by
 `docker inspect -f '{{.RestartCount}}' "$(docker compose -p dsp ps -q backend)"`. The platform changes neither the
-backend's limit nor its OOM score; the options are the owner's (ADR-035, consequences; RR-11).
+backend's limit nor its OOM score: the owner accepted RR-11 on 2026-12-09 on condition that H-33 holds on the
+reference host (Phase 08), with no compose change until then.
 
 **PDF children.** A PDF export runs one child process in the backend container while the PDF is laid out and
 streamed; at most one runs at a time. Its command line contains `app.reporting.pdf_child` from its start, also while
@@ -457,7 +460,10 @@ first case holds about 58 MiB of the backend's 512 MiB (resident memory measured
 and one of its 128 pids until the backend restarts. Such children add up, since the export that left one frees its
 PDF slot: later PDF exports can leave more while the cause persists (derived, not measured). Restart the backend
 (`docker restart "$(docker compose -p dsp ps -q backend)"`) when more than one child is listed, or one while no PDF
-export is in progress: this removes them, and also drops the sessions and every retained analysis.
+export is in progress: this removes them, and also drops the sessions and every retained analysis. This check is the
+condition of the owner's acceptance of RR-12 (2026-12-09). For the second case the owner did not accept RR-10 as it
+is: an orphan sweep after each PDF job, `prctl(PR_SET_DUMPABLE, 0)` in the API and the PDF child under the Landlock
+launcher are planned for Phase 07 and are not implemented yet.
 
 ### 10.4 Error codes
 

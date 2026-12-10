@@ -10,6 +10,10 @@
 > ADR-033 approved as proposed.
 > Phase 05 (2026-12-08): ADR-035 proposed (reporting engine); revised 2026-12-09 (PDF child residual risks
 > RR-10…RR-12, hypotheses H-34 and H-35; item 1 states that it revises ADR-011's JSON field name).
+> Phase 05 gate (2026-12-09, PR #2 merged 2026-12-10): ADR-035 approved as proposed. RR-10 is not accepted as it
+> is: ADR-035 options 2, 3 and 5 are to be implemented in Phase 07 with their own ADR and tests, not applied yet.
+> Retention: the owner decided on 2026-12-09 that it fails closed at the expiry; this is to be implemented on the
+> Phase 06 branch under a new ADR-036 and is not implemented yet.
 
 | ID | Title | Status |
 |---|---|---|
@@ -23,7 +27,7 @@
 | ADR-008 | Native SonarQube UI: anonymous read-only access inside the trust boundary | **Updated** — Approved (Q-01), validated against docs |
 | ADR-009 | GitHub via a GitHub App (web flow + PKCE) | **Updated** — Approved (architecture review) |
 | ADR-010 | Azure DevOps via Microsoft Entra ID, least privilege | **Updated** — Approved (architecture review) |
-| ADR-011 | Reports: Jinja2 HTML, WeasyPrint PDF, versioned JSON | Approved |
+| ADR-011 | Reports: Jinja2 HTML, WeasyPrint PDF, versioned JSON | Approved. JSON field name revised by ADR-035 item 1 (`schema_version`) |
 | ADR-012 | Frontend as the single entry point and reverse proxy | Approved. Fallback port 3001 approved (P-03). SonarQube origin amended by ADR-028 |
 | ADR-013 | Offline-first rules and databases | **Updated** — Approved |
 | ADR-014 | Version pinning and controlled updates | Approved |
@@ -47,7 +51,7 @@
 | ADR-032 | **Phase 03 normalization and tool-execution details** | Approved (owner, 2026-12-08; refines ARCHITECTURE §6–8) |
 | ADR-033 | **Phase 04 source-provider and session details** | Approved (owner, 2026-12-08; refines ARCHITECTURE §4.4, §10 and SECURITY §4–5) |
 | ADR-034 | **Project CI on GitHub Actions (revises Q-07 / NFR-MNT-07)** | **Approved** (owner, 2026-12-08) |
-| ADR-035 | **Phase 05 reporting-engine details** | Proposed (Phase 05, 2026-12-08; refines ARCHITECTURE §4.1, §5.5 and §12; item 1 revises ADR-011's JSON field name) |
+| ADR-035 | **Phase 05 reporting-engine details** | Approved (owner, 2026-12-09; refines ARCHITECTURE §4.1, §5.5 and §12; item 1 revises ADR-011's JSON field name) |
 
 ---
 
@@ -829,7 +833,7 @@ Actions is **never the platform's analysis engine**. It validates this repositor
   source code, no finding text). The secrets in them, if any, are the run's own synthetic values, which die with the VM.
 - NFR-MNT-07 and Q-07 are revised. Phase 08 keeps the platform matrix and the evaluation of release automation.
 
-## ADR-035 — Phase 05 reporting-engine details *(Proposed — Phase 05, 2026-12-08; revises ADR-011's field name)*
+## ADR-035 — Phase 05 reporting-engine details *(Approved — owner, 2026-12-09; revises ADR-011's field name)*
 
 Choices made while implementing the result queries and the exports (FR-RES-03/04/07, FR-EXP-01…05, FR-COV-03) that
 refine what the approved documents say; item 1 also revises the JSON field name of Approved ADR-011. No container,
@@ -1053,3 +1057,20 @@ RR-10…RR-12) and the hardening options the owner decides on; none of those opt
   child kept the API's score until the event loop got to the write, so the API, the larger process, stayed the
   preferred OOM victim until then, and longer if the loop stalled; by construction, not measured. The round-5 review
   found that stalls no longer matter with `choom`, item 11).
+
+**Decision (owner, 2026-12-09): approved as proposed,** items 1, 6, 10 and 11 included. The statements above that
+leave a choice to the owner are answered as follows.
+- Item 11 and the memory margin: no compose change. The margin stays hypothesis H-33, to be measured on the reference
+  host in Phase 08.
+- RR-10 is **not accepted as it is.** Options 2, 3 and 5 (`prctl(PR_SET_DUMPABLE, 0)` in the API, the orphan sweep
+  after each PDF job, the PDF child under the ADR-029 Landlock launcher, the last one subject to H-34) are to be
+  implemented in Phase 07, with their own ADR and tests. Until then none of them is applied and RR-10 stands as
+  documented. What they do not cover is to be decided with the Phase 07 ADR; it is not accepted. Option 4
+  (`oom_score_adj: -500`) is not applied.
+- RR-11 is accepted on condition that H-33 holds on the reference host (Phase 08).
+- RR-12 is accepted with the RUNBOOK §10.3 check.
+- Item 7: retention is to fail closed at the expiry. From `retention_expires_at` the analysis and its exports answer
+  as expired even before the retention pass purges them. This is to be implemented on the Phase 06 branch under a new
+  ADR-036; it is not implemented yet.
+- The VERSIONS.md gaps of item 10 (the Debian packages' transitive dependencies are not pinned; the licences of
+  Pyphen's dictionaries are not legally reviewed) are confirmed as known gaps until the Phase 09 licence review.

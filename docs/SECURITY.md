@@ -1,12 +1,12 @@
 # Security
 
-> Status: **Phase 05 revision (2026-12-09)**. Controls are **designed** unless marked *implemented (Phase 01–05)*;
+> Status: **Phase 06 revision (2026-12-10)**. Controls are **designed** unless marked *implemented (Phase 01–05)*;
 > implemented controls list their tests, and the phase reports record which tests passed. A control counts as validated
 > only when it is implemented and its tests (IDs in [TESTING-STRATEGY.md](TESTING-STRATEGY.md)) pass (NFR-SEC-13). Phase
-> 05 adds the report exports (§5.6, §8, §9, ADR-035, proposed); their CI results (fast CI and the heavy groups) are in
-> the [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md). Figures quoted from the Phase 05
-> adversarial reviews are local measurements during review, made with harnesses outside the repository: they are not
-> validated bounds and not CI evidence. Threats are in [THREAT-MODEL.md](THREAT-MODEL.md).
+> 05 adds the report exports (§5.6, §8, §9; ADR-035, approved 2026-12-09); their CI results (fast CI and the heavy
+> groups) are in the [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md). Figures quoted
+> from the Phase 05 adversarial reviews are local measurements during review, made with harnesses outside the
+> repository: they are not validated bounds and not CI evidence. Threats are in [THREAT-MODEL.md](THREAT-MODEL.md).
 
 ## 1. Goals
 
@@ -274,8 +274,9 @@ stdin, PDF on stdout.
   free. The round-5 review found that event-loop stalls of 0.1–0.5 s injected during the spawn no longer matter; the
   earlier parent-`/proc`-write design was exposed to them by construction (the child kept the API's score until the
   event loop wrote it). No test in the repository reaches the memory limit (H-33). That the API can still be the OOM
-  victim is RR-11 ([THREAT-MODEL §6](THREAT-MODEL.md); owner decision pending), and a compromised child can defeat
-  the preference (item 1 of the residual risk below).
+  victim is RR-11 ([THREAT-MODEL §6](THREAT-MODEL.md); accepted by the owner on 2026-12-09 on condition that H-33
+  holds on the reference host, Phase 08), and a compromised child can defeat the preference (item 1 of the residual
+  risk below).
 - The OOM score and the rlimits apply from `exec`, before Python starts in the child: the command is
   `choom -n 1000 -- prlimit --fsize=0 --core=0 --cpu=150 --nofile=256 --as=4294967296 -- python -P -m
   app.reporting.pdf_child`. util-linux 2.41.5 `choom` and `prlimit` (in the image's Debian base, VERSIONS.md) set
@@ -301,21 +302,21 @@ stdin, PDF on stdout.
   the JSON error `500 EXPORT_FAILED` and leaves no child; a wrapper that ends without running Python (`prlimit`
   missing or failing) or a failing `confine()` ends the child before it reads anything, and the export fails the same
   way; an `OSError` while the input is sent (the child is gone) kills and reaps the child and answers `EXPORT_FAILED`
-  (`EXPORT_CANCELLED` if it had been killed). Residual, not covered by a test (RR-12, owner decision pending): if
-  asyncio fails to register a child it has already started (`pidfd_open` or the epoll registration of its child
-  watcher failing; injected in review, not observed otherwise), the export still answers `500 EXPORT_FAILED`, but
-  that child is neither killed nor known to the lease: it waits on stdin with no input until the container restarts
-  and never receives report data. Each occurrence holds about 58 MiB (resident, measured in review) of the backend's
-  512 MiB and one of its 128 pids until that restart; repeated occurrences accumulate, since the failed export frees
-  its PDF slot.
+  (`EXPORT_CANCELLED` if it had been killed). Residual, not covered by a test (RR-12, accepted by the owner on
+  2026-12-09 with the RUNBOOK §10.3 check): if asyncio fails to register a child it has already started
+  (`pidfd_open` or the epoll registration of its child watcher failing; injected in review, not observed otherwise),
+  the export still answers `500 EXPORT_FAILED`, but that child is neither killed nor known to the lease: it waits on
+  stdin with no input until the container restarts and never receives report data. Each occurrence holds about
+  58 MiB (resident, measured in review) of the backend's 512 MiB and one of its 128 pids until that restart; repeated
+  occurrences accumulate, since the failed export frees its PDF slot.
 - 120 s wall-clock timeout on the layout (`503 EXPORT_TIMEOUT`); the child is killed and reaped.
 - Deny-all URL fetcher: no urllib handler at all (no HTTP, `file:` or `data:`), every URL refused with WeasyPrint's
   `FatalURLFetchingError`, so a resource reference aborts the render (`500 EXPORT_FAILED`) instead of being skipped.
   The templates reference no resource; a fetch attempt can only come from injected markup. Under `RLIMIT_FSIZE` 0,
   WeasyPrint cannot create the temporary directory an `@font-face` rule needs, so such a rule fails even before the
   fetcher refuses it.
-- **Residual risk: a compromised renderer** (RR-10 in [THREAT-MODEL §6](THREAT-MODEL.md), T-44; owner decision
-  pending on the options below).
+- **Residual risk: a compromised renderer** (RR-10 in [THREAT-MODEL §6](THREAT-MODEL.md), T-44; not accepted as it
+  is by the owner, 2026-12-09: three of the options below are Phase 07 work, none is implemented yet).
   The controls above bound a renderer that behaves; they do not isolate one that runs injected code, for example
   through a memory-safety defect in Pango, HarfBuzz or fontTools reachable through text (one bundled font, no image).
   The child runs as the API's uid (10001), without capabilities, in every namespace of the backend container (network,
@@ -356,7 +357,8 @@ stdin, PDF on stdout.
      SonarQube admin password it can administer SonarQube on `core` (derived from `deploy/compose.yaml` and
      `deploy/scripts/bootstrap.sh`, not measured, H-35).
 
-  Options for the owner, not implemented (each changes a security control or needs an ADR):
+  Options presented to the owner; none is implemented yet. On 2026-12-09 the owner chose the first, the second and
+  the fourth for Phase 07, with their own ADR and tests; the third (`oom_score_adj: -500`) is not applied:
   `prctl(PR_SET_DUMPABLE, 0)` in the API at startup, as the scanner worker does (`scanner/engine/process_security.py`):
   in review it closed the score write, `environ` and `mem`, not `prlimit`, `/tmp`, loopback or the pids limit; an
   orphan sweep by the API (PID 1) after each PDF job, like the scanner's process sweep after each tool
@@ -431,7 +433,9 @@ stdin, PDF on stdout.
     15 GiB; the backend at its own 1 CPU and 512 MiB): PDF in 16.6 s in both runs, `memory.peak` 434 MiB and 435 MiB
     of 512 MiB (78 and 77 MiB of margin), no OOM kill. On commit `3ee9225` (documentation only, heavy-tests run
     48367007105): 9.6 s, 435 MiB, no OOM kill
-    ([Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9, §10.15). Reference host: Phase 08.
+    ([Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §9, §10.15). On the gate commit
+    `684d09d` (heavy-tests runs 48383551116 and 48385449012): 9.8 s and 10.2 s, 435 MiB, no OOM kill. Reference host:
+    Phase 08.
 
 ## 6. Web application security
 
@@ -547,24 +551,25 @@ stdin, PDF on stdout.
   HTML (§5.6). A PDF export cancelled before its first byte answers `410 ANALYSIS_DISCARDED`; a JSON or HTML stream
   stops mid-transfer, so the client sees an incomplete download.
 - New exports get `410` during the purge and `404` after it. An export never extends the retention.
-- The purge, not `retention_expires_at`, is the boundary (observed; the owner's decision is open): `get()` and
-  `open_export` do not check `retention_expires_at`, so an expired analysis (its results and its exports) stays served
-  until the next retention pass, up to about 5 s after the expiry plus the time the passes spend purging other
-  analyses (about 0.35 s each with a SonarQube cleanup), while `retention_seconds_left` reads 0. This is within
-  FR-RET-01 (gone by the expiry + 30 s). In heavy-tests run 48367007105 a complete PDF was delivered 3.3 s after the
-  expiry and a JSON export 3.4–3.6 s after it. Options: document this one-pass grace, or fail closed at
-  `retention_expires_at` (a product change)
-  ([Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §10.15, §14).
+- The purge, not `retention_expires_at`, is the boundary today (observed in Phase 05; the owner decided on 2026-12-09
+  that retention fails closed at the expiry, which is to be implemented on the Phase 06 branch under a new ADR-036
+  and is not implemented yet): `get()` and `open_export` do not check `retention_expires_at`, so an expired analysis
+  (its results and its exports) stays served until the next retention pass, up to about 5 s after the expiry plus the
+  time the passes spend purging other analyses (about 0.35 s each with a SonarQube cleanup), while
+  `retention_seconds_left` reads 0. This is within FR-RET-01 (gone by the expiry + 30 s). In heavy-tests run
+  48367007105 a complete PDF was delivered 3.3 s after the expiry and a JSON export 3.4–3.6 s after it. The options
+  were to document this one-pass grace or to fail closed at `retention_expires_at` (a product change); the owner
+  chose the second ([Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §10.15, §14).
 - A PDF sends no byte until its layout is done; meanwhile the route probes the connection every 0.5 s, and a client
   that leaves gets its child killed instead of holding the PDF slot until the render or the timeout ends. Once bytes
   flow, a client that leaves (the server cancels the stream) gets its child killed too.
-- Residual (§5.6; RR-10 and RR-12, owner decision pending): with code execution in the renderer, a grandchild that
-  calls `setsid()` escapes the group kill (measured in review), keeps the print HTML in its memory and keeps the
-  child's access for later analyses until the container restarts: §5.6 items 1–6, that is the API's score and
-  limits, the readable secrets, direct Internet access through the non-internal `egress` bridge, the scanner's
-  internal API as the backend and SonarQube administration (all but the first derived, not measured: H-35). A child
-  that asyncio failed to register is left behind too, until the container restarts, but it never receives report
-  data.
+- Residual (§5.6; RR-10, not accepted as it is, its hardening to be implemented in Phase 07; RR-12, accepted with
+  the RUNBOOK §10.3 check): with code execution in the renderer, a grandchild that calls `setsid()` escapes the group
+  kill (measured in review), keeps the print HTML in its memory and keeps the child's access for later analyses until
+  the container restarts: §5.6 items 1–6, that is the API's score and limits, the readable secrets, direct Internet
+  access through the non-internal `egress` bridge, the scanner's internal API as the backend and SonarQube
+  administration (all but the first derived, not measured: H-35). A child that asyncio failed to register is left
+  behind too, until the container restarts, but it never receives report data.
 - Tests: `test_report_api.py`: lease refused while purging (`410`); a purge aborts a JSON or HTML stream and kills a
   PDF child that is rendering, that has its input but has not returned from `start()`, or that is still being sent
   its input (`SIGKILL` during the discard, nothing written to stdin after it); a lease cancelled at the spawn sends no
@@ -595,12 +600,12 @@ stdin, PDF on stdout.
   after the client left; [Phase 05 implementation report](reviews/PHASE-05-IMPLEMENTATION-REPORT.md) §8). On commit
   `3ee9225` (documentation only, run 48367007105) stage 5 failed: that runner rendered the PDF in about 10 s, so the
   export ended before the first retention pass after the expiry and was delivered complete, and the purge found no
-  export in progress. A test defect (the harness's timing assumption), fixed in `5be7ff9`; the runs on the PR head
-  have not run yet (§10.15 of that report). In review (not validated bounds),
-  a purge during the start killed the child 0.02–0.1 ms after the purge began once the child was registered; a purge
-  that landed during the spawn itself killed it as soon as the spawn returned (3.3–6.3 ms at 2,000 findings,
-  15–37 ms at 10,000). In both cases nothing was written to the child's stdin after the kill, and the child killed
-  during the spawn got no input at all (§5.6).
+  export in progress. A test defect (the harness's timing assumption), fixed in `5be7ff9` (§10.15 of that report);
+  on the gate commit `684d09d` stage 5 passed on its first attempt in both `test-int` runs (heavy-tests runs
+  48383551116 and 48385449012). In review (not validated bounds), a purge during the start killed the child
+  0.02–0.1 ms after the purge began once the child was registered; a purge that landed during the spawn itself killed
+  it as soon as the spawn returned (3.3–6.3 ms at 2,000 findings, 15–37 ms at 10,000). In both cases nothing was
+  written to the child's stdin after the kill, and the child killed during the spawn got no input at all (§5.6).
 
 **Additional measures:**
 - PostgreSQL autovacuum stays enabled, so dead tuples are reclaimed sooner. This does not guarantee erasure.
